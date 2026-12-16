@@ -69,7 +69,6 @@ func TestMain(m *testing.M) {
 }
 
 func fakeAgent() {
-	ppid := os.Getppid() // read first: once the parent exits it is another
 	cwd, _ := os.Getwd()
 	log := os.Getenv("RUNNER_FAKE_LOG")
 	b, _ := json.Marshal(fakeRun{Cwd: cwd, Args: os.Args[1:]})
@@ -105,15 +104,12 @@ func fakeAgent() {
 			exec.Command(self, "slowterm\nwrite .outlives yes\norphan").Start()
 			testwait.ForFile(filepath.Join(cwd, ".outlives"))
 		case "orphan":
-			// Not testwait.ForFile, which ends once the parent has gone: this
-			// copy is meant to outlive its parent.
-			for os.Getppid() == ppid {
-				time.Sleep(10 * time.Millisecond)
-			}
+			// ForFile ends once its parent, the agent, has gone: the moment
+			// this waits for. Then it outlives the agent until SIGKILL or the
+			// release, which Until waits for whatever its parent does.
+			testwait.ForFile(log + ".release")
 			os.WriteFile(log+".orphaned", nil, 0o600)
-			for _, err := os.Stat(log + ".release"); err != nil; _, err = os.Stat(log + ".release") {
-				time.Sleep(10 * time.Millisecond)
-			}
+			testwait.Until(fakeTB{}, "the release", func() bool { _, err := os.Stat(log + ".release"); return err == nil })
 		case "alone":
 			lk, _ := os.OpenFile(log+".copy", os.O_RDWR|os.O_CREATE, 0o600)
 			if lk != nil && syscall.Flock(int(lk.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
@@ -131,6 +127,12 @@ func fakeAgent() {
 	fmt.Printf("{\"type\":\"result\",\"session_id\":\"fake-%d\"}\n", os.Getpid())
 	os.Exit(code)
 }
+
+// fakeTB names a fake agent's own waits (testwait.Until), which run in no test.
+type fakeTB struct{}
+
+func (fakeTB) Helper()      {}
+func (fakeTB) Name() string { return "fake agent" }
 
 type fakeRun struct {
 	Cwd  string   `json:"cwd"`
