@@ -351,3 +351,30 @@ func TestAskingAppsForwardTimeout(t *testing.T) {
 		}
 	}
 }
+
+// An app's numeric input past its schema's bounds is refused before any step
+// runs, so start_agent never makes a workspace and session for a turn
+// POST /api/v0/turns would refuse.
+func TestAppInputBounds(t *testing.T) {
+	t.Parallel()
+	for _, tool := range []toolreg.Tool{startAgentApp(), reviewTurnApp(), askAgentApp(), runCommandApp()} {
+		args := func(minutes float64) map[string]any {
+			a := map[string]any{"agent": "a_1", "prompt": "do it", "command": "make gate", "timeout_minutes": minutes}
+			props, _ := tool.Inputs["properties"].(map[string]any)
+			for k := range a {
+				if _, ok := props[k]; !ok {
+					delete(a, k)
+				}
+			}
+			return a
+		}
+		for _, c := range []struct {
+			minutes float64
+			want    string
+		}{{0, "timeout_minutes must be at least 1"}, {241, "timeout_minutes must be at most 240"}, {7, ""}} {
+			if got := validateArgs(tool.Inputs, args(c.minutes)); got != c.want {
+				t.Errorf("%s with timeout_minutes %v: %q, want %q", tool.Name, c.minutes, got, c.want)
+			}
+		}
+	}
+}

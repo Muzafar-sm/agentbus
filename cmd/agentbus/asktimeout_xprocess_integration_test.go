@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,8 +12,9 @@ import (
 
 // #487: a turn an agent asks for runs under [limits] max_minutes_per_asked_turn
 // (120 by default), or the ask's own smaller timeout_minutes. Control and a
-// runner in processes of their own; the asked agent never ends. Past its limit
-// (AGENTBUS_TEST_TIME_LIMIT_MS stands in for its minutes) the runner stops it,
+// runner in processes of their own; the asked agent never ends. Once at its
+// limit (AGENTBUS_TEST_TIME_LIMIT_FILE: the test brings it, once the turn is
+// seen running and the person's message queued behind it) the runner stops it,
 // it ends failed with reason timeout, its delegated place is free, the
 // person's message queued behind it in the shared workspace runs, and the
 // asker hears that it timed out, with the limit it ran under.
@@ -44,7 +46,8 @@ func TestXProcAskedTurnTimesOut(t *testing.T) {
 			}
 			call, _ := json.Marshal(map[string]any{"name": "ask_agent", "arguments": args})
 			out := filepath.Join(t.TempDir(), "mcp-out")
-			x.setAgentEnv("AGENTBUS_TEST_TIME_LIMIT_MS=4000",
+			limit := filepath.Join(t.TempDir(), "limit")
+			x.setAgentEnv("AGENTBUS_TEST_TIME_LIMIT_FILE="+limit,
 				"ABTEST_FAKE_WAIT="+filepath.Join(t.TempDir(), "never"), "ABTEST_FAKE_WAIT_PROMPT=do the work",
 				"ABTEST_FAKE_MCP_PROMPT=ask someone", "ABTEST_FAKE_MCP="+string(call), "ABTEST_FAKE_MCP_OUT="+out,
 				`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"ask-timeout"}`)
@@ -72,6 +75,9 @@ func TestXProcAskedTurnTimesOut(t *testing.T) {
 			code, next := x.startTurnX(map[string]any{"session": st.Session, "agent": lead.ID, "prompt": "next"})
 			if code/100 != 2 || next.State != "submitted" {
 				t.Fatalf("the person's next message: %d %+v, want it submitted behind the asked turn", code, next)
+			}
+			if err := os.WriteFile(limit, nil, 0o600); err != nil {
+				t.Fatal(err)
 			}
 
 			// The runner stops it as a stop does, so it reads canceled until

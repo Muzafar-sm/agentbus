@@ -47,10 +47,13 @@ import (
 //	hold                  waits until the file $RUNNER_FAKE_LOG.go exists
 //	exit <n>              exits with n
 //	slowterm              ignores SIGTERM: only the stop's SIGKILL ends it
-//	sleep <s>             sleeps s seconds, whether or not its parent is there
-//	outlive               starts a copy of itself that ignores SIGTERM and
-//	                      sleeps, and goes on once it does: it outlives the
-//	                      agent, so the turn's end waits out the stop grace
+//	termnote              writes $RUNNER_FAKE_LOG.ready, and on SIGTERM writes
+//	                      $RUNNER_FAKE_LOG.termed and goes on: only SIGKILL ends it
+//	outlive               starts a copy of itself that ignores SIGTERM and goes
+//	                      on once it does; the copy writes $RUNNER_FAKE_LOG.orphaned
+//	                      once this agent has exited, and lives until SIGKILL or
+//	                      $RUNNER_FAKE_LOG.release, so the turn's end waits out
+//	                      the stop grace
 //	alone                 holds $RUNNER_FAKE_LOG.copy locked until it exits;
 //	                      when another agent holds it, writes $RUNNER_FAKE_LOG.overlap
 //
@@ -66,6 +69,7 @@ func TestMain(m *testing.M) {
 }
 
 func fakeAgent() {
+	ppid := os.Getppid() // read first: once the parent exits it is another
 	cwd, _ := os.Getwd()
 	log := os.Getenv("RUNNER_FAKE_LOG")
 	b, _ := json.Marshal(fakeRun{Cwd: cwd, Args: os.Args[1:]})
@@ -91,14 +95,25 @@ func fakeAgent() {
 			fmt.Sscan(f[1], &code)
 		case "slowterm":
 			signal.Ignore(syscall.SIGTERM)
-		case "sleep":
-			var s int
-			fmt.Sscan(f[1], &s)
-			time.Sleep(time.Duration(s) * time.Second)
+		case "termnote":
+			sig := make(chan os.Signal, 1)
+			signal.Notify(sig, syscall.SIGTERM)
+			go func() { <-sig; os.WriteFile(log+".termed", nil, 0o600) }()
+			os.WriteFile(log+".ready", nil, 0o600)
 		case "outlive":
 			self, _ := os.Executable()
-			exec.Command(self, "slowterm\nwrite .outlives yes\nsleep 30").Start()
+			exec.Command(self, "slowterm\nwrite .outlives yes\norphan").Start()
 			testwait.ForFile(filepath.Join(cwd, ".outlives"))
+		case "orphan":
+			// Not testwait.ForFile, which ends once the parent has gone: this
+			// copy is meant to outlive its parent.
+			for os.Getppid() == ppid {
+				time.Sleep(10 * time.Millisecond)
+			}
+			os.WriteFile(log+".orphaned", nil, 0o600)
+			for _, err := os.Stat(log + ".release"); err != nil; _, err = os.Stat(log + ".release") {
+				time.Sleep(10 * time.Millisecond)
+			}
 		case "alone":
 			lk, _ := os.OpenFile(log+".copy", os.O_RDWR|os.O_CREATE, 0o600)
 			if lk != nil && syscall.Flock(int(lk.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
@@ -163,11 +178,12 @@ var (
 )
 
 // worldGrace is the engine's stop grace (run.Config.RunGrace) of newWorld's
-// world, and worldTimeLimit its runner's test time limit (Config.TimeLimit).
-// A test may set them for its own world, and puts them back.
+// world, and worldTimeLimitFile the file whose making brings its turns' time
+// limits (Config.TimeLimitFile). A test may set them for its own world, and
+// puts them back.
 var (
-	worldGrace     = time.Second
-	worldTimeLimit time.Duration
+	worldGrace         = time.Second
+	worldTimeLimitFile string
 )
 
 func newWorld(t *testing.T, capacity int, record ...bool) *world {
@@ -258,7 +274,7 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	// One runner holds the folders and does their jobs, as on every machine.
 	conn := &connector.Connector{Folders: fr, Store: bs, State: filepath.Join(dir, "connector")}
 	r, err := Enroll(ctx, Config{Queue: plane.URL, EnrollToken: enrollTok, Name: "test",
-		Engine: eng, Store: st, StopWait: 5 * time.Second, TimeLimit: worldTimeLimit, Logf: t.Logf, Workdir: filepath.Join(dir, "worktrees"), Folders: fr,
+		Engine: eng, Store: st, StopWait: 5 * time.Second, TimeLimitFile: worldTimeLimitFile, Logf: t.Logf, Workdir: filepath.Join(dir, "worktrees"), Folders: fr,
 		FolderSide: connector.Jobs{Connector: conn}, Lender: conn, Blobs: bs, BlobSink: worldSink(bs), Settings: set,
 		Wall: func(context.Context) wall.Result { return worldProbe() }})
 	if err != nil {
@@ -447,43 +463,45 @@ func TestCancelStopsTheTurn(t *testing.T) {
 	}
 }
 
-// #487: a turn past its time limit is stopped and fails with reason timeout.
-// One whose agent had already exited when the limit came, its end still
-// settling (here: a process it left that waits out the stop grace), ended by
-// itself and finishes as its agent did. One a person cancelled before the
-// limit came stays cancelled, though its agent outlives the cancel's SIGTERM
-// past the limit.
+// #487: a turn past its time limit is stopped and fails with reason timeout,
+// also when its agent outlives the stop's SIGKILL wait. One whose agent had
+// already exited when the limit came, its end still settling (here: a process
+// it left that waits out a stop grace longer than the runner's StopWait),
+// ended by itself and finishes as its agent did. One a person cancelled
+// before the limit came stays cancelled. The test brings each limit by making
+// the limit file once the fake agent's marker says it may.
 func TestTimeLimit(t *testing.T) {
-	defer func(g, l time.Duration) { worldGrace, worldTimeLimit = g, l }(worldGrace, worldTimeLimit)
+	defer func(g time.Duration, f string) { worldGrace, worldTimeLimitFile = g, f }(worldGrace, worldTimeLimitFile)
 	for _, c := range []struct {
 		name, prompt string
-		grace, limit time.Duration
-		cancel       bool
+		grace        time.Duration // the stop grace; past the runner's StopWait (5 s), it gives up waiting first
+		cancel       bool          // cancel, and bring the limit once the agent has the SIGTERM
+		ready        string        // the fake agent's marker that lets the limit come
 		state        string
 		timedOut     bool
 	}{
-		{"running at the limit", "hold", time.Second, 500 * time.Millisecond, false, queue.Failed, true},
-		{"exited before the limit", "outlive", 4 * time.Second, 1500 * time.Millisecond, false, queue.Finished, false},
-		// The grace stays under the runner's StopWait (5 s), so the job ends
-		// when its agent does, not when the runner gives up waiting.
-		{"cancelled before the limit", "slowterm\nwrite .ready yes\nhold", 4 * time.Second, 2500 * time.Millisecond, true, queue.Cancelled, false},
+		{"running at the limit", "termnote\nhold", time.Second, false, ".ready", queue.Failed, true},
+		{"running past the stop wait", "termnote\nhold", 6 * time.Second, false, ".ready", queue.Failed, true},
+		{"exited before the limit", "outlive", 6 * time.Second, false, ".orphaned", queue.Finished, false},
+		{"cancelled before the limit", "termnote\nhold", 4 * time.Second, true, ".termed", queue.Cancelled, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			worldGrace, worldTimeLimit = c.grace, c.limit
+			worldGrace, worldTimeLimitFile = c.grace, filepath.Join(t.TempDir(), "limit")
 			w := newWorld(t, 1)
+			t.Cleanup(func() { os.WriteFile(w.log+".release", nil, 0o600) })
+			marked := func(m string) func() bool {
+				return func() bool { _, err := os.Stat(w.log + m); return err == nil }
+			}
 			j := w.create(t, queue.Spec{Harness: "claude", Prompt: c.prompt, TimeLimit: 60})
 			if c.cancel {
-				waitFor(t, "the agent to ignore SIGTERM", func() bool {
-					runs := w.runs()
-					if len(runs) == 0 {
-						return false
-					}
-					_, err := os.Stat(filepath.Join(runs[0].Cwd, ".ready"))
-					return err == nil
-				})
+				waitFor(t, "the agent to watch for SIGTERM", marked(".ready"))
 				if _, err := w.q.Cancel(queue.DefaultTeam, j.ID); err != nil {
 					t.Fatal(err)
 				}
+			}
+			waitFor(t, "the fake agent's "+c.ready, marked(c.ready))
+			if err := os.WriteFile(worldTimeLimitFile, nil, 0o600); err != nil {
+				t.Fatal(err)
 			}
 			waitFor(t, "the job to end", func() bool { return w.job(t, j.ID).Ended != nil })
 			got := w.job(t, j.ID)

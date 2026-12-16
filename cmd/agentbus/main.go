@@ -229,16 +229,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 		c.doneGrace = time.Duration(n) * time.Millisecond
 	}
-	// Env only, like the done grace: a cross-process test stops a turn that
-	// has a time limit after this long, instead of its whole minutes (#487).
-	if ms := getenv("AGENTBUS_TEST_TIME_LIMIT_MS"); ms != "" {
-		n, err := strconv.Atoi(ms)
-		if err != nil || n <= 0 {
-			own.Printf("AGENTBUS_TEST_TIME_LIMIT_MS must be a positive number of milliseconds")
-			return 1
-		}
-		c.timeLimit = time.Duration(n) * time.Millisecond
-	}
+	// Env only, like the start hold: a cross-process test decides when a
+	// turn that has a time limit reaches it, by making this file (#487).
+	c.timeLimitFile = getenv("AGENTBUS_TEST_TIME_LIMIT_FILE")
 	// Env only, like the retry waits: a cross-process test moves the queue's
 	// clock on, as if up had been away that long, instead of waiting.
 	if ms := getenv("AGENTBUS_TEST_CLOCK_SKEW_MS"); ms != "" {
@@ -403,9 +396,9 @@ type config struct {
 	// waits for its child to exit after its harness wrote the end of its
 	// turn. Zero is run.DoneGrace.
 	doneGrace time.Duration
-	// timeLimit, test only (AGENTBUS_TEST_TIME_LIMIT_MS): how long a runner
-	// lets a turn that has a time limit run. Zero is its own limit.
-	timeLimit time.Duration
+	// timeLimitFile, test only (AGENTBUS_TEST_TIME_LIMIT_FILE): a turn that
+	// has a time limit reaches it once this file exists.
+	timeLimitFile string
 	// logMax is where logs/service.log rotates, in bytes. Zero means 10 MiB.
 	logMax int64
 	// noOpen: agentbus up without -open (the default), which prints the sign-in link and
@@ -1654,7 +1647,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 			return w
 		},
 		Workdir: workdir, OldWorkdirs: oldWorkdirs, StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
-		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, HoldCopy: c.holdCopy, TimeLimit: c.timeLimit,
+		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, HoldCopy: c.holdCopy, TimeLimitFile: c.timeLimitFile,
 		Finishes: filepath.Join(c.home, finishesDir), Outbox: filepath.Join(c.home, outboxDir),
 		Settled: func(session, turn string) bool {
 			for _, g := range s.gws {

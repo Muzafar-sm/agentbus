@@ -144,7 +144,7 @@ func (p Policy) PutAwayAfter() (time.Duration, bool) {
 // (upgradeSteps).
 type Limits struct {
 	MaxCostUSDPerTree      *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD the turns of one request tree may cost in all before it gets no more turns: no asked work, and no reply an on delivers. Only the tree's own turns count, wherever they ran. 0 is off. Absent in a PUT: 0."`
-	MaxMinutesPerAskedTurn *int     `toml:"max_minutes_per_asked_turn" json:"max_minutes_per_asked_turn,omitempty" doc:"Minutes a turn no person sent may run before AgentBus stops it, as a stop does, and it ends failed with reason timeout: a turn an agent asked for (ask_agent, start_agent, review_turn) and a reply an on delivers. A smaller timeout_minutes on the turn wins. A command line (run_command, agent shell) keeps its own limit, 30 minutes unless it asked for another. Counted from when the turn starts, not while it waits. The person's own turns are not limited by it. Up to 1440; 0 is off. Absent in a PUT: 120."`
+	MaxMinutesPerAskedTurn *int     `toml:"max_minutes_per_asked_turn" json:"max_minutes_per_asked_turn,omitempty" doc:"Minutes a turn no person sent may run before AgentBus stops it, as a stop does, and it ends failed with reason timeout: a turn an agent asked for (ask_agent, start_agent, review_turn) and a reply delivered by an on an agent's turn registered. A smaller timeout_minutes on the turn wins. A command line (run_command, agent shell) keeps its own limit, 30 minutes unless it asked for another. Counted from when the turn starts, not while it waits. The person's own turns are not limited by it. Up to 1440; 0 is off. Absent in a PUT: 120."`
 }
 
 // DefaultPolicy is the policy of a missing or empty file.

@@ -540,6 +540,20 @@ func validateArgs(inputs, args map[string]any) string {
 		if want, _ := prop.(map[string]any)["type"].(string); v != nil && !jsonTypeIs(v, want) {
 			return name + " must be a " + want
 		}
+		// A number past its input's bounds is refused here too: a later step
+		// would refuse it only after the earlier ones made their workspace
+		// and session.
+		if f, ok := v.(float64); ok {
+			p := prop.(map[string]any)
+			lo, hasLo := schemaNumber(p["minimum"])
+			hi, hasHi := schemaNumber(p["maximum"])
+			switch {
+			case hasLo && f < lo:
+				return name + " must be at least " + strconv.FormatFloat(lo, 'f', -1, 64)
+			case hasHi && f > hi:
+				return name + " must be at most " + strconv.FormatFloat(hi, 'f', -1, 64)
+			}
+		}
 	}
 	for _, r := range schemaRequired(inputs) {
 		if v, ok := args[r]; !ok || v == nil {
@@ -547,6 +561,18 @@ func validateArgs(inputs, args map[string]any) string {
 		}
 	}
 	return ""
+}
+
+// schemaNumber is a JSON schema bound: an int as a built-in app writes it, or
+// a float64 as a stored app decodes it.
+func schemaNumber(v any) (float64, bool) {
+	switch n := v.(type) {
+	case int:
+		return float64(n), true
+	case float64:
+		return n, true
+	}
+	return 0, false
 }
 
 // jsonTypeIs says whether v, as encoding/json decodes it, is of the JSON
