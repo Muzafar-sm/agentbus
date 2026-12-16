@@ -168,10 +168,11 @@ const turnWorkspaces = "A turn token's authority, for a Direct turn, which acts 
 	"for a Copy or Sandbox turn, its own workspace and each workspace its session made."
 
 // askCaps names the caps on asked work. A request past one gets 403 saying which.
-const askCaps = "[limits] in the settings (PUT /api/v0/settings/permissions): the cost cap max_cost_usd_per_tree, off by default. " +
+const askCaps = "[limits] in the settings (PUT /api/v0/settings/permissions): the cost cap max_cost_usd_per_tree, off by default, " +
+	"and max_minutes_per_asked_turn, 120 by default, past which a model turn the tree gets is stopped and ends failed with reason timeout (a command line keeps its own limit). " +
 	"Each turn is in one request tree, recorded when it is made, and the cap counts by turn: " +
 	"a turn that continues another session counts against the asker's tree, never that session's earlier turns. " +
-	"The cap holds every turn the tree gets: asked work, and the reply an on delivers. " +
+	"The caps hold every turn the tree gets: asked work, and the reply an on delivers. " +
 	"There is no cap on depth or on how many turns are asked for: those retired in 0.6.11."
 
 // spec is the description as served, built on first use. New builds it, so a

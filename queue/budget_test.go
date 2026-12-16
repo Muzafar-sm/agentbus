@@ -144,3 +144,105 @@ func TestCostCapWithoutReaderRefuses(t *testing.T) {
 		t.Fatal("a cost cap with no cost reader let the job through")
 	}
 }
+
+// #487: a turn no person sent is held to [limits] max_minutes_per_asked_turn
+// (MaxTurnMinutes): an asked turn gets it, or its own timeout when smaller; the
+// person's own turn keeps whatever it asked for; 0 is off.
+func TestAskedTurnTimeLimit(t *testing.T) {
+	q, _ := open(t)
+	parent := job(t, q, "")
+	lim := testLimits
+	lim.MaxTurnMinutes = 120
+	for _, c := range []struct {
+		name        string
+		links       Links
+		lim         Limits
+		asked, want int64
+	}{
+		{"asked, no timeout", asked(parent.Session, parent.Turn, parent.Session, 1), lim, 0, 7200},
+		{"asked, smaller timeout", asked(parent.Session, parent.Turn, parent.Session, 1), lim, 600, 600},
+		{"asked, larger timeout", asked(parent.Session, parent.Turn, parent.Session, 1), lim, 4 * 3600, 7200},
+		{"asked, limit off", asked(parent.Session, parent.Turn, parent.Session, 1), testLimits, 0, 0},
+		{"the person's own", Links{}, lim, 0, 0},
+		{"the person's own, with a timeout", Links{}, lim, 4 * 3600, 4 * 3600},
+	} {
+		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Prompt: c.name, TimeLimit: c.asked}, c.links, c.lim, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got, _ := q.Get(DefaultTeam, j.ID); got.Spec.TimeLimit != c.want {
+			t.Errorf("%s: time limit %d, want %d", c.name, got.Spec.TimeLimit, c.want)
+		}
+	}
+	// A retry of the same key finds the same job, though the limit is set
+	// after the request's hash.
+	l := asked(parent.Session, parent.Turn, parent.Session, 1)
+	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "again"}
+	first, _, err := q.CreateTurnLinked(DefaultTeam, "k-limit", spec, l, lim, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, created, err := q.CreateTurnLinked(DefaultTeam, "k-limit", spec, l, lim, nil)
+	if err != nil || created || again.ID != first.ID {
+		t.Fatalf("retry: %s created=%t %v, want job %s again", again.ID, created, err, first.ID)
+	}
+}
+
+// #487: a reply an on delivers is a turn no person sent, so it gets the time
+// limit of the on's limits.
+func TestDeliveredTurnTimeLimit(t *testing.T) {
+	q, _ := open(t)
+	r := runner(t, q, 5)
+	parent := job(t, q, "")
+	_, pa := take(t, q, r)
+	if _, _, err := q.Start(r.ID, pa.ID, pa.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	child, err := askTurn(q, asked(parent.Session, parent.Turn, parent.Session, 1), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ca := take(t, q, r)
+	if _, _, err := q.Start(r.ID, ca.ID, ca.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	lim := testLimits
+	lim.MaxTurnMinutes = 30
+	mk := Maker{Session: string(child.Session), Turn: child.Turn}
+	read, last := endedRecord(t, q)
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(child.Session)}, "s_limit", "", "", mk, &lim, last()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.End(r.ID, ca.ID, ca.Number, Finish{Status: Finished, Result: json.RawMessage(`{"session":"` + child.Session + `","state":"finished"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	q.ReadReplyWith(func(session, turn string) (string, error) { return "done", nil })
+	to := func(session string) (DeliverTo, bool, error) { return DeliverTo{Workspace: "ws_" + session}, true, nil }
+	if _, err := q.FireWatchOns(DefaultTeam, read, to, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	ds := deliveriesOf(t, q, "s_limit")
+	if len(ds) != 1 || ds[0].Spec.TimeLimit != 30*60 {
+		t.Fatalf("deliveries %+v, want one with a 30 minute limit", ds)
+	}
+}
+
+// #487: a command line (agent shell) an agent hands over keeps its own time
+// limit, the 30 minute default or what it asked for, whatever the policy's
+// limit for asked turns: the cap is for model turns.
+func TestAskedShellTurnKeepsItsOwnTimeLimit(t *testing.T) {
+	q, _ := open(t)
+	parent := job(t, q, "")
+	lim := testLimits
+	lim.MaxTurnMinutes = 120
+	for _, want := range []int64{30 * 60, 240 * 60} {
+		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "shell", Folder: "/x", Prompt: "make gate", TimeLimit: want},
+			asked(parent.Session, parent.Turn, parent.Session, 1), lim, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := q.Get(DefaultTeam, j.ID); got.Spec.TimeLimit != want {
+			t.Errorf("a shell turn that asked for %d s got %d s", want, got.Spec.TimeLimit)
+		}
+	}
+}

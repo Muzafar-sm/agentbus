@@ -35,6 +35,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/staysup/agentbus/applied"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/workspace"
@@ -1905,6 +1906,14 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		}
 		if err := q.checkBudget(tx, team, tree, links, budget); err != nil {
 			return err
+		}
+		// A model turn no person sent is held to the time limit too (#487),
+		// after the hash, so a retry matches whatever the limit is now. A
+		// command line (shell) keeps its own: 30 minutes, or what it asked.
+		if kind == KindTurn && budget != nil {
+			if h, ok := harness.Get(spec.Harness); !ok || !h.Info().NoModel {
+				spec.TimeLimit = budget.timeLimit(spec.TimeLimit)
+			}
 		}
 		// The key is carried down the tree (keyof.go): after the hash, so
 		// it never changes what a retry of the request matches.

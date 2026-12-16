@@ -501,3 +501,27 @@ func TestUnreachedTurnContinuesOnTheSessionsAgentNow(t *testing.T) {
 		}
 	}
 }
+
+// #487: the turn that continues an asked turn keeps the time limit the asked
+// turn was made with (queue.Limits.MaxTurnMinutes): a retry never runs
+// unbounded.
+func TestContinuedTurnKeepsItsTimeLimit(t *testing.T) {
+	e := newRetryEnv(t)
+	chain := &queue.Chain{Root: "s_root", Depth: 1, By: "t_asker", BySession: "s_root"}
+	asked, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", Prompt: "build it"},
+		queue.Links{Chain: chain}, queue.Limits{MaxTurnMinutes: 30}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.q.Get(queue.DefaultTeam, asked.ID); got.Spec.TimeLimit != 30*60 {
+		t.Fatalf("the asked turn's time limit %d, want %d", got.Spec.TimeLimit, 30*60)
+	}
+	first := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
+	if first.Reason != queue.ReasonContinued {
+		t.Fatalf("the failed turn ended %s, want %s", first.Reason, queue.ReasonContinued)
+	}
+	next := e.queued(t, first.Session)
+	if len(next) != 1 || next[0].Spec.TimeLimit != 30*60 {
+		t.Fatalf("the turn that continues it: %+v, want one with the same 30 minute limit", next)
+	}
+}

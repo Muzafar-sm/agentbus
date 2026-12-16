@@ -38,6 +38,7 @@ home_files = []
 
 [limits]
 max_cost_usd_per_tree = 0.0  # USD one request tree may cost; 0 is off
+max_minutes_per_asked_turn = 120  # minutes a turn no person sent may run; 0 is off
 
 [agent_api]
 apply = false
@@ -69,6 +70,12 @@ const (
 	// DefaultPutAwayAfterMinutes is how long a settled workspace stays quiet
 	// before its copy is put away (his call, 2026-11-26).
 	DefaultPutAwayAfterMinutes = 30
+	// DefaultAskedTurnMinutes bounds a turn no person sent: long enough for
+	// real asked work, short enough that a stuck one does not hold its
+	// workspace and a turns-at-once place until someone notices (#487).
+	DefaultAskedTurnMinutes = 120
+	// MaxAskedTurnMinutes bounds the value, so its seconds never overflow.
+	MaxAskedTurnMinutes = 24 * 60
 )
 
 // Policy is the policy as written: folders as the person wrote them, ~ and
@@ -136,7 +143,8 @@ func (p Policy) PutAwayAfter() (time.Duration, bool) {
 // max_delegated_at_once moved to each machine's row on control
 // (upgradeSteps).
 type Limits struct {
-	MaxCostUSDPerTree *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD the turns of one request tree may cost in all before it gets no more turns: no asked work, and no reply an on delivers. Only the tree's own turns count, wherever they ran. 0 is off. Absent in a PUT: 0."`
+	MaxCostUSDPerTree      *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD the turns of one request tree may cost in all before it gets no more turns: no asked work, and no reply an on delivers. Only the tree's own turns count, wherever they ran. 0 is off. Absent in a PUT: 0."`
+	MaxMinutesPerAskedTurn *int     `toml:"max_minutes_per_asked_turn" json:"max_minutes_per_asked_turn,omitempty" doc:"Minutes a turn no person sent may run before AgentBus stops it, as a stop does, and it ends failed with reason timeout: a turn an agent asked for (ask_agent, start_agent, review_turn) and a reply an on delivers. A smaller timeout_minutes on the turn wins. A command line (run_command, agent shell) keeps its own limit, 30 minutes unless it asked for another. Counted from when the turn starts, not while it waits. The person's own turns are not limited by it. Up to 1440; 0 is off. Absent in a PUT: 120."`
 }
 
 // DefaultPolicy is the policy of a missing or empty file.
@@ -166,6 +174,7 @@ func (p *Policy) fill() {
 		}
 	}
 	setInt(&p.Workspaces.PutAwayAfterMinutes, DefaultPutAwayAfterMinutes)
+	setInt(&p.Limits.MaxMinutesPerAskedTurn, DefaultAskedTurnMinutes)
 	if p.Limits.MaxCostUSDPerTree == nil {
 		off := 0.0
 		p.Limits.MaxCostUSDPerTree = &off
@@ -192,6 +201,9 @@ func (p *Policy) Check() error {
 	}
 	if c := p.Limits.MaxCostUSDPerTree; c != nil && (*c < 0 || *c != *c) {
 		return errors.New("[limits] max_cost_usd_per_tree must be 0 (off) or more")
+	}
+	if v := p.Limits.MaxMinutesPerAskedTurn; v != nil && (*v < 0 || *v > MaxAskedTurnMinutes) {
+		return errors.New("[limits] max_minutes_per_asked_turn must be from 0 (off) to 1440")
 	}
 	for _, f := range p.HomeFiles {
 		if err := grantShape(f); err != nil {
@@ -415,6 +427,7 @@ func FormatPolicy(p Policy) []byte {
 		"allow": p.Allow, "ask": p.Ask, "forbid": p.Forbid,
 		"home_files":                        p.HomeFiles,
 		"limits.max_cost_usd_per_tree":      *p.Limits.MaxCostUSDPerTree,
+		"limits.max_minutes_per_asked_turn": *p.Limits.MaxMinutesPerAskedTurn,
 		"agent_api.apply":                   *p.AgentAPI.Apply,
 		"context.history_budget":            *p.Context.HistoryBudget,
 		"workspaces.put_away_after_minutes": *p.Workspaces.PutAwayAfterMinutes,

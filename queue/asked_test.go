@@ -266,6 +266,11 @@ func TestResultPrompt(t *testing.T) {
 	if !strings.Contains(p, "failed (setup)") || !strings.Contains(p, "Error: no such agent") {
 		t.Errorf("refused prompt:\n%s", p)
 	}
+	// #487: a turn stopped by its time limit says so, with the limit.
+	p = ResultPrompt(Job{Kind: KindTurn, State: Failed, Reason: ReasonTimeout, Spec: Spec{TimeLimit: 7200}, Result: json.RawMessage(`{"session":"s"}`)}, nil, "", nil)
+	if !strings.Contains(p, "it ran past its time limit of 120 minutes and was stopped") {
+		t.Errorf("timed out prompt:\n%s", p)
+	}
 }
 
 // A delivered result's turn names the asking turn's agent, as control

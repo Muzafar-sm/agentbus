@@ -39,6 +39,19 @@ type Limits struct {
 	// MaxCostUSD: what the turns of one request tree may cost in all before
 	// it gets no more turns. 0 is off.
 	MaxCostUSD float64 `json:"max_cost_usd,omitempty"`
+	// MaxTurnMinutes: the most minutes a turn it binds may run (Spec.TimeLimit).
+	// 0 is off, as in an on registered before the key existed.
+	MaxTurnMinutes int `json:"max_turn_minutes,omitempty"`
+}
+
+// timeLimit is the time limit, in seconds, of a turn l binds that asked for
+// asked seconds (0: none): the smaller of the two, where l has one.
+func (l Limits) timeLimit(asked int64) int64 {
+	most := int64(l.MaxTurnMinutes) * 60
+	if most > 0 && (asked == 0 || asked > most) {
+		return most
+	}
+	return asked
 }
 
 // LimitError is a cap on asked work that was reached. Its text says which,

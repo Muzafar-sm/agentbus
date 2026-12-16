@@ -142,6 +142,10 @@ type Config struct {
 	// by file waits after its first file until its turn is stopped or this
 	// runner stops (isolation.Request.HoldCopy).
 	HoldCopy bool
+	// TimeLimit, for tests only (AGENTBUS_TEST_TIME_LIMIT_MS): a turn that
+	// has a time limit (queue.Spec.TimeLimit) is stopped after this long
+	// instead, so a cross-process test of the limit takes seconds, not minutes.
+	TimeLimit time.Duration
 
 	// StopWait bounds how long a runner waits for a stopped turn to end
 	// before it lets go of the job. Zero means one minute.
@@ -2515,7 +2519,11 @@ func (r *Runner) follow(ctx context.Context, at *attempt, turn *run.Turn) {
 	began := time.Now()
 	var limit <-chan time.Time // the turn's time limit, when it has one
 	if s := at.job.Spec.TimeLimit; s > 0 {
-		t := time.NewTimer(time.Duration(s) * time.Second)
+		d := time.Duration(s) * time.Second
+		if r.cfg.TimeLimit > 0 {
+			d = r.cfg.TimeLimit
+		}
+		t := time.NewTimer(d)
 		defer t.Stop()
 		limit = t.C
 	}

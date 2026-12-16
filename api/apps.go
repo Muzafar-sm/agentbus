@@ -80,6 +80,7 @@ func startAgentApp() toolreg.Tool {
 					"description": "Optional. When you hear back: done (the default), once when its work is done; every, after each of its turns; none, never."},
 				"mode": map[string]any{"type": "string", "enum": []any{"direct", "copy", "sandbox"},
 					"description": "Optional. The new workspace's mode, only to narrow it: no wider than your own or the agent's. Absent: the agent's own mode, narrowed to yours."},
+				"timeout_minutes": askedTimeout,
 			},
 			"required":             []any{"agent", "prompt"},
 			"additionalProperties": false,
@@ -94,7 +95,8 @@ func startAgentApp() toolreg.Tool {
 					RequestBody: map[string]any{"workspace": "$steps.workspace.outputs.workspace", "agent": "$inputs.agent", "report": "$inputs.report"},
 					Outputs:     map[string]string{"session": "$response.body#/session", "workspace": "$response.body#/workspace"}},
 				{StepID: "start", OperationID: "startTurn",
-					RequestBody: map[string]any{"session": "$steps.session.outputs.session", "agent": "$inputs.agent", "prompt": "$inputs.prompt"},
+					RequestBody: map[string]any{"session": "$steps.session.outputs.session", "agent": "$inputs.agent", "prompt": "$inputs.prompt",
+						"timeout_minutes": "$inputs.timeout_minutes"},
 					Outputs: map[string]string{"turn": "$response.body#/turn", "session": "$response.body#/session", "message": "$response.body#/message",
 						"state": "$response.body#/state"}},
 			},
@@ -103,6 +105,13 @@ func startAgentApp() toolreg.Tool {
 		}},
 	}
 }
+
+// askedTimeout is the timeout_minutes input of the tools that start an agent's
+// turn: POST /api/v0/turns checks it, and [limits] max_minutes_per_asked_turn
+// caps it where the job is made (queue.Limits).
+var askedTimeout = map[string]any{"type": "integer", "minimum": 1, "maximum": MaxCommandMinutes,
+	"description": "Optional. The most minutes the turn it starts may run, 1 to 240; past it the turn is stopped and you hear it timed out. " +
+		"Absent, or above the person's limit for asked turns (120 by default): that limit."}
 
 // runCommandApp is run_command: hand a long shell command to AgentBus, so the
 // turn ends when it answers and the command's end comes back as a new turn.
@@ -176,8 +185,9 @@ func reviewTurnApp() toolreg.Tool {
 		Inputs: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"turn":  map[string]any{"type": "string", "description": "Optional. One turn to review (its id). Omit to review your workspace's whole unapplied set."},
-				"agent": map[string]any{"type": "string", "description": "The saved agent to review it (from GET /api/v0/agents)."},
+				"turn":            map[string]any{"type": "string", "description": "Optional. One turn to review (its id). Omit to review your workspace's whole unapplied set."},
+				"agent":           map[string]any{"type": "string", "description": "The saved agent to review it (from GET /api/v0/agents)."},
+				"timeout_minutes": askedTimeout,
 			},
 			"required":             []any{"agent"},
 			"additionalProperties": false,
@@ -207,8 +217,9 @@ func reviewTurnApp() toolreg.Tool {
 						"reviews_workspace": "$response.body#/reviews_workspace"}},
 				{StepID: "start", OperationID: "startTurn",
 					RequestBody: map[string]any{
-						"session": "$steps.session.outputs.session",
-						"agent":   "$inputs.agent",
+						"session":         "$steps.session.outputs.session",
+						"agent":           "$inputs.agent",
+						"timeout_minutes": "$inputs.timeout_minutes",
 						// A named turn reviews that turn's diff; no turn reviews the
 						// workspace's whole unapplied set (the same GET the Apply panel
 						// shows). The reviewer's token may read its own workspace's
@@ -274,7 +285,8 @@ func askAgentApp() toolreg.Tool {
 				"prompt": map[string]any{"type": "string", "description": "What to ask it to do."},
 				"report": map[string]any{"type": "string", "enum": []any{"done", "every", "none"},
 					"description": "Optional. When you hear back: done (the default), once when its work is done; every, after each of its turns; none, never. Only for a new session: a session you continue reports as it was opened to."},
-				"session": map[string]any{"type": "string", "description": "Optional. A session to continue, from an earlier ask's reply: one your session opened, or one below it. Its agent must be the one named in agent. Omit for a new session."},
+				"session":         map[string]any{"type": "string", "description": "Optional. A session to continue, from an earlier ask's reply: one your session opened, or one below it. Its agent must be the one named in agent. Omit for a new session."},
+				"timeout_minutes": askedTimeout,
 			},
 			"required":             []any{"agent", "prompt"},
 			"additionalProperties": false,
@@ -303,7 +315,7 @@ func askAgentApp() toolreg.Tool {
 				{StepID: "start", OperationID: "startTurn",
 					RequestBody: map[string]any{
 						"session": map[string]any{"if_present": "$inputs.session", "then": "$inputs.session", "else": "$steps.session.outputs.session"},
-						"agent":   "$inputs.agent", "prompt": "$inputs.prompt"},
+						"agent":   "$inputs.agent", "prompt": "$inputs.prompt", "timeout_minutes": "$inputs.timeout_minutes"},
 					Outputs: map[string]string{"turn": "$response.body#/turn", "session": "$response.body#/session", "message": "$response.body#/message",
 						"state": "$response.body#/state", "steer": "$response.body#/steer"}},
 			},

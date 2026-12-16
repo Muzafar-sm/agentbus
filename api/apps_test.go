@@ -308,3 +308,46 @@ func TestStepObjectValuesResolve(t *testing.T) {
 		t.Fatal("a reference to a later step inside an object was accepted")
 	}
 }
+
+// #487: the tools that start an agent's turn take timeout_minutes and hand it
+// to POST /api/v0/turns; left out, the turn's body has none, so the person's
+// limit for asked turns holds.
+func TestAskingAppsForwardTimeout(t *testing.T) {
+	t.Parallel()
+	a := &API{}
+	stepOut := map[string]map[string]any{
+		"workspace": {"workspace": "ws_new"},
+		"session":   {"session": "s_asked", "workspace": "ws_new", "reviews_workspace": "ws_own"},
+	}
+	for _, tool := range []toolreg.Tool{startAgentApp(), reviewTurnApp(), askAgentApp()} {
+		props, _ := tool.Inputs["properties"].(map[string]any)
+		if _, ok := props["timeout_minutes"]; !ok {
+			t.Errorf("%s takes no timeout_minutes", tool.Name)
+		}
+		var start toolreg.Step
+		for _, s := range tool.Run.App.Steps {
+			if s.StepID == "start" {
+				start = s
+			}
+		}
+		if start.OperationID != "startTurn" {
+			t.Fatalf("%s has no startTurn step", tool.Name)
+		}
+		args := map[string]any{"agent": "a_1", "prompt": "do it"}
+		body, _, why := a.resolveStep(start, args, "s_caller", stepOut)
+		if why != "" {
+			t.Fatalf("%s without a timeout: %s", tool.Name, why)
+		}
+		if v, ok := body["timeout_minutes"]; ok {
+			t.Errorf("%s sent timeout_minutes %v that was not asked for", tool.Name, v)
+		}
+		args["timeout_minutes"] = float64(7)
+		body, _, why = a.resolveStep(start, args, "s_caller", stepOut)
+		if why != "" {
+			t.Fatalf("%s with a timeout: %s", tool.Name, why)
+		}
+		if v := body["timeout_minutes"]; v != float64(7) {
+			t.Errorf("%s sent timeout_minutes %v, want 7", tool.Name, v)
+		}
+	}
+}

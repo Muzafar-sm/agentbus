@@ -129,6 +129,7 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	// A value out of range names its key.
 	for _, tc := range []struct{ body, want string }{
 		{`{"limits":{"max_cost_usd_per_tree":-1}}`, "max_cost_usd_per_tree must be 0"},
+		{`{"limits":{"max_minutes_per_asked_turn":1441}}`, "max_minutes_per_asked_turn must be from 0"},
 		{`{"context":{"history_budget":0}}`, "history_budget must be above 0"},
 		{`{"forbid":"git push"}`, "forbid has the wrong type"},
 		{`{"allow":["go test:*"]}`, `allow entry "go test:*" has a star`},
