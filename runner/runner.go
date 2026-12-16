@@ -2528,11 +2528,13 @@ func (r *Runner) follow(ctx context.Context, at *attempt, turn *run.Turn) {
 		limit = t.C
 	}
 	var stopWait <-chan time.Time // set once a stop is sent
-	stop := func(why string) {
-		at.event("turn.stop", map[string]any{"why": why, "running": r.cfg.Engine.Stop(turn.ID)})
+	stop := func(why string) (running bool) {
+		running = r.cfg.Engine.Stop(turn.ID)
+		at.event("turn.stop", map[string]any{"why": why, "running": running})
 		if stopWait == nil {
 			stopWait = time.After(r.cfg.StopWait)
 		}
+		return running
 	}
 wait:
 	for {
@@ -2552,8 +2554,14 @@ wait:
 			cancelCh, cancelled = nil, true
 			stop("cancel")
 		case <-limit:
-			limit, timedOut = nil, true
-			stop(queue.ReasonTimeout)
+			// Only a stop that finds the agent running times the turn out. One
+			// that had exited, its end still settling (the sweep, its output),
+			// ended by itself and ends as its agent did; one a cancel already
+			// stopped stays cancelled (#487).
+			limit = nil
+			if !cancelled {
+				timedOut = stop(queue.ReasonTimeout)
+			}
 		case <-at.stale:
 			stop("stale")
 			select {
