@@ -114,9 +114,7 @@ func TestEveryRefusalNamesItsField(t *testing.T) {
 	}
 }
 
-// Every enum value an input offers makes an agent beside some choice of the
-// other inputs, and the defaults fit together. A value that fits beside only
-// some choices is taken (#653).
+// #653: an enum value is taken when some choice of the other inputs fits it.
 func TestEveryChoiceIsChecked(t *testing.T) {
 	doc := func(inputs, spec string) string {
 		return "package: test_one\nkind: agent\nversion: 1\ntitle: Test one\ndescription: A test agent.\n" +
@@ -148,7 +146,11 @@ func TestEveryChoiceIsChecked(t *testing.T) {
 		{"defaults that do not fit together", doc("    harness: {type: string, enum: [claude, agy], default: agy}\n    access: {type: string, enum: [subscription, openrouter], default: openrouter}\n", both+model), "spec.access", "harness agy cannot use access openrouter yet"},
 		{"nothing fits, and a mode is not to blame", doc("    a_mode: {type: string, enum: [copy]}\n    harness: {type: string, enum: [agy]}\n    access: {type: string, enum: [openrouter]}\n", "  harness: $inputs.harness\n  access: $inputs.access\n  mode: $inputs.a_mode\n"+model), "spec.access", "from $inputs.access: harness agy cannot use access openrouter yet"},
 		{"an access that needs a model, and no other", doc("    access: {type: string, enum: [openrouter]}\n", access), "spec.model", "needs a model"},
+		{"one input for a harness and its access", doc("    x: {type: string}\n", "  harness: $inputs.x\n  access: $inputs.x\n  mode: copy\n"), "spec.access", "access must be"},
+		{"one input for an access and a mode", doc("    harness: {type: string, enum: [opencode, claude]}\n    x: {type: string}\n", "  harness: $inputs.harness\n  access: $inputs.x\n  mode: $inputs.x\n"), "spec.mode", agents.BadMode},
 
+		{"one input for a harness and a model", doc("    x: {type: string}\n", "  harness: $inputs.x\n  access: subscription\n  model: $inputs.x\n"), "", ""},
+		{"one input for a mode and a description", doc("    x: {type: string}\n", "  description: $inputs.x\n  harness: claude\n  access: subscription\n  mode: $inputs.x\n"), "", ""},
 		{"a pair that does not fit among pairs that do", doc(harnesses+accesses, both+model), "", ""},
 		{"the same, the first pair not fitting", doc("    harness: {type: string, enum: [agy, claude]}\n    access: {type: string, enum: [openrouter, subscription]}\n", both+model), "", ""},
 		{"every mode", doc("    mode: {type: string, enum: [direct, copy, sandbox]}\n", mode), "", ""},
@@ -175,168 +177,159 @@ func TestEveryChoiceIsChecked(t *testing.T) {
 	}
 }
 
-// The check agrees with the create on every small package of harnesses,
-// accesses, models and modes: it takes one when the defaults make an agent
-// with some choice of the rest, and every enum value is in some choice that
-// does. Each choice is made by FillAgent and judged as a create judges it.
-func TestCheckAgreesWithEveryCreate(t *testing.T) {
-	type input = PackageInput
-	str := func(s string) *string { return &s }
-	enum := func(d *string, vs ...string) *input { return &input{Type: "string", Enum: vs, Default: d} }
-	harnesses := []*input{enum(nil, "claude", "agy"), enum(nil, "agy", "claude"), enum(nil, "agy"), enum(nil, "opencode", "agy"),
-		enum(str("agy"), "claude", "agy"), enum(nil, "claude", "opencode", "agy"), enum(nil, "claude", "cluade")}
-	accesses := []*input{enum(nil, "subscription", "openrouter"), enum(nil, "openrouter", "subscription"), enum(nil, "openrouter"), enum(nil, "xai", "api"),
-		enum(str("openrouter"), "subscription", "openrouter"), enum(nil, "subscription"), {Type: "string", Default: str("openrouter")}}
-	models := []*input{nil, enum(nil, "", "m"), enum(nil, ""), enum(str(""), "m", ""), {Type: "string"}, {Type: "string", Default: str("")}}
-	modes := []*input{enum(nil, "copy", "sandbox"), enum(nil, "copy", ""), {Type: "string", Default: str("")}}
-	// tries are the values a caller may give i; nil gives none.
-	tries := func(i *input, free ...string) []*string {
-		var out []*string
-		if i == nil || i.Default != nil {
-			out = append(out, nil)
+// cross is every way to take one of each list.
+func cross[T any](lists ...[]T) [][]T {
+	out := [][]T{nil}
+	for _, list := range lists {
+		var next [][]T
+		for _, row := range out {
+			for _, v := range list {
+				next = append(next, append(slices.Clone(row), v))
+			}
 		}
-		if i == nil {
-			return out
-		}
-		vs := i.Enum
-		if vs == nil {
-			vs = free
-		}
-		for _, v := range vs {
-			out = append(out, &v)
-		}
-		return out
+		out = next
 	}
+	return out
+}
+
+// The check takes a package exactly when creates from it, one per choice of
+// its inputs, use every enum value, and one leaves the defaults alone.
+func TestCheckAgreesWithEveryCreate(t *testing.T) {
+	str := func(s string) *string { return &s }
+	enum := func(d *string, vs ...string) *PackageInput {
+		return &PackageInput{Type: "string", Enum: vs, Default: d}
+	}
+	free := func(d *string) *PackageInput { return &PackageInput{Type: "string", Default: d} }
+	fields := []string{"harness", "access", "model", "mode"}
+	words := [][]string{nil, {"subscription", "openrouter", "api", "xai"}, {"", "m"}, {"copy"}} // for an input with no enum
+	packages := cross(
+		[]*PackageInput{enum(nil, "claude", "agy"), enum(nil, "agy", "claude"), enum(nil, "agy"), enum(nil, "opencode", "agy"),
+			enum(str("agy"), "claude", "agy"), enum(nil, "claude", "opencode", "agy"), enum(nil, "claude", "cluade")},
+		[]*PackageInput{enum(nil, "subscription", "openrouter"), enum(nil, "openrouter", "subscription"), enum(nil, "openrouter"), enum(nil, "xai", "api"),
+			enum(str("openrouter"), "subscription", "openrouter"), enum(nil, "subscription"), free(str("openrouter"))},
+		[]*PackageInput{nil, enum(nil, "", "m"), enum(nil, ""), enum(str(""), "m", ""), free(nil), free(str(""))},
+		[]*PackageInput{enum(nil, "copy", "sandbox"), enum(nil, "copy", ""), free(str(""))})
 	taken := 0
-	for _, h := range harnesses {
-		for _, a := range accesses {
-			for _, m := range models {
-				for _, mode := range modes {
-					p := Package{Package: "test_one", Kind: KindAgent, Version: 1, Title: "T", Description: "D",
-						Inputs: &Inputs{Type: "object", Properties: map[string]PackageInput{"harness": *h, "access": *a, "mode": *mode}},
-						Spec:   map[string]any{"name": "N", "harness": "$inputs.harness", "access": "$inputs.access", "mode": "$inputs.mode"}}
-					if m != nil {
-						p.Inputs.Properties["model"], p.Spec["model"] = *m, "$inputs.model"
-					}
-					usable, defaults := map[string]bool{}, false
-					for _, hv := range tries(h) {
-						for _, av := range tries(a, "subscription", "openrouter", "api", "xai") {
-							for _, mv := range tries(m, "", "m") {
-								for _, dv := range tries(mode, "copy") {
-									given := map[string]string{}
-									byDefault := true // every input with a default is left to it
-									for name, v := range map[string]*string{"harness": hv, "access": av, "model": mv, "mode": dv} {
-										if v != nil {
-											given[name] = *v
-											byDefault = byDefault && p.Inputs.Properties[name].Default == nil
-										}
-									}
-									f, r := FillAgent(p, raw(given))
-									if r != nil {
-										t.Fatalf("%v: %v", given, r)
-									}
-									creates := func(f agents.Fields) bool { return f.Mode != "" && agents.Check(&f) == "" }
-									defaults = defaults || byDefault && creates(f.Fields)
-									if m == nil {
-										f.Fields.Model = "m" // the caller's body sends it
-									}
-									if creates(f.Fields) {
-										usable["harness "+f.Fields.Harness], usable["access "+f.Fields.Access] = true, true
-										usable["model "+f.Fields.Model], usable["mode "+f.Fields.Mode] = true, true
-									}
-								}
-							}
-						}
-					}
-					want := defaults
-					for name, i := range p.Inputs.Properties {
-						for _, v := range i.Enum {
-							want = want && usable[name+" "+v]
-						}
-					}
-					doc, err := json.Marshal(p)
-					if err != nil {
-						t.Fatal(err)
-					}
-					_, err = Parse(doc)
-					if (err == nil) != want {
-						t.Fatalf("%s: %v, want taken %v", doc, err, want)
-					}
-					if err == nil {
-						taken++
-						continue
-					}
-					// A value the refusal names is one no create takes.
-					for name, i := range p.Inputs.Properties {
-						for n, v := range i.Enum {
-							if refusal(t, err).Field == fmt.Sprintf("inputs.properties.%s.enum[%d]", name, n) && usable[name+" "+v] {
-								t.Fatalf("%s: %v, but a create takes it", doc, err)
-							}
-						}
-					}
+	for _, inputs := range packages {
+		p := Package{Package: "test_one", Kind: KindAgent, Version: 1, Title: "T", Description: "D",
+			Inputs: &Inputs{Type: "object", Properties: map[string]PackageInput{}}, Spec: map[string]any{"name": "N"}}
+		choices := make([][]*string, len(fields)) // nil: the caller gives none
+		for n, i := range inputs {
+			if i == nil || i.Default != nil {
+				choices[n] = append(choices[n], nil)
+			}
+			if i == nil {
+				continue
+			}
+			p.Inputs.Properties[fields[n]], p.Spec[fields[n]] = *i, "$inputs."+fields[n]
+			offered := i.Enum
+			if offered == nil {
+				offered = words[n]
+			}
+			for _, v := range offered {
+				choices[n] = append(choices[n], &v)
+			}
+		}
+		used, byDefault := map[string]bool{}, false
+		for _, choice := range cross(choices...) {
+			with, untouched := map[string]string{}, true
+			for n, v := range choice {
+				if v != nil {
+					with[fields[n]] = *v
+					untouched = untouched && inputs[n].Default == nil
+				}
+			}
+			filled, r := FillAgent(p, raw(with))
+			if r != nil {
+				t.Fatalf("%v: %v", with, r)
+			}
+			f := filled.Fields
+			creates := func(f agents.Fields) bool { return f.Mode != "" && agents.Check(&f) == "" }
+			byDefault = byDefault || untouched && creates(f)
+			if inputs[2] == nil {
+				f.Model = "m" // sent beside from
+			}
+			if creates(f) {
+				for n, v := range []string{f.Harness, f.Access, f.Model, f.Mode} {
+					used[fields[n]+" "+v] = true
 				}
 			}
 		}
+		want, unused := byDefault, map[string]bool{}
+		for name, i := range p.Inputs.Properties {
+			for n, v := range i.Enum {
+				if !used[name+" "+v] {
+					want, unused[fmt.Sprintf("inputs.properties.%s.enum[%d]", name, n)] = false, true
+				}
+			}
+		}
+		doc, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Parse(doc)
+		if (err == nil) != want {
+			t.Fatalf("%s: %v, want taken %v", doc, err, want)
+		}
+		if err == nil {
+			taken++
+		} else if field := refusal(t, err).Field; strings.Contains(field, ".enum[") && !unused[field] {
+			t.Fatalf("%s: %v, but a create takes it", doc, err)
+		}
 	}
-	if taken == 0 {
-		t.Fatal("no package was taken: the cases show nothing")
+	if len(packages) != 882 || taken == 0 {
+		t.Fatalf("%d packages, %d taken", len(packages), taken)
 	}
 }
 
-// What checkChoices counts on in agents.CheckField, over every harness and
-// access: the fields outside judgedTogether change no verdict, and a choice
-// that makes an agent still does with any of its fields left for sample to
-// fill. A field new to agents.Fields is refused here until it is placed.
+// checkChoices counts on this of agents.CheckField: only judgedTogether
+// fields change each other's verdict, and what makes an agent still does
+// with some of them left to sample.
 func TestCheckFieldJudgesTheRestAlone(t *testing.T) {
-	known := append([]string{"key_env", "home"}, agentFields...) // the first two are the caller's
+	placed := append([]string{"key_env", "home"}, agentFields...)
 	ft := reflect.TypeFor[agents.Fields]()
 	for i := range ft.NumField() {
-		if name, _, _ := strings.Cut(ft.Field(i).Tag.Get("json"), ","); !slices.Contains(known, name) {
-			t.Errorf("agents.Fields has a new field %s: say here whether CheckField judges it by another field, and add it to judgedTogether if so", name)
+		if name, _, _ := strings.Cut(ft.Field(i).Tag.Get("json"), ","); !slices.Contains(placed, name) {
+			t.Errorf("agents.Fields has a new field %s: place it here, and in judgedTogether if CheckField judges it by another", name)
 		}
 	}
-	p := Package{Spec: map[string]any{}, Inputs: &Inputs{}}
+	p := Package{Spec: map[string]any{}}
 	bound := map[string]string{}
 	for _, k := range agentFields {
 		p.Spec[k], bound[k] = "$inputs."+k, k
 	}
-	kinds, models := map[string]bool{}, map[string]bool{"": true, "m": true}
+	var harnesses, accesses []string
+	models := []string{"", "m"}
 	for _, h := range harness.All() {
+		harnesses = append(harnesses, h.Info().Name)
 		for _, a := range h.Info().Access {
-			kinds[a.Kind] = true
-			for _, m := range a.Models {
-				models[m] = true
-			}
+			accesses = append(accesses, a.Kind)
+			models = append(models, a.Models...)
 		}
 	}
-	for _, h := range harness.All() {
-		for kind := range kinds {
-			for m := range models {
-				trio := map[string]string{"harness": h.Info().Name, "access": kind, "model": m}
-				field, why := try(p, bound, trio)
-				for _, mode := range []string{"direct", "copy", "sandbox"} {
-					for _, text := range []string{"N", strings.Repeat("n", agents.MaxName)} {
-						all := maps.Clone(trio)
-						all["mode"], all["name"], all["description"] = mode, text, text
-						if f, w := try(p, bound, all); f != field || w != why {
-							t.Errorf("%v: %s %q, but %s %q without mode, name and description", all, f, w, field, why)
-						}
-					}
+	unique := func(vs []string) []string { slices.Sort(vs); return slices.Compact(vs) }
+	for _, c := range cross(harnesses, unique(accesses), unique(models)) {
+		choice := map[string]string{"harness": c[0], "access": c[1], "model": c[2]}
+		field, why := try(p, bound, choice)
+		for _, rest := range cross([]string{"direct", "copy", "sandbox"}, []string{"N", strings.Repeat("n", agents.MaxName)}) {
+			all := maps.Clone(choice)
+			all["mode"], all["name"], all["description"] = rest[0], rest[1], rest[1]
+			if f, w := try(p, bound, all); f != field || w != why {
+				t.Errorf("%v: %s %q, but %s %q without mode, name and description", all, f, w, field, why)
+			}
+		}
+		if why != "" {
+			continue
+		}
+		for _, keep := range cross([]bool{true, false}, []bool{true, false}, []bool{true, false}) {
+			some := maps.Clone(choice)
+			for n, k := range judgedTogether {
+				if !keep[n] {
+					delete(some, k)
 				}
-				if why != "" {
-					continue
-				}
-				for left := range 1 << len(judgedTogether) {
-					some := maps.Clone(trio)
-					for n, k := range judgedTogether {
-						if left>>n&1 == 1 {
-							delete(some, k)
-						}
-					}
-					if _, w := try(p, bound, some); w != "" {
-						t.Errorf("%v makes an agent, but %v with the rest filled by sample does not: %s", trio, some, w)
-					}
-				}
+			}
+			if _, w := try(p, bound, some); w != "" {
+				t.Errorf("%v makes an agent, but %v with the rest left to sample does not: %s", choice, some, w)
 			}
 		}
 	}

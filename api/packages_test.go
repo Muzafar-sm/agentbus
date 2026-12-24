@@ -119,8 +119,7 @@ type skipsWithLive struct{ KeyStore }
 
 func (skipsWithLive) WithLive(string, string, func() error) error { return nil }
 
-// The check itself runs outside WithLive, which holds the queue's one
-// writer: a slow package never keeps other writes waiting (#653).
+// A slow check never keeps other writes waiting (#653).
 func TestPackagesCheckRunsOffTheWriter(t *testing.T) {
 	e := newJobsEnv(t)
 	withPackages(t, e)
