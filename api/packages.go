@@ -96,10 +96,12 @@ func (a *API) checkPackage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body could not be read")
 		return
 	}
-	// It stores nothing, but as every call but a GET it answers only a
-	// caller whose key is still live once the call is in.
-	var p packages.Package
-	live := a.withLive(r, func() error { p, err = packages.Parse(data); return nil })
+	// Before withLive, which holds the queue's one writer: a check stores
+	// nothing, and no other write waits for it.
+	p, err := packages.Parse(data)
+	// As every call but a GET it answers only a caller whose key is still
+	// live once the call is in.
+	live := a.withLive(r, func() error { return nil })
 	if writeRevoked(w, live) {
 		return
 	}

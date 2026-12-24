@@ -34,6 +34,16 @@ func TestPackagesCheckCommand(t *testing.T) {
 		!strings.Contains(errb.String(), "2 of 3 package files refused") {
 		t.Fatalf("a bad file: %d %q %q", code, out.String(), errb.String())
 	}
+	// A choice every create would refuse (#653).
+	if err := os.WriteFile(bad, []byte(strings.NewReplacer("package: test_lead", "package: test_bad",
+		"enum: [claude, codex]", "enum: [claude, agy]", "access: subscription", "access: openrouter").Replace(string(data))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	errb.Reset()
+	if code := runPackages([]string{"check", bad}, &out, &errb); code != 1 ||
+		!strings.Contains(errb.String(), `inputs.properties.harness.enum[1]: "agy" as spec.access: harness agy cannot use access openrouter yet`) {
+		t.Fatalf("a choice no create takes: %d %q", code, errb.String())
+	}
 	for _, args := range [][]string{nil, {"check"}, {"list", good}} {
 		if code := runPackages(args, &out, &errb); code != 2 {
 			t.Errorf("%v: %d", args, code)

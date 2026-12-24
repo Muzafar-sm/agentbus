@@ -1216,7 +1216,9 @@ var packageRoutes = []route{
 			"It is the one check: the same code checks the built-ins this binary carries, the registry repository's pull requests (agentbus packages check), and every package read. " +
 			"The reply says whether it is valid and, when it is not, the field and why: one refusal, the first found. " +
 			"It refuses any field that could hold a secret (by its name, such as api_key or token, or a value shaped like a key), a value that holds $inputs other than as the whole value $inputs.<name>, an input no field uses, and the kind program, which this release does not add yet; harness is no kind. " +
-			"An agent's spec is checked as POST /api/v0/agents checks its body, with each input's default, first enum value or a fitting sample in its place. " +
+			"An agent's spec is checked as POST /api/v0/agents checks its body, with a fitting sample in place of each input. " +
+			"Then every value of every enum is tried, and one that fits beside no choice of the other inputs is refused, as are defaults that do not fit together. " +
+			"A value that fits beside some choices only is taken: the create refuses the pairs that do not fit. " +
 			"A policy's spec (allow, forbid, budget) is checked rule by rule: each action must be a level (read, write, delete, send, permissions), an operation's name such as startTurn, or tool:read, tool:write, tool:send or tool:delete; " +
 			"on, present, and each resource of except must be Type::name of a known type (Agent, Session, Turn, Workspace, Key, Tool, Model) whose name that type's own names allow, with only a trailing *; an action name in except only under a rule on the level it is filed under, and a tool call's except only tools; " +
 			"an input only in on, each one required or with a default, and its default and every enum value a resource; a decimal only in budget.limit_usd. The check of a policy limits nothing: nothing reads a policy package yet.",

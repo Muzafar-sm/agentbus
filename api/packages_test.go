@@ -114,6 +114,23 @@ func TestPackagesCheckStoreFails(t *testing.T) {
 	}
 }
 
+// skipsWithLive holds a live key and never runs what WithLive is given.
+type skipsWithLive struct{ KeyStore }
+
+func (skipsWithLive) WithLive(string, string, func() error) error { return nil }
+
+// The check itself runs outside WithLive, which holds the queue's one
+// writer: a slow package never keeps other writes waiting (#653).
+func TestPackagesCheckRunsOffTheWriter(t *testing.T) {
+	e := newJobsEnv(t)
+	withPackages(t, e)
+	e.api.cfg.Keys = skipsWithLive{e.api.cfg.Keys}
+	body := `{"package":"test_new","kind":"agent","version":1,"title":"New","description":"New.","spec":{"name":"New","harness":"claude","access":"subscription"}}`
+	if resp, raw := do(t, e.req(t, "POST", "/api/v0/packages/check", strings.NewReader(body))); resp.StatusCode != 200 || !strings.Contains(raw, `"package":"test_new"`) {
+		t.Fatalf("check: %d %s, want it answered", resp.StatusCode, raw)
+	}
+}
+
 // The check takes YAML or JSON, stores nothing, and names the field of a
 // refusal.
 func TestPackagesCheck(t *testing.T) {
@@ -150,6 +167,32 @@ func TestPackagesCheck(t *testing.T) {
 	var list PackageList
 	if readJSON(t, e, "/api/v0/packages", &list); len(list.Packages) != 8 {
 		t.Fatalf("the check stored something: %+v", list)
+	}
+}
+
+// The check refuses a choice of inputs for the reason a create of that same
+// agent is refused (#653).
+func TestPackagesCheckAgreesWithCreate(t *testing.T) {
+	e := newJobsEnv(t)
+	withPackages(t, e)
+	for _, c := range []struct{ name, inputs, spec, agent, field, why string }{
+		{"an empty mode default", `"mode":{"type":"string","default":""}`,
+			`"harness":"claude","access":"subscription","mode":"$inputs.mode"`,
+			`"harness":"claude","access":"subscription","mode":""`, "spec.mode", agents.BadMode},
+		{"a harness the access does not fit", `"harness":{"type":"string","enum":["claude","agy"]},"access":{"type":"string","enum":["openrouter"]}`,
+			`"harness":"$inputs.harness","access":"$inputs.access","model":"z-ai/glm-5.3","mode":"copy"`,
+			`"harness":"agy","access":"openrouter","model":"z-ai/glm-5.3","mode":"copy"`, "inputs.properties.harness.enum[1]", "harness agy cannot use access openrouter yet"},
+	} {
+		body := `{"package":"test_new","kind":"agent","version":1,"title":"New","description":"New.","inputs":{"type":"object","properties":{` + c.inputs + `}},"spec":{"name":"New",` + c.spec + `}}`
+		resp, raw := do(t, e.req(t, "POST", "/api/v0/packages/check", strings.NewReader(body)))
+		var got PackageChecked
+		if resp.StatusCode != 200 || json.Unmarshal([]byte(raw), &got) != nil || got.Valid || got.Field != c.field || !strings.Contains(got.Error, c.why) {
+			t.Errorf("%s: check: %d %s, want %s refused with %q", c.name, resp.StatusCode, raw, c.field, c.why)
+		}
+		resp, raw = do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(`{"name":"New",`+c.agent+`}`)))
+		if resp.StatusCode != 400 || !strings.Contains(raw, c.why) {
+			t.Errorf("%s: create: %d %s, want 400 with %q", c.name, resp.StatusCode, raw, c.why)
+		}
 	}
 }
 
