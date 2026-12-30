@@ -12,7 +12,7 @@ import (
 type Message struct {
 	ID          ids.MessageID `json:"id" doc:"The message's id (m_ and 16 hex digits)."`
 	Session     string        `json:"session"`
-	State       string        `json:"state" doc:"turn, delivered, pending or withdrawn. turn: it is, or was, a turn of its own, turn. delivered: a working turn of the session was given it as a note, delivered_to. pending: offered as a note to the session's working turn, not taken yet, or held behind a discard, update or close of the workspace, to run after it as a turn of its own (steer). withdrawn: it ended neither given nor run: the person withdrew it (DELETE on it, or a stop of its turn id), or its session ended first. No turn of it shows."`
+	State       string        `json:"state" doc:"turn, delivered, pending or withdrawn. turn: it is, or was, a turn of its own, turn. delivered: a working turn of the session was given it as a note, delivered_to. pending: offered as a note to the session's working turn, not taken yet, or held behind an archive's removal in the workspace, to run after it as a turn of its own (steer). withdrawn: it ended neither given nor run: the person withdrew it (DELETE on it, or a stop of its turn id), or its session ended first. No turn of it shows."`
 	Turn        string        `json:"turn,omitempty" doc:"With state turn: the message's own turn, as GET /api/v0/turns/{id} shows it."`
 	DeliveredTo string        `json:"delivered_to,omitempty" doc:"With state delivered: the turn that was given the message as a note. Its record holds the note as a context.added piece whose message is this id."`
 	Steer       string        `json:"steer,omitempty" doc:"As POST /api/v0/turns answered it: what became of the message's note when the session was busy. Absent when the session was idle."`
@@ -58,8 +58,8 @@ func (a *API) withdrawMessage(w http.ResponseWriter, r *http.Request, session st
 		writeError(w, http.StatusConflict, notPending)
 		return
 	}
-	switch j, err = a.cfg.Queue.CancelBy(queue.DefaultTeam, j.ID, callerRef(r)); {
-	case writeRevoked(w, err):
+	switch j, err = a.cfg.Queue.CancelBy(queue.DefaultTeam, j.ID, askedBy(r)); {
+	case a.writeKeyEnded(w, r, err):
 		return
 	case errors.Is(err, queue.ErrClaimed):
 		writeError(w, http.StatusConflict, noteHeld)

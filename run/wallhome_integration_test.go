@@ -42,7 +42,7 @@ func TestWalledTurnIsToldWhereScratchGoes(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(e.StopAll)
-		turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: copy, Temp: realTemp(t), Prompt: "hi"})
+		turn, err := e.Start(Request{Harness: "claude", Folder: folder, Boxed: copy, Prompt: "hi"})
 		if err != nil {
 			t.Fatalf("copy %v: Start: %v", copy, err)
 		}
@@ -95,7 +95,7 @@ func wallRefusedRecorded(t *testing.T, list []WallRefusal, incomplete bool) []ev
 		t.Fatal(err)
 	}
 	t.Cleanup(e.StopAll)
-	turn, err := e.Start(Request{Harness: "claude", Folder: realTemp(t), Copy: true, Temp: realTemp(t), Prompt: "hi"})
+	turn, err := e.Start(Request{Harness: "claude", Folder: realTemp(t), Boxed: true, Prompt: "hi"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestAgyResumesOnlyFromTheHomeItRanIn(t *testing.T) {
 			}
 			req := Request{Harness: "agy", Folder: folder, Session: session, Made: true, Prompt: "next", OwnLogin: true}
 			if c.nowCopy {
-				req.Copy, req.Temp = true, realTemp(t)
+				req.Boxed = true
 			}
 			turn, err := e.Start(req)
 			argv := lastArgv
@@ -241,95 +241,102 @@ func TestAgyResumesOnlyFromTheHomeItRanIn(t *testing.T) {
 	}
 }
 
-// Round 4 (2026-12-21): a codex turn of an agent whose home is its own, on
-// the person's login, runs in a CODEX_HOME of its own for the turn
-// (borrowsLogin), where no vendor resume is: after a run in the agent's
-// home that left one, it gets the earlier turns as text, never a resume its
-// folder does not hold. The same turn on the home's own login resumes.
-func TestCodexBorrowedLoginNeverResumes(t *testing.T) {
+// #852: a session of an agent with its own home that ran on the person's
+// login before 0.7.7. Its next turn is refused with the line that signs the
+// home in, and no agent starts (no wall is built, so no command runs). Once
+// the home is signed in the conversation goes on: codex's, which ran in a
+// folder of the turn's own and left no resume, from the earlier turns as
+// text, and codex's from a run in the home by the vendor's own resume there.
+// Claude's gets the text too, though a release before 0.7.7 saved a session in
+// the home: a boxed Claude turn saves none (#877), so a resume would leave no id
+// with this turn in it.
+func TestSessionOfAnAgentHomeGoesOnOnceSignedIn(t *testing.T) {
+	const agent = ids.AgentID("a_0123456789abcdef")
 	for i, c := range []struct {
-		name       string
-		homeLogin  bool
-		wantResume bool
-	}{{"person's login", false, false}, {"home's own login", true, true}} {
+		name, harness string
+		ranInHome     ids.AgentID
+		resume        string
+		asText        bool
+	}{{"codex, on a borrowed login", "codex", "", "", true}, {"codex, in the home", "codex", agent, "thread-1", false}, {"claude, in the home", "claude", agent, "0b5b9a7e-1111-4222-8333-444455556666", true}} {
 		t.Run(c.name, func(t *testing.T) {
 			var got Wall
-			e, home, _ := wallHomeEngine(t, &got, nil)
+			e, _, _ := wallHomeEngine(t, &got, nil)
 			e.cfg.AgentHomes = filepath.Join(realTemp(t), "agents")
-			if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(home, ".codex", "auth.json"), []byte("PERSON"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			const agent = ids.AgentID("a_0123456789abcdef")
 			lastArgv = nil
 			session, folder := fmt.Sprintf("s%07d", i+11), realTemp(t)
 			for _, ev := range []event.Event{
-				{ID: "e1", Kind: event.TurnStarted, Session: session, Turn: "t_first", Harness: "codex", Folder: folder, Text: "first", AgentID: agent},
-				{ID: "e2", Kind: event.RunStarted, Session: session, Turn: "t_first", Hold: "hold_1", Harness: "codex", Folder: folder, OwnLogin: true, AgentHome: agent, AgentID: agent},
-				{ID: "e3", Kind: event.RunEnded, Session: session, Turn: "t_first", Hold: "hold_1", Harness: "codex", Folder: folder, ResumeID: "thread-1"},
+				{ID: "e1", Kind: event.TurnStarted, Session: session, Turn: "t_first", Harness: c.harness, Folder: folder, Text: "the first ask", AgentID: agent},
+				{ID: "e2", Kind: event.RunStarted, Session: session, Turn: "t_first", Hold: "hold_1", Harness: c.harness, Folder: folder, OwnLogin: true, AgentHome: c.ranInHome, AgentID: agent},
+				{ID: "e3", Kind: event.RunEnded, Session: session, Turn: "t_first", Hold: "hold_1", Harness: c.harness, Folder: folder, ResumeID: c.resume},
 			} {
 				if _, _, err := e.cfg.Store.Append(ev); err != nil {
 					t.Fatal(err)
 				}
 			}
-			req := Request{Harness: "codex", Folder: folder, Session: session, Made: true, Prompt: "next", OwnLogin: true,
-				AgentHome: true, AgentID: agent, HomeLogin: c.homeLogin, Copy: true, Temp: realTemp(t)}
-			_, err := e.Start(req)
-			if got.Level == "" {
-				t.Fatalf("no wall was built: %v", err)
+			// The stand-in tool keeps its stdin, where codex gets its prompt.
+			stdin := filepath.Join(realTemp(t), "stdin")
+			e.cfg.Wall = func(w Wall, argv []string) ([]string, string, error) {
+				lastArgv = argv
+				return []string{"/bin/sh", "-c", "cat > '" + stdin + "'"}, "stand-in", os.Mkdir(w.Dir, 0o700)
 			}
-			if resumed := slices.Contains(lastArgv, "thread-1"); resumed != c.wantResume {
-				t.Fatalf("the resume in %q is %v, want %v", lastArgv, resumed, c.wantResume)
+			h, _ := harness.Get(c.harness)
+			next := func() (*Turn, error) {
+				return e.Start(Request{Harness: c.harness, Folder: folder, Session: session, Made: true, Prompt: "next", OwnLogin: true,
+					AgentHome: true, AgentID: agent, Boxed: true})
 			}
-			if _, err := os.Lstat(filepath.Join(e.cfg.AgentHomes, string(agent), ".codex", "auth.json")); err == nil {
-				t.Error("the agent's home holds an auth.json")
+			line := harness.HomeLoginLine(h.Info(), filepath.Join(e.cfg.AgentHomes, string(agent)))
+			if _, err := next(); err == nil || !strings.HasSuffix(err.Error(), line) || lastArgv != nil {
+				t.Fatalf("not signed in: %v, argv %q; want refused with %s", err, lastArgv, line)
+			}
+			signIn(t, e, agent, h.Info())
+			turn, err := next()
+			if err != nil {
+				t.Fatalf("signed in: %v", err)
+			}
+			<-turn.Done()
+			if c.resume != "" && slices.Contains(lastArgv, c.resume) == c.asText {
+				t.Errorf("signed in: %q, resume %s, want it as text %v", lastArgv, c.resume, c.asText)
+			}
+			if b, err := os.ReadFile(stdin); c.asText && !strings.Contains(string(b), "the first ask") {
+				t.Errorf("signed in: the prompt %q (%v) does not carry the earlier turn", b, err)
 			}
 		})
 	}
 }
 
-// Finding 4 (2026-12-22): the first turn of a new agy home, sent on the
-// home's login (control has no row for it yet), is refused with the line
-// that signs it in, and agy is never started: no wall is built, so no
-// command runs. The tool's folder is made, so the runner's probe reports
-// the home. A home that holds agy's login file starts as before.
-func TestNewAgyHomeFirstTurnRefusedWithTheLine(t *testing.T) {
-	for i, signedIn := range []bool{false, true} {
-		var got Wall
-		e, _, _ := wallHomeEngine(t, &got, nil)
-		e.cfg.AgentHomes = filepath.Join(realTemp(t), "agents")
-		const agent = ids.AgentID("a_0123456789abcdef")
-		home := filepath.Join(e.cfg.AgentHomes, string(agent))
-		agy, _ := harness.Get("agy")
-		if signedIn {
-			if _, why := e.homes().Make(agent); why != "" {
-				t.Fatal(why)
+// Finding 4 (2026-12-22), for every harness since #852: the first turn of a
+// new agent home is refused with the line that signs it in, and the tool is
+// never started: no wall is built, so no command runs. The tool's folder is
+// made, so the runner's probe reports the home. A home that holds the tool's
+// login file starts.
+func TestNewAgentHomeFirstTurnRefusedWithTheLine(t *testing.T) {
+	const agent = ids.AgentID("a_0123456789abcdef")
+	for i, name := range []string{"agy", "claude", "codex"} {
+		for j, signedIn := range []bool{false, true} {
+			var got Wall
+			e, _, _ := wallHomeEngine(t, &got, nil)
+			e.cfg.AgentHomes = filepath.Join(realTemp(t), "agents")
+			home := filepath.Join(e.cfg.AgentHomes, string(agent))
+			h, _ := harness.Get(name)
+			if signedIn {
+				signIn(t, e, agent, h.Info())
 			}
-			f := filepath.Join(home, agy.Info().HomeLogin.Files[0])
-			if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
-				t.Fatal(err)
+			lastArgv = nil
+			_, err := e.Start(Request{Harness: name, Folder: realTemp(t), NewSession: fmt.Sprintf("s%07d", 31+2*i+j), Prompt: "hi", OwnLogin: true,
+				AgentHome: true, AgentID: agent, Boxed: true})
+			if signedIn {
+				if got.Level == "" {
+					t.Errorf("a signed-in %s home did not start: %v", name, err)
+				}
+				continue
 			}
-			if err := os.WriteFile(f, []byte("AGENT"), 0o600); err != nil {
-				t.Fatal(err)
+			line := harness.HomeLoginLine(h.Info(), home)
+			if err == nil || !strings.HasSuffix(err.Error(), line) || got.Level != "" || lastArgv != nil {
+				t.Fatalf("a new %s home's first turn: %v, wall %q, argv %q; want refused with %s", name, err, got.Level, lastArgv, line)
 			}
-		}
-		lastArgv = nil
-		_, err := e.Start(Request{Harness: "agy", Folder: realTemp(t), NewSession: fmt.Sprintf("s%07d", i+31), Prompt: "hi", OwnLogin: true,
-			AgentHome: true, AgentID: agent, HomeLogin: true, Copy: true, Temp: realTemp(t)})
-		if signedIn {
-			if got.Level == "" {
-				t.Errorf("a signed-in agy home did not start: %v", err)
+			if fi, err := os.Stat(filepath.Join(home, h.Info().ConfigDir)); err != nil || !fi.IsDir() {
+				t.Errorf("%s's folder in the new home: %v", name, err)
 			}
-			continue
-		}
-		line := harness.HomeLoginLine(agy.Info(), home)
-		if err == nil || !strings.Contains(err.Error(), line) || got.Level != "" || lastArgv != nil {
-			t.Fatalf("a new agy home's first turn: %v, wall %q, argv %q; want refused with %s", err, got.Level, lastArgv, line)
-		}
-		if fi, err := os.Stat(filepath.Join(home, agy.Info().ConfigDir)); err != nil || !fi.IsDir() {
-			t.Errorf("agy's folder in the new home: %v", err)
 		}
 	}
 }
@@ -339,8 +346,7 @@ func TestNewAgyHomeFirstTurnRefusedWithTheLine(t *testing.T) {
 // no login Keychain and keeps its login in a file there. So a turn on that
 // home's login starts though the Keychain check finds no item from the
 // home (it checks the person's login, not the home's), and the home gets no
-// Keychains link. A turn on the person's login from such a home would still
-// be checked. Not a live check: that is his, on the Mac.
+// Keychains link. Not a live check: that is his, on the Mac.
 func TestAgyHomeLoginNeedsNoKeychain(t *testing.T) {
 	var got Wall
 	e, _, _ := wallHomeEngine(t, &got, nil)
@@ -361,7 +367,7 @@ func TestAgyHomeLoginNeedsNoKeychain(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := e.Start(Request{Harness: "agy", Folder: realTemp(t), NewSession: "s0000041", Prompt: "hi", OwnLogin: true,
-		AgentHome: true, AgentID: agent, HomeLogin: true, Copy: true, Temp: realTemp(t)})
+		AgentHome: true, AgentID: agent, Boxed: true})
 	if got.Level == "" {
 		t.Fatalf("agy on its home's file login did not start: %v (Keychain asked %v)", err, asked)
 	}

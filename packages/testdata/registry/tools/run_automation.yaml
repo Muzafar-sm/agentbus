@@ -1,0 +1,28 @@
+package: run_automation
+kind: tool
+version: 1
+title: Run an automation
+description: |
+  Start an automation by name.
+
+  The answer names the run at once; its result comes back to your session as a
+  later turn: do not wait or poll for it.
+
+  Find automations with read_api GET /api/v0/automations?q=<text>, which lists
+  those you may run, and read one at GET /api/v0/automations/{name}: its inputs
+  and its steps.
+inputs:
+  type: object
+  properties:
+    name:
+      type: string
+      description: "The automation's name, from GET /api/v0/automations."
+    inputs:
+      type: object
+      description: "Its inputs, by name, as its own inputs say. Omit for none."
+  required: [name]
+call:
+  method: POST
+  path: /api/v0/automations/{inputs.name}/runs
+  body:
+    inputs: "{inputs.inputs}"

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,14 +11,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
+	"testing/fstest"
 
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/integration"
-	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/integrationrow"
+	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -46,7 +48,7 @@ type fakeService struct {
 
 func newFakeService(t *testing.T, e *env) *fakeService {
 	f := &fakeService{e: e}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requested := false
 		recs, _, _ := e.store.Page(0, store.Filter{}, 1000, store.PageBytes)
 		for _, rec := range recs {
@@ -115,33 +117,67 @@ func (f *fakeService) sent() []string {
 	return append([]string(nil), f.gitSent...)
 }
 
-// integrationEnv is a tool gate env with an integrations store, a secret
-// store holding intMarked as integration/gh, a fake service, a Copy turn
-// (mcpWriteTok) and a Direct turn (intDirectTok). Its rules ask for
-// gh_git_push.
+// integrationEnv is an API with an integrations store, a secret store with no
+// secret kept, a fake service, a Copy turn (mcpWriteTok) and a Direct turn
+// (intDirectTok).
 func integrationEnv(t *testing.T) (*env, *fakeService) {
 	t.Helper()
-	return integrationEnvWith(t, 50*time.Millisecond, func(p *settings.Policy) { p.Ask = []string{"tool:gh_git_push"} })
+	e := mcpEnv(t)
+	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
+		mcpWriteTok:  {Session: "s1", Turn: "t_copy", Root: "s1"},
+		intDirectTok: {Session: "s_d", Turn: "t_direct", Root: "s_d", InFolder: true},
+	})
+	withIntegrations(t, e)
+	secrets := &credentials.Files{Dir: filepath.Join(t.TempDir(), "secrets"), Record: RecordSecrets(e.store, nil)}
+	e.api.cfg.Secrets = secrets
+	e.api.cfg.IntegrationVia = credentials.NewSender(credentials.SenderOptions{RootsPEM: testCert, OwnConn: true, DisableCompression: true})
+	return e, newFakeService(t, e)
 }
 
-// integrationEnvWith is integrationEnv with its hold timeout and rules.
-func integrationEnvWith(t *testing.T, timeout time.Duration, shape func(*settings.Policy)) (*env, *fakeService) {
+// intQueue is a queue that keeps an env's integrations, with the env's keys: a
+// change of one is refused as the key store refuses its caller, and what the
+// queue owes the record is told with what the keys owe.
+type intQueue struct {
+	KeyStore
+	q *queue.Queue
+}
+
+func (k intQueue) Integrations() ([]json.RawMessage, error) { return k.q.Integrations() }
+
+func (k intQueue) ChangeIntegration(asker integrationrow.Asker, fn func() (*integrationrow.Change, error)) error {
+	by, _ := asker.(*queue.By)
+	return k.WithLive(queue.DefaultTeam, by, func() error { return k.q.ChangeIntegration(nil, fn) })
+}
+
+func (k intQueue) SettleDue(page int, write func(queue.Due) error, aside func(queue.Due)) (int, error) {
+	n, err := k.KeyStore.SettleDue(page, write, aside)
+	if err != nil {
+		return n, err
+	}
+	m, err := k.q.SettleDue(page, func(d queue.Due) error {
+		if d.What != queue.DueIntegrationChanged {
+			return nil
+		}
+		return write(d)
+	}, aside)
+	return n + m, err
+}
+
+// withIntegrations gives e an integrations store in a jobs.db of its own.
+func withIntegrations(t *testing.T, e *env) *queue.Queue {
 	t.Helper()
-	e := toolGateEnv(t, timeout, 0, shape)
-	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
-		mcpWriteTok:  {Session: "s1", Turn: "t_1", Root: "s1"},
-		intDirectTok: {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
-	})
-	ints, err := integration.Open(nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.api.cfg.Integrations = ints
-	e.api.cfg.Mirrors = testMirrors(t)
-	secrets := &credentials.Files{Dir: filepath.Join(t.TempDir(), "secrets"), Record: RecordSecrets(e.store, nil)}
-	e.api.cfg.Secrets = secrets
-	setIntSecret(t, e)
-	return e, newFakeService(t, e)
+	t.Cleanup(func() { q.Close() })
+	k := intQueue{e.api.cfg.Keys, q}
+	ints, err := integration.Open(k, func(name string) (integration.Record, bool) { return e.api.cfg.Packages.Integration(name) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.Keys, e.api.cfg.Integrations = k, ints
+	return q
 }
 
 func setIntSecret(t *testing.T, e *env) {
@@ -155,9 +191,39 @@ func setIntSecret(t *testing.T, e *env) {
 	}
 }
 
-func intBody(f *fakeService, host string) string {
-	return `{"name":"gh","mcp":{"endpoint":"` + host + `/mcp","tools":{"get_me":"tool:read"}},` +
-		`"git":{"endpoint":"` + host + `/git","user":"x-access-token","push":["refs/heads/agent/*"]}}`
+// bundle makes the packages docs, by name, the ones this release has.
+func bundle(t *testing.T, e *env, docs map[string]string) {
+	t.Helper()
+	files := fstest.MapFS{}
+	for name, doc := range docs {
+		files["integrations/"+name+".yaml"] = &fstest.MapFile{Data: []byte(doc)}
+	}
+	set, err := packages.Load(files, packages.SourceBuiltin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.Packages = set
+}
+
+const addGHBody = `{"from":{"package":"gh"}}`
+
+// ghGit is ghPackage with a git form too.
+func ghGit(base string) string {
+	return ghPackage(base, "  git:\n    endpoint: "+base+"/git\n    user: x-access-token\n")
+}
+
+// addGH adds gh, whose package has its service at base, and sets its secret.
+func addGH(t *testing.T, e *env, base string) { addGHWith(t, e, base, intMarked) }
+
+func addGHWith(t *testing.T, e *env, base, value string) {
+	t.Helper()
+	bundle(t, e, map[string]string{"gh": ghGit(base)})
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated {
+		t.Fatalf("add: %d %s", code, raw)
+	}
+	if i := saveSecret(t, e, token, value).Integration; i == nil || !i.Ready {
+		t.Fatalf("set its secret: %+v", i)
+	}
 }
 
 func intEvents(t *testing.T, e *env, kinds ...event.Kind) []event.Event {
@@ -181,25 +247,21 @@ func intEvents(t *testing.T, e *env, kinds ...event.Kind) []event.Event {
 	return out
 }
 
-// A turn's token never adds or removes an integration, a Direct agent's
-// neither: a turn that may use the secret would choose where it goes
-// (review P1 2). Removing one removes its secret, so an add that points
-// it elsewhere needs the secret set again.
-func TestIntegrationTurnTokenNeverChangesOne(t *testing.T) {
+// A Copy turn has no permissions, so it neither adds nor removes an
+// integration. Removing one removes its secret, so one added again needs it set
+// again.
+func TestACopyTurnNeverChangesAnIntegration(t *testing.T) {
 	e, f := integrationEnv(t)
-	for _, tok := range []string{intDirectTok, mcpWriteTok} {
-		if code, raw := with(t, e, tok, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusForbidden {
-			t.Fatalf("a turn adds: %d %s", code, raw)
-		}
+	bundle(t, e, map[string]string{"gh": ghGit(f.srv.URL)})
+	if code, raw := with(t, e, mcpWriteTok, "POST", "/api/v0/integrations", addGHBody); code != http.StatusForbidden {
+		t.Fatalf("a Copy turn adds: %d %s", code, raw)
 	}
-	if f.requests != 0 {
-		t.Fatalf("a refused add reached the service: %d", f.requests)
+	if len(e.api.cfg.Integrations.List()) != 0 {
+		t.Fatal("a refused add was made")
 	}
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("the owner adds: %d %s", code, raw)
-	}
-	if code, raw := with(t, e, intDirectTok, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusForbidden {
-		t.Fatalf("a Direct turn removes: %d %s", code, raw)
+	addGH(t, e, f.srv.URL)
+	if code, raw := with(t, e, mcpWriteTok, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusForbidden {
+		t.Fatalf("a Copy turn removes: %d %s", code, raw)
 	}
 	if code, raw := with(t, e, token, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusNoContent {
 		t.Fatalf("the owner removes: %d %s", code, raw)
@@ -208,15 +270,9 @@ func TestIntegrationTurnTokenNeverChangesOne(t *testing.T) {
 	if err != nil || st.Set {
 		t.Fatalf("the secret outlived its integration: %+v %v", st, err)
 	}
-	// Added again, at another host: nothing is sent until the secret is
-	// set again.
-	other := strings.Replace(f.srv.URL, "127.0.0.1", "localhost", 1)
 	before := f.requests
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, other)); code != http.StatusConflict || !strings.Contains(raw, "no secret integration/gh is set") {
-		t.Fatalf("an add with no secret: %d %s", code, raw)
-	}
-	if f.requests != before {
-		t.Fatal("the add with no secret reached the service")
+	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", addGHBody); code != http.StatusCreated || !strings.Contains(raw, `"ready":false`) || f.requests != before {
+		t.Fatalf("added again: %d %s, %d requests", code, raw, f.requests-before)
 	}
 }
 
@@ -225,9 +281,7 @@ func TestIntegrationTurnTokenNeverChangesOne(t *testing.T) {
 // who (review P2 7, 9). A key's own tool call names the key too.
 func TestIntegrationDiscoveryAndCallsAreRecorded(t *testing.T) {
 	e, f := integrationEnv(t)
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("add: %d %s", code, raw)
-	}
+	addGH(t, e, f.srv.URL)
 	if len(f.recorded) == 0 || !f.recorded[0] {
 		t.Fatalf("the tools list left before it was recorded: %v", f.recorded)
 	}
@@ -260,11 +314,7 @@ func TestIntegrationDiscoveryAndCallsAreRecorded(t *testing.T) {
 // address the turn reaches it by.
 func TestIntegrationRemoteIsAPath(t *testing.T) {
 	e, f := integrationEnv(t)
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("add: %d %s", code, raw)
-	} else if !strings.Contains(raw, `"remote":"/api/v0/integrations/gh/git/"`) {
-		t.Fatalf("the add's answer: %s", raw)
-	}
+	addGH(t, e, f.srv.URL)
 	e.api.cfg.AnyHost = true
 	const want = "/api/v0/integrations/gh/git/"
 	for _, host := range []string{"control.example", "10.0.0.5:8787", "127.0.0.1:" + e.port, "[::1]:" + e.port} {
@@ -293,43 +343,23 @@ func TestIntegrationRemoteIsAPath(t *testing.T) {
 	}
 }
 
-// A key never has more than whoever made it (review 2 P1 3): one a Direct
-// agent's turn made, or a key that key made, is no person's, so it never
-// adds or removes an integration, and its calls through one are held to the
-// rules a Direct turn takes, as the turn's own are: each forbid refuses, an
-// MCP tool and a path alike. The person's own key is not held to them.
-func TestIntegrationKeyOfATurnHasNoMoreThanItsTurn(t *testing.T) {
-	e, f := integrationEnvWith(t, 50*time.Millisecond, func(p *settings.Policy) {
-		p.Forbid = []string{"tool:gh_get_me", "tool:gh_git_push"}
-	})
-	made := makeKeyAs(t, e, makeKeyAs(t, e, intDirectTok, "made by a turn").Key, "made by its key")
-	if code, raw := with(t, e, made.Key, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusForbidden {
-		t.Fatalf("a turn's key adds: %d %s", code, raw)
-	}
-	if f.requests != 0 {
-		t.Fatalf("a refused add reached the service: %d", f.requests)
-	}
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("the owner adds: %d %s", code, raw)
-	}
-	if code, raw := with(t, e, made.Key, "DELETE", "/api/v0/integrations/gh", ""); code != http.StatusForbidden {
-		t.Fatalf("a turn's key removes: %d %s", code, raw)
-	}
-	_, v := rpc(t, e, made.Key, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)
-	if dig(v, "result", "isError") != true || f.toolCalls != 0 {
-		t.Fatalf("a forbidden call with a turn's key: %v, %d calls", v, f.toolCalls)
-	}
-	// A forbidden push is refused before its pack is read: nothing reaches
-	// the mirror or the service.
+// A key never has more than the keys above it: one a Direct agent's turn made,
+// or that key made, uses an integration as far as its whole chain does.
+func TestIntegrationKeyHasNoMoreThanTheKeysAbove(t *testing.T) {
+	e, f := integrationEnv(t)
+	addGH(t, e, f.srv.URL)
+	above := keyWith(t, e, intDirectTok, "above", `"policy":{"forbid":[{"action":"use","on":"Integration::gh"}]}`)
+	made := keyWith(t, e, above.Key, "below", "")
 	before := f.requests
-	if code, raw := with(t, e, made.Key, "POST", "/api/v0/integrations/gh/git/o/r.git/git-receive-pack", "0000"); code != http.StatusForbidden || f.gitCalls != 0 || f.requests != before {
-		t.Fatalf("a forbidden push with a turn's key: %d %s, %d git calls, %d requests", code, raw, f.gitCalls, f.requests)
+	_, v := rpc(t, e, made.Key, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)
+	if dig(v, "result", "isError") != true || !strings.Contains(fmt.Sprint(v), above.ID+" forbid use on Integration::gh") {
+		t.Fatalf("a call its maker may not make: %v", v)
 	}
-	if evs := intEvents(t, e, event.ToolRefused); len(evs) != 2 {
-		t.Fatalf("the refusals recorded: %+v", evs)
+	// A refused push is refused before its pack is read.
+	if code, raw := with(t, e, made.Key, "POST", "/api/v0/integrations/gh/git/o/r.git/git-receive-pack", "0000"); code != http.StatusForbidden || !strings.Contains(raw, above.ID+" forbid use on Integration::gh") || f.requests != before {
+		t.Fatalf("a push its maker may not make: %d %s, %d requests", code, raw, f.requests-before)
 	}
-	_, v = rpc(t, e, token, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`)
-	if dig(v, "result", "isError") == true || f.toolCalls != 1 {
+	if _, v = rpc(t, e, token, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"gh_get_me","arguments":{}}}`); dig(v, "result", "isError") == true || f.toolCalls != 1 {
 		t.Fatalf("the person's own call: %v", v)
 	}
 }
@@ -339,9 +369,7 @@ func TestIntegrationKeyOfATurnHasNoMoreThanItsTurn(t *testing.T) {
 // keeps the integration, and the record holds no removal.
 func TestIntegrationRemovedIsRecordedOnlyOnceRemoved(t *testing.T) {
 	e, f := integrationEnv(t)
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("add: %d %s", code, raw)
-	}
+	addGH(t, e, f.srv.URL)
 	keep := RecordSecrets(e.store, nil)
 	e.api.cfg.Secrets = &credentials.Files{Dir: e.api.cfg.Secrets.(*credentials.Files).Dir, Record: func(c credentials.Change) error {
 		if c.Kind == credentials.ChangeRemoved {
@@ -364,9 +392,7 @@ func TestIntegrationRemovedIsRecordedOnlyOnceRemoved(t *testing.T) {
 // token, binds the integration to it: its destination did not change.
 func TestIntegrationSecretSetAgainBindsIt(t *testing.T) {
 	e, f := integrationEnv(t)
-	if code, raw := with(t, e, token, "POST", "/api/v0/integrations", intBody(f, f.srv.URL)); code != http.StatusCreated {
-		t.Fatalf("add: %d %s", code, raw)
-	}
+	addGH(t, e, f.srv.URL)
 	st, err := e.api.cfg.Secrets.Status(mustSecretName(t, "integration/gh"))
 	if err != nil {
 		t.Fatal(err)

@@ -64,7 +64,7 @@ func (r *Runner) sweepEnded(ctx context.Context) int {
 	for len(turns) > 0 {
 		n := min(len(turns), queue.MaxSweepTurns)
 		var rep jobs.EndedReply
-		status, err := call(ctx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/ended", r.token, jobs.EndedAsk{Turns: turns[:n]}, &rep)
+		status, err := call(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/ended", r.token, jobs.EndedAsk{Turns: turns[:n]}, &rep)
 		if err != nil || status != http.StatusOK {
 			for _, s := range saved {
 				s.Keep() // what the load found is kept, whatever control says

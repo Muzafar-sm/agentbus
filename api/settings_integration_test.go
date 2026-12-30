@@ -10,6 +10,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/settings/settingstest"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -17,21 +18,20 @@ import (
 // the version the last change made.
 func TestTurnRecordsSettingsVersion(t *testing.T) {
 	t.Parallel()
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
+	path := filepath.Join(t.TempDir(), settings.DBFile)
+	db, err := settings.OpenDB(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	for _, text := range []string{"one {session}", "two {session}"} {
-		if _, err := db.SetInstructions(text, settings.Any); err != nil {
-			t.Fatal(err)
-		}
+	for _, rule := range []string{"~/one", "~/two"} {
+		settingstest.Set(t, path, `{"home_files":["`+rule+`"]}`)
 	}
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0", "sh"}}, nil
 	}
 	e := stackEnv(t, stack{wire: wire, settings: db})
-	sess := e.newSession(t, t.TempDir(), true)
+	sess := e.newSession(t, t.TempDir(), false)
 	code, out := asTok(t, e, token, "POST", "/api/v0/turns", `{"session":"`+sess+`","agent":"claude","prompt":"hello"}`)
 	var started Started
 	if code != 202 || json.Unmarshal([]byte(out), &started) != nil {

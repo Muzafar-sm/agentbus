@@ -261,7 +261,7 @@ func runRestart(t *testing.T, rc restartCase) {
 	release := filepath.Join(scratch, "go")
 	callOut, ran := filepath.Join(scratch, "call"), filepath.Join(scratch, "ran")
 	env := append(ownEnv(t).Environ(),
-		"AGENTBUS_HOME="+home,
+		usedHome(t, home),
 		"ABTEST_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1",
@@ -287,7 +287,7 @@ func runRestart(t *testing.T, rc restartCase) {
 		}
 	})
 
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": false})
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
@@ -448,7 +448,7 @@ func newUpFixture(t *testing.T, extra ...string) *upFixture {
 	_, vendorURL := newVendor(t)
 	f.release = filepath.Join(t.TempDir(), "go")
 	f.env = append(append(ownEnv(t).Environ(),
-		"AGENTBUS_HOME="+f.home,
+		usedHome(t, f.home),
 		"ABTEST_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1",
@@ -456,6 +456,7 @@ func newUpFixture(t *testing.T, extra ...string) *upFixture {
 		"AGENTBUS_TEST_UPSTREAM="+vendorURL,
 		"ABTEST_FAKE_WAIT="+f.release,
 		"ABTEST_FAKE_STDOUT=done"), extra...)
+	f.env = append(f.env, runnerFolderEnv(runnerHomeOf(t, f.home)))
 	t.Cleanup(func() { waitRunnerGone(t, f.home, f.addr) })
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -558,7 +559,7 @@ func TestStopUpSaysItsTurnsStillRun(t *testing.T) {
 		t.Fatal("up stopped with no turn running and spoke of running turns")
 	}
 	up1, x := f.up(t, "up1")
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": false})
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
@@ -592,7 +593,7 @@ func TestStopUpLeavesNoRunner(t *testing.T) {
 	ran := filepath.Join(t.TempDir(), "ran")
 	f := newUpFixture(t, "ABTEST_FAKE_MARK="+ran)
 	up1, x := f.up(t, "up1")
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
@@ -628,7 +629,7 @@ func TestRestartUpBetweenTakeAndStart(t *testing.T) {
 	hold := filepath.Join(t.TempDir(), "start")
 	f := newUpFixture(t, "AGENTBUS_TEST_START_HOLD="+hold)
 	up1, x := f.up(t, "up1")
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
@@ -663,7 +664,7 @@ func TestStopUpBetweenTakeAndStartLeavesNoRunner(t *testing.T) {
 	hold := filepath.Join(t.TempDir(), "start")
 	f := newUpFixture(t, "AGENTBUS_TEST_START_HOLD="+hold)
 	up1, x := f.up(t, "up1")
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
@@ -698,7 +699,7 @@ func TestRestartUpNewOptions(t *testing.T) {
 	ran := filepath.Join(t.TempDir(), "ran")
 	f := newUpFixture(t, "ABTEST_FAKE_MARK="+ran)
 	up1, x := f.up(t, "up1")
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}

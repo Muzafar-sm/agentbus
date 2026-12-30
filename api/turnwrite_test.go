@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -47,7 +48,7 @@ func TestTurnRouteDoesNotWaitForAWrite(t *testing.T) {
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(first))); resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("first turn: %d %s", resp.StatusCode, raw)
 	}
-	_, att, ok, _, err := e.q.Take(rn.ID, time.Minute, queue.LaneInteractive)
+	_, att, ok, err := e.q.Take(rn.ID, time.Minute, queue.LaneInteractive)
 	if err != nil || !ok {
 		t.Fatalf("take: %v %v", ok, err)
 	}
@@ -61,13 +62,13 @@ func TestTurnRouteDoesNotWaitForAWrite(t *testing.T) {
 	}
 
 	// The writer, held by a transaction of the queue's own.
-	holder, _, err := e.q.CreateKey(queue.DefaultTeam, "holder", false, "direct", "", HashOf("abp_route_holder"), at)
+	holder, err := e.q.CreateKey(queue.DefaultTeam, "holder", policy.Root(), nil, HashOf("abp_route_holder"), at)
 	if err != nil {
 		t.Fatal(err)
 	}
 	entered, release, held := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
-		held <- e.q.WithLive(queue.DefaultTeam, holder.ID, func() error {
+		held <- e.q.WithLive(queue.DefaultTeam, queue.PersonBy(queue.Cause{}, holder.ID, "", ""), func() error {
 			close(entered)
 			<-release
 			return nil

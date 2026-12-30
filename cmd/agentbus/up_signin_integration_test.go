@@ -103,7 +103,7 @@ func upKeyTurn(t *testing.T, vendor *fakeVendor) (svc *service, session, turn, s
 	if code, _ := putSecret(t, svc, tok, "model/anthropic", upKey); code != http.StatusOK {
 		t.Fatalf("set the key: %d", code)
 	}
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "claude on its key", "harness": "claude", "access": "api"})
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "claude on its key", "harness": "claude", "access": "api"})
 	if code != http.StatusCreated {
 		t.Fatalf("agent: %d %v", code, ag)
 	}
@@ -245,8 +245,8 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 	claudeResult := `{"type":"result","subtype":"success","result":"one","session_id":"fake-resume-1"}` + "\n"
 
 	for _, fields := range []map[string]any{
-		{"mode": "copy", "name": "Mine", "harness": "claude", "access": "subscription"},
-		{"mode": "copy", "name": "Routed", "harness": "claude", "access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "OPENROUTER_API_KEY"},
+		{"mode": "direct", "name": "Mine", "harness": "claude", "access": "subscription"},
+		{"mode": "direct", "name": "Routed", "harness": "claude", "access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "OPENROUTER_API_KEY"},
 	} {
 		id := save(fields)
 		session, _ := startRun(t, svc, tok, id, claudeResult)
@@ -254,20 +254,20 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 			t.Fatalf("remove: %d", code)
 		}
 		code, _, raw := postMessage(t, svc, tok, session, map[string]any{"agent": id, "prompt": "two"})
-		if code != http.StatusBadRequest || !strings.Contains(raw, `agent \"`+id+`\" was removed; pick another`) {
+		if code != http.StatusForbidden || !strings.Contains(raw, `To go on, start a new session and ask its agent to continue from session `+session+`.`) {
 			t.Fatalf("%s, removed: %d %s", fields["access"], code, raw)
 		}
 		// A next turn that names no agent runs on the session's, which was
 		// removed: it is refused too.
 		code, _, raw = postAPI(t, svc, tok, "/api/v0/turns", []byte(`{"session":"`+session+`","prompt":"three"}`))
-		if code != http.StatusBadRequest || !strings.Contains(raw, `agent \"`+id+`\" was removed; pick another`) {
+		if code != http.StatusForbidden || !strings.Contains(raw, `To go on, start a new session and ask its agent to continue from session `+session+`.`) {
 			t.Fatalf("%s, no agent: %d %s", fields["access"], code, raw)
 		}
 	}
 
 	// Edited from claude to codex: the session's next turn runs codex, and
 	// control adds codex's sign-in to its call.
-	id := save(map[string]any{"mode": "copy", "name": "Edited", "harness": "claude", "access": "subscription"})
+	id := save(map[string]any{"mode": "direct", "name": "Edited", "harness": "claude", "access": "subscription"})
 	session, _ := startRun(t, svc, tok, id, claudeResult)
 	if code, ag := sendAPI(t, svc, tok, "PUT", "/api/v0/agents/"+id, map[string]any{"name": "Edited", "harness": "codex", "access": "subscription"}); code != http.StatusOK {
 		t.Fatalf("edit: %d %v", code, ag)
@@ -309,7 +309,7 @@ func TestUpTurnShowsTheVendorsRefusal(t *testing.T) {
 	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"gpt-5.5","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[]}`)
 	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
 	ownEnv(t).Setenv("ABTEST_FAKE_STDERR", "ERROR codex_api::endpoint: something else went wrong")
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Codex 5.5", "harness": "codex",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "Codex 5.5", "harness": "codex",
 		"access": "subscription", "model": "gpt-5.5"})
 	if code != http.StatusCreated {
 		t.Fatalf("agent: %d %v", code, ag)
@@ -387,7 +387,7 @@ func TestUpRemovedDefaultAgentIsRefused(t *testing.T) {
 		t.Fatalf("remove: %d", code)
 	}
 	code, _, raw := postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "hi"})
-	if code != http.StatusBadRequest || !strings.Contains(raw, `agent \"codex\" was removed; pick another`) {
+	if code != http.StatusForbidden || !strings.Contains(raw, `agent \"codex\" was removed; pick another`) {
 		t.Fatalf("a turn naming a removed default: %d %s", code, raw)
 	}
 }

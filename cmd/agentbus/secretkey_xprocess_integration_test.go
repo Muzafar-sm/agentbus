@@ -44,7 +44,7 @@ func TestXProcModelKeyFromTheSecretStore(t *testing.T) {
 	var replies [][]byte
 	keep := func(_ int, b []byte) { replies = append(replies, b) }
 
-	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
+	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	keep(code, raw)
 	var ag struct{ ID string }
@@ -57,7 +57,7 @@ func TestXProcModelKeyFromTheSecretStore(t *testing.T) {
 	f := x.folders()[0]
 
 	// No key set: refused with the secret to set and where, before any call.
-	s1, _ := sessionIn(t, x, f, "direct")
+	s1, _ := sessionIn(t, x, f)
 	one := startAs(t, x, x.tok, s1, ag.ID, "one")
 	x.waitTurnEnd(one.Turn, "failed")
 	if _, why := x.turnOf(one.Turn); !strings.Contains(why, "the secret model/openrouter (PUT /api/v0/secrets/model/openrouter") {
@@ -80,7 +80,7 @@ func TestXProcModelKeyFromTheSecretStore(t *testing.T) {
 	if code != 200 || !strings.Contains(string(raw), `"openrouter":{"set":true`) {
 		t.Fatalf("subscriptions: %d %s", code, raw)
 	}
-	s2, _ := sessionIn(t, x, f, "direct")
+	s2, _ := sessionIn(t, x, f)
 	two := startAs(t, x, x.tok, s2, ag.ID, "two")
 	x.waitTurnEnd(two.Turn, "completed")
 	if got := seen(); len(got) != 1 || got[0] != "Bearer "+testORKey {

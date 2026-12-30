@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -16,8 +18,18 @@ import (
 // command.
 const StartArg = "wall-start"
 
+// InArg, first after StartArg, names the folder the command starts in: the
+// starter changes into it before it becomes the command (InArg, Start), as
+// "agentbus wall-start --in <folder> <command> [args...]". The runner names it,
+// for a boxed scratch, whose wall is started in its own folder (Spec.Lift).
+// No command starts with it: a command line is a program's path.
+const InArg = "--in"
+
 // notStarted is the starter's one line when the command cannot be started.
 const notStarted = "agentbus wall: the command could not start in the wall\n"
+
+// notIn is its line when the command's folder could not be entered.
+const notIn = "agentbus wall: the command could not start in its folder\n"
 
 // The descriptors the launcher (launch.mjs) starts the starter with, beside
 // its stdout and stderr, which go nowhere: the runner's own stdout and
@@ -53,8 +65,25 @@ var self, selfErr = os.Executable()
 //
 // The variables held while the wall's own Node.js started (Environ) are
 // given back to the command as they were set (CommandEnv).
+//
+// With InArg and a folder first (InArg, Start), it changes into that folder, and
+// sets PWD to it, before it becomes the command. A folder it cannot enter, or
+// one it finds itself somewhere else in once it did, starts nothing: the
+// wall's shell may have started anywhere (bwrap, which cannot enter a folder
+// the wall hides, starts it in the home folder on Linux), and the command
+// never runs anywhere but where the runner said.
 func Start(args []string) {
-	os.Exit(start(args, os.Environ(), takeOutput, syscall.Exec))
+	os.Exit(start(args, os.Environ(), takeOutput, enter, syscall.Exec))
+}
+
+// enter changes into dir and says whether the kernel's own working folder is
+// dir then: a path is read again as it is entered.
+func enter(dir string) bool {
+	if syscall.Chdir(dir) != nil {
+		return false
+	}
+	at, err := unix.Getwd()
+	return err == nil && at == dir
 }
 
 // takeOutput puts the runner's stdout and stderr (outFD, errFD) on 1 and 2,
@@ -105,11 +134,22 @@ func handed(fd int) bool {
 	return err == nil && flags&unix.FD_CLOEXEC == 0
 }
 
-func start(args, env []string, take func() error, execve func(string, []string, []string) error) int {
+func start(args, env []string, take func() error, into func(string) bool, execve func(string, []string, []string) error) int {
+	dir := ""
+	if len(args) > 0 && args[0] == InArg {
+		if len(args) < 2 || !filepath.IsAbs(args[1]) {
+			return 126
+		}
+		dir, args = args[1], args[2:]
+	}
 	if len(args) < 1 {
 		return 126
 	}
 	if take() != nil {
+		return 126
+	}
+	if dir != "" && !into(dir) {
+		os.Stderr.WriteString(notIn)
 		return 126
 	}
 	command := args[0]
@@ -122,7 +162,11 @@ func start(args, env []string, take func() error, execve func(string, []string, 
 		}
 		path = found
 	}
-	err := execve(path, args, CommandEnv(env))
+	env = CommandEnv(env)
+	if dir != "" {
+		env = append(slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "PWD=") }), "PWD="+dir)
+	}
+	err := execve(path, args, env)
 	os.Stderr.WriteString(notStarted)
 	if errors.Is(err, syscall.ENOENT) {
 		return 127

@@ -14,6 +14,7 @@ package run
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -88,17 +89,28 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 	// Every key the command's environment carries is this process's known
 	// value before it starts: what it prints is hidden where it is written.
 	redact.Known.Remember(secretValues(cmd.Env)...)
-	cmd.Stdout, cmd.Stderr = out, out
+	// Its output comes through a pipe of our own, so cmd.Wait returns when the
+	// shell exits. With a writer it also waits for every process that holds the
+	// output, and the end of the command began only after that wait: one the
+	// shell left behind got a grace period there and another in its end.
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		return CommandEnd{ExitCode: -1}
+	}
+	defer outR.Close()
+	cmd.Stdout, cmd.Stderr = outW, outW
 	// Its own session, and so its own process group, as a turn's child: a stop
 	// reaches what it started (procTree).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	// A descendant that keeps the output open must not hold the end up past
-	// the grace; it is ended with the rest of the tree below.
-	cmd.WaitDelay = c.Grace
 	began := clock.Now()
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	outW.Close() // the shell holds its own
+	if err != nil {
 		return CommandEnd{ExitCode: -1}
 	}
+	raiseOOM(cmd.Process.Pid) // the kernel's memory killer picks it before the runner (oom.go)
+	copied := make(chan struct{})
+	go func() { _, _ = io.Copy(out, outR); close(copied) }()
 	tree := newProcTree(cmd.Process.Pid, nil, func(root int, start int64) *treeFile { return newTreeFile(c.Trees, c.Turn, c.Workspace, root, start) })
 	done, exited := make(chan error, 1), make(chan struct{})
 	go func() {
@@ -116,7 +128,6 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 		limit = t.C
 	}
 	quit := ctx.Done()
-	var err error
 wait:
 	for {
 		select {
@@ -136,6 +147,17 @@ wait:
 	// What it left goes too, its tree and what only its tag finds: a command
 	// lives as long as its turn, and nothing it started outlives it.
 	ends.finish()
+	// The output ends with the last process that holds it. One that neither
+	// the tree nor the tag found may hold it still: its output is given up on
+	// at the deadline, or a moment from now when that has passed, so what is
+	// in the pipe is read.
+	killAt, _ := ends.deadline()
+	select {
+	case <-copied:
+	case <-time.After(max(time.Until(killAt), proctag.KillWait)):
+		outR.Close() // the copy then ends with an error
+		<-copied
+	}
 	end.ExitCode = ExitCode(cmd.ProcessState, err)
 	end.Duration = clock.Since(began)
 	// A start cut inside a line may be the end of a key: its first word goes.

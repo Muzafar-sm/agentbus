@@ -22,7 +22,7 @@ func TestBuiltinRunnerTokenNotInItsEnvironment(t *testing.T) {
 	f := newUpFixture(t)
 	up1, x := f.up(t, "up1")
 	defer up1.stop(t)
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}

@@ -84,7 +84,7 @@ func messagesOf(t *testing.T, raw []byte) []string {
 func TestChatCompletionsSplice(t *testing.T) {
 	_, r := chatTwoTurns(t)
 	fresh := chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))
-	rw := r.Rewrite("s", "t2", []byte(fresh))
+	rw := r.Rewrite("s", "t2", []byte(fresh), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("not spliced: %+v %v", rw.Events, rw.Refuse)
 	}
@@ -99,8 +99,8 @@ func TestChatCompletionsSplice(t *testing.T) {
 // own tool loop, so the prefix stays the same between requests.
 func TestChatCompletionsToolLoop(t *testing.T) {
 	_, r := chatTwoTurns(t)
-	first := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
-	loop := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2), chatCall, chatOut)))
+	first := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas)
+	loop := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2), chatCall, chatOut)), allBetas)
 	if first.Body == nil || loop.Body == nil {
 		t.Fatal("not spliced")
 	}
@@ -112,11 +112,11 @@ func TestChatCompletionsToolLoop(t *testing.T) {
 // Turn 3 replays turn 2's last request, itself spliced, and its reply.
 func TestChatCompletionsChainedTurns(t *testing.T) {
 	src, r := chatTwoTurns(t)
-	loop := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2), chatCall, chatOut)))
+	loop := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2), chatCall, chatOut)), allBetas)
 	src.addChatCall(t, "t2", "x2", string(loop.Body), chatStop, chatAns2)
 	src.setEnd("t2", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 	src.addTurn("t3", chatP3, "t2")
-	rw := NewChatCompletions(src).Rewrite("s", "t3", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP3))))
+	rw := NewChatCompletions(src).Rewrite("s", "t3", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP3))), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -145,26 +145,26 @@ func refusedChat(t *testing.T, rw gateway.Rewrite, want string) {
 func TestChatCompletionsLayouts(t *testing.T) {
 	t.Run("compacted main request", func(t *testing.T) {
 		_, r := chatTwoTurns(t)
-		if rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2)))); rw.Body == nil {
+		if rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas); rw.Body == nil {
 			t.Fatal("first request not spliced")
 		}
 		compacted := chatReq("glm", chatSysMsg(chatSys), chatUser("summary of earlier turns"))
-		passedCompacted(t, r.Rewrite("s", "t2", []byte(compacted)))
-		passedCompacted(t, r.Rewrite("s", "t2", []byte(compacted)))
+		passedCompacted(t, r.Rewrite("s", "t2", []byte(compacted), allBetas))
+		passedCompacted(t, r.Rewrite("s", "t2", []byte(compacted), allBetas))
 	})
 	t.Run("another system prompt passes", func(t *testing.T) {
 		_, r := chatTwoTurns(t)
-		if rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2)))); rw.Body == nil {
+		if rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas); rw.Body == nil {
 			t.Fatal("first request not spliced")
 		}
 		sub := chatReq("glm", chatSysMsg(chatSub), chatUser(chatP2))
-		if rw := r.Rewrite("s", "t2", []byte(sub)); rw.Body != nil || rw.Refuse != nil {
+		if rw := r.Rewrite("s", "t2", []byte(sub), allBetas); rw.Body != nil || rw.Refuse != nil {
 			t.Fatalf("a subagent's request was changed: %+v", rw)
 		}
 	})
 	t.Run("not the chat completions format", func(t *testing.T) {
 		_, r := chatTwoTurns(t)
-		if rw := r.Rewrite("s", "t2", []byte(`{"model":"gpt-x","input":[]}`)); rw.Body != nil || rw.Refuse != nil {
+		if rw := r.Rewrite("s", "t2", []byte(`{"model":"gpt-x","input":[]}`), allBetas); rw.Body != nil || rw.Refuse != nil {
 			t.Fatalf("a body with no messages was changed: %+v", rw)
 		}
 	})
@@ -184,7 +184,7 @@ func TestChatCompletionsRecoverKilledInToolLoop(t *testing.T) {
 		t.Fatalf("Base: %v", err)
 	}
 	src.addTurn("t2", chatP2, "t1")
-	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -216,7 +216,7 @@ func TestChatCompletionsSpliceForAnotherModel(t *testing.T) {
 	src.addTurn("t2", chatP2, "t1")
 	r := NewChatCompletions(src)
 	fresh := strings.Replace(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2)), `"model":"glm"`, `"model":"kimi"`, 1)
-	rw := r.Rewrite("s", "t2", []byte(fresh))
+	rw := r.Rewrite("s", "t2", []byte(fresh), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -233,10 +233,10 @@ func TestChatCompletionsSpliceForAnotherModel(t *testing.T) {
 
 func TestChatCompletionsIdentityRecovered(t *testing.T) {
 	src, r := chatTwoTurns(t)
-	first := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	first := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas)
 	src.addChatCall(t, "t2", "x2", string(first.Body), chatTools, chatCall)
 	loop := chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2), chatCall, chatOut)
-	rw := NewChatCompletions(src).Rewrite("s", "t2", []byte(loop))
+	rw := NewChatCompletions(src).Rewrite("s", "t2", []byte(loop), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("identity not recovered: %+v", rw.Events)
 	}
@@ -248,7 +248,7 @@ func TestChatCompletionsHistoryHasNoSystem(t *testing.T) {
 	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(1), Error: "the program exited"})
 	src.addTurn("t2", chatP2, "t1")
 	r := NewChatCompletions(src)
-	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -260,7 +260,7 @@ func TestChatCompletionsHistoryHasNoSystem(t *testing.T) {
 
 func TestChatCompletionsHeaderUnchanged(t *testing.T) {
 	_, r := chatTwoTurns(t)
-	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas)
 	if rw.Body == nil {
 		t.Fatal("not spliced")
 	}
@@ -289,7 +289,7 @@ func TestChatCompletionsRefusedNewestCallIsNoBase(t *testing.T) {
 		t.Fatalf("plan %+v %v", plan, err)
 	}
 	src.addTurn("t2", chatP2, "t1")
-	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}

@@ -1,31 +1,33 @@
 package policy
 
-// The vocabulary of a policy's rules (DESIGN_policy_on_keys.md, sections 2
-// and 3): every action a rule may name, each filed under one level, and the
-// types of resource a rule may name.
+// The vocabulary of a policy's lines (DESIGN_policy.md, sections 3 and 4):
+// every action a line may name, each filed under one level, and the types of
+// object a line may name.
 
-import "strings"
-
-// actions are the actions a rule may name, each under its level: every route
-// of the client API by its op, at the level the route names next to it
-// (api/routes.go; a test there holds the two equal), and the actions a
-// handler decides inside a route: a machine action's kind (checkFolder,
-// makeFolder, listFolder), the vendor call of a models list (refreshModels)
-// and the person's own shell line (runShell). An outside tool's call is
-// tool:<level> (ToolAction), not listed here.
+// actions are the actions a line may name, each under its level: every route
+// of the client API by the action it is decided as, at the level the route
+// names next to it (api/routes.go; a test there holds the two equal), the
+// actions a handler decides inside a route: a machine action's kind
+// (checkFolder, makeFolder, listFolder), the vendor call of a models list
+// (refreshModels) and the person's own shell line (runShell); the read of what an
+// old event says a copy changed (workspaceChanges, api/eventread.go), so a key
+// that forbids it reads no such event; and box, a turn
+// with no box, which the queue decides as the turn starts (BoxAsk). use is not here: it is filed under the
+// level of the call (Use).
 var actions = map[string]Level{
 	"callContext":        Read,
 	"callPiece":          Read,
+	"checkAutomation":    Read,
 	"checkPackage":       Read,
 	"folderHomeFiles":    Read,
 	"getAgent":           Read,
+	"getAutomation":      Read,
 	"getCommand":         Read,
-	"getInstructions":    Read,
 	"getIntegration":     Read,
 	"getMachineAction":   Read,
 	"getMessage":         Read,
 	"getPackage":         Read,
-	"getPermissions":     Read,
+	"getRun":             Read,
 	"getRunner":          Read,
 	"getSession":         Read,
 	"getSettings":        Read,
@@ -38,7 +40,8 @@ var actions = map[string]Level{
 	"integrationGitPost": Read,
 	"integrationPost":    Read,
 	"listAgents":         Read,
-	"listApprovals":      Read,
+	"listAutomations":    Read,
+	"listCosts":          Read,
 	"listFolders":        Read,
 	"listHarnesses":      Read,
 	"listIntegrations":   Read,
@@ -59,17 +62,12 @@ var actions = map[string]Level{
 	"startMachineAction": Read,
 	"streamEvents":       Read,
 	"turnCalls":          Read,
-	"turnChanges":        Read,
 	"turnContext":        Read,
-	"turnDiff":           Read,
 	"turnProcesses":      Read,
 	"turnRecord":         Read,
 	"turnTools":          Read,
 	"workspaceChanges":   Read,
-	"workspaceOutcome":   Read,
 
-	"applyWorkspace":  Write,
-	"askUpdate":       Write,
 	"checkFolder":     Write,
 	"createSession":   Write,
 	"createWorkspace": Write,
@@ -77,35 +75,35 @@ var actions = map[string]Level{
 	"makeFolder":      Write,
 	"refreshModels":   Write,
 	"registerOn":      Write,
+	"runAutomation":   Write,
 	"runCommand":      Write,
 	"startTurn":       Write,
 	"stopCommand":     Write,
+	"stopRun":         Write,
 	"stopTurn":        Write,
 	"updateSession":   Write,
-	"updateWorkspace": Write,
 	"writeEvent":      Write,
 
-	"closeWorkspace":   Delete,
-	"discardWorkspace": Delete,
-	"removeOn":         Delete,
-	"withdrawMessage":  Delete,
+	"removeOn":        Delete,
+	"withdrawMessage": Delete,
 
-	"addIntegration":      Permissions,
+	"addAutomation":       Permissions,
 	"addTool":             Permissions,
+	"box":                 Permissions,
 	"approveMachine":      Permissions,
 	"createAgent":         Permissions,
+	"createIntegration":   Permissions,
 	"createKey":           Permissions,
-	"decideApproval":      Permissions,
+	"getKey":              Permissions,
 	"listKeys":            Permissions,
 	"listSecrets":         Permissions,
 	"listSubscriptions":   Permissions,
 	"newSignInCode":       Permissions,
-	"patchPermissions":    Permissions,
-	"putInstructions":     Permissions,
-	"putPermissions":      Permissions,
+	"refreshIntegration":  Permissions,
 	"refuseMachine":       Permissions,
 	"removeAgent":         Permissions,
 	"removeAnthropicKey":  Permissions,
+	"removeAutomation":    Permissions,
 	"removeGeminiKey":     Permissions,
 	"removeIntegration":   Permissions,
 	"removeOpenAIKey":     Permissions,
@@ -125,32 +123,52 @@ var actions = map[string]Level{
 	"setXaiKey":           Permissions,
 	"signIn":              Permissions,
 	"updateAgent":         Permissions,
+	"updateKey":           Permissions,
 }
 
-// toolPrefix starts the four actions of an outside tool's call.
-const toolPrefix = "tool:"
+// Use is the one action of an outside thing: an integration, by its tools, its
+// HTTP paths and its git; later a model. It has no level of its own: each call is
+// filed under the level its package gives it, which the caller of Decide hands in
+// (Ask.Level). The routes that carry such calls (integrationGet and the like) are
+// actions of their own, at read, as the tool server's is.
+const Use = "use"
+
+// useLevels are the levels a call of use can have.
+var useLevels = []Level{Read, Write, Delete, Send}
 
 // ActionLevel is the level action is filed under: a level's own word is that
-// level, a tool's action (tool:read, tool:write, tool:send, tool:delete) the
-// level it names, and any other a name of the vocabulary. ok is false for a
-// word that is none of them.
+// level, any other a name of the vocabulary. ok is false for use, whose level
+// is each call's, and for a word that is none of them.
 func ActionLevel(action string) (Level, bool) {
 	if l, ok := LevelOf(action); ok {
-		return l, true
-	}
-	if rest, ok := strings.CutPrefix(action, toolPrefix); ok {
-		l, ok := LevelOf(rest)
-		if !ok || l == Permissions {
-			return 0, false
-		}
 		return l, true
 	}
 	l, ok := actions[action]
 	return l, ok
 }
 
-// Actions is every action name of the vocabulary, the tools' four and the
-// levels' words left out, with its level.
+// knownAction says a line may name action: a level, use, or a name of the
+// vocabulary.
+func knownAction(action string) bool {
+	_, ok := ActionLevel(action)
+	return ok || action == Use
+}
+
+// levelsOf are the levels an ask of action can have: its own, the four of a
+// call for use, and every level for a name the vocabulary does not hold yet,
+// since nothing says where it will be filed.
+func levelsOf(action string) []Level {
+	if action == Use {
+		return useLevels
+	}
+	if l, ok := ActionLevel(action); ok {
+		return []Level{l}
+	}
+	return Levels()
+}
+
+// Actions is every action name of the vocabulary with its level, use and the
+// levels' words left out.
 func Actions() map[string]Level {
 	out := make(map[string]Level, len(actions))
 	for k, v := range actions {
@@ -169,5 +187,20 @@ func LevelOf(s string) (Level, bool) {
 	return 0, false
 }
 
-// ResourceTypes are the types a rule's resource names, as Type::name.
-var ResourceTypes = []string{"Agent", "Session", "Turn", "Workspace", "Key", "Tool", "Model"}
+// The types of object a line names, as Type::name. A thing inside a session
+// (a turn, its events, its calls, an on) has no type of its own: it is
+// decided once, on its session. Tools, runners, packages, settings and
+// workspaces have none either: only a line with no on matches them.
+const (
+	Agent       = "Agent"
+	Session     = "Session"
+	KeyType     = "Key"
+	Integration = "Integration"
+	Model       = "Model"
+	Folder      = "Folder"
+	Box         = "Box"
+	Automation  = "Automation"
+)
+
+// ResourceTypes are the types a line's object names.
+var ResourceTypes = []string{Agent, Session, KeyType, Integration, Model, Folder, Box, Automation}

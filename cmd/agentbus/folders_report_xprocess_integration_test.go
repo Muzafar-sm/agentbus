@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -36,7 +35,7 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(upRunnerState(home), "folders.json"), unreadable, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home, "AGENTBUS_TEST_PROBE_MS=3000")
+	env := append(ownEnv(t).Environ(), usedHome(t, home), "AGENTBUS_TEST_PROBE_MS=3000")
 	// Cleanups run last first: up stops (startUp's), then its runner leaves.
 	var up *upProc
 	t.Cleanup(func() { waitRunnerGone(t, home, up.listens()) })
@@ -106,17 +105,10 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 	if !slices.ContainsFunc(one.Folders, func(f row) bool { return f.Ref == ref && f.Machine == machine && f.Name == got.Name }) {
 		t.Fatalf("the runner's report holds no row of the folder: %s", b)
 	}
-	// How a copy of it is made is the machine's own answer (3.1b): a
-	// method, with its reason when it is a plain copy (a reflink on Linux
-	// may carry the overlay's). The folder and the runner's copies share
-	// this Mac's APFS disk, so a clone.
-	if got.Method == "" || (got.Method == "copy" && got.Fallback == "") || (runtime.GOOS == "darwin" && (got.Method != "clone" || got.Fallback != "")) {
-		t.Fatalf("the folder's copy method: %+v", got)
-	}
-	// And whether it can mount an overlay, with why not.
+	// No copy is made, so none of how one would be is said.
 	far, ok = x.runnerNamed("far")
-	if !ok || far.Copies == nil || far.Copies.Overlay == (far.Copies.OverlayWhy != "") || (runtime.GOOS != "linux" && far.Copies.Overlay) {
-		t.Fatalf("the machine's copies: %+v", far.Copies)
+	if !ok || got.Method != "" || got.Fallback != "" || far.Copies != nil {
+		t.Fatalf("the report says how a copy is made: %+v %+v", got, far.Copies)
 	}
 
 	// A folder no longer there stays a row of the report, as missing, with
@@ -145,7 +137,7 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 
 	// A workspace typed by path: 202 with the check, made once it registers.
 	key := "typed-" + testKey(t)
-	code, b = x.post("/api/v0/workspaces", map[string]any{"folder": other, "idempotency_key": key})
+	code, b = x.post("/api/v0/workspaces", map[string]any{"folder": other, "mode": "direct", "idempotency_key": key})
 	if code != 202 || json.Unmarshal(b, &c) != nil || c.Kind != "folder.check" || c.Result == nil || c.Result.Workspace == "" {
 		t.Fatalf("POST /api/v0/workspaces with a typed folder: %d %s", code, b)
 	}
@@ -154,7 +146,7 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 		FolderRef                  string `json:"folder_ref"`
 	}
 	waitFor(t, "the workspace is made", func() bool {
-		code, b = x.post("/api/v0/workspaces", map[string]any{"folder": other, "idempotency_key": key})
+		code, b = x.post("/api/v0/workspaces", map[string]any{"folder": other, "mode": "direct", "idempotency_key": key})
 		return code == 201 && json.Unmarshal(b, &ws) == nil
 	})
 	if ws.Workspace != c.Result.Workspace || ws.Machine != machine || ws.FolderRef == "" || ws.Folder != "" {

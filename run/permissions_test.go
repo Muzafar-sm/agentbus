@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -21,21 +20,15 @@ func writePerm(t *testing.T, path, s string) {
 	}
 }
 
-// The exact arguments each agent gets for a policy, with and without an edit
-// rule, resume and model. Read-only turns retired (B12): edit = "none" (no edit
-// rule) is the only way a turn is kept from writing.
-func TestTurnArgsPermissions(t *testing.T) {
-	perm := settings.Policy{
-		Allow: []string{"go test", "make test"}, Forbid: []string{"git push", "git checkout"}}
-	// The whole Bash tool is allowed on an edit turn, so the gateway decides
-	// every shell command (allow, ask, forbid, unlisted); the per-command
-	// Bash(<cmd>:*) rules are gone, and so is the Bash forbid deny.
+// The exact arguments each agent gets, with and without an edit folder, resume
+// and model.
+func TestTurnArgs(t *testing.T) {
+	// The whole Bash tool is allowed: no rule reads a command.
 	bash := []string{"--allowedTools", "Bash"}
 	// No edit rule: every tool that edits files is denied, whatever the
-	// person's own settings allow. Subagents are off by default.
+	// person's own settings allow. Subagents are off on every turn.
 	noSub := []string{"Task", "Agent", "Workflow"}
 	noEdit := []string{"--disallowedTools", strings.Join(append([]string{"Edit", "Write", "NotebookEdit"}, noSub...), ",")}
-	noEditOnly := noEdit
 	// Every turn loads the person's own MCP servers (no --strict-mcp-config);
 	// Claude in Chrome is off on every turn.
 	noChrome := []string{"--no-chrome"}
@@ -45,39 +38,32 @@ func TestTurnArgsPermissions(t *testing.T) {
 	for _, tc := range []struct {
 		name, agent, resume, model string
 		w                          Writes
-		perm                       settings.Policy
 		want                       []string
 	}{
-		{"claude, no policy, no edits", "claude", "", "", Writes{}, settings.Policy{}, cat(head, bash, noChrome, noEditOnly)},
-		{"claude", "claude", "", "", Writes{}, perm, cat(head, bash, noChrome, noEdit)},
+		{"claude", "claude", "", "", Writes{}, cat(head, bash, noChrome, noEdit)},
 		// The edit rule: Edit and Write in the session's folder, and a deny
-		// on each protected file, which wins over it and over forbid's
-		// neighbours in the same list.
-		{"claude edits its folder", "claude", "", "", edit, perm, cat(head,
+		// on each protected file, which wins over it.
+		{"claude edits its folder", "claude", "", "", edit, cat(head,
 			[]string{"--allowedTools", "Edit(//w/repo/**),Bash", "--no-chrome",
 				"--disallowedTools", "Edit(//data/permissions.toml),Edit(//data/token),Task,Agent,Workflow"})},
-		{"claude edits, no other policy", "claude", "", "", edit, settings.Policy{}, cat(head,
-			[]string{"--allowedTools", "Edit(//w/repo/**),Bash", "--no-chrome", "--disallowedTools", "Edit(//data/permissions.toml),Edit(//data/token),Task,Agent,Workflow"})},
-		{"claude, allow only", "claude", "", "", Writes{}, settings.Policy{Allow: []string{"go test"}},
-			cat(head, bash, noChrome, noEditOnly)},
-		{"claude resume and model", "claude", "r-1", "opus", Writes{}, perm,
+		{"claude resume and model", "claude", "r-1", "opus", Writes{},
 			cat(head, []string{"--resume", "r-1"}, bash, noChrome, noEdit, []string{"--model", "opus"})},
-		// codex writes, with network, only with the edit rule; edit = "none" (no
-		// edit rule) runs the read-only sandbox with no network.
-		{"codex edits", "codex", "", "", edit, perm, []string{"exec", "--skip-git-repo-check", "--json", "--sandbox", "workspace-write",
+		// codex writes, with network, only with an edit folder; without one it
+		// runs the read-only sandbox with no network.
+		{"codex edits", "codex", "", "", edit, []string{"exec", "--skip-git-repo-check", "--json", "--sandbox", "workspace-write",
 			"-c", "sandbox_workspace_write.network_access=true", "--disable", "apps", "--disable", "plugins", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--", "-"}},
-		{"codex, no edit rule", "codex", "", "", Writes{}, perm, []string{"exec", "--skip-git-repo-check", "--json", "--sandbox", "read-only", "--disable", "apps", "--disable", "plugins", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--", "-"}},
-		{"codex resume and model", "codex", "r-1", "gpt-5", edit, perm, []string{"exec", "--skip-git-repo-check", "--sandbox", "workspace-write",
+		{"codex, no edit rule", "codex", "", "", Writes{}, []string{"exec", "--skip-git-repo-check", "--json", "--sandbox", "read-only", "--disable", "apps", "--disable", "plugins", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--", "-"}},
+		{"codex resume and model", "codex", "r-1", "gpt-5", edit, []string{"exec", "--skip-git-repo-check", "--sandbox", "workspace-write",
 			"-c", "sandbox_workspace_write.network_access=true", "--disable", "apps", "--disable", "plugins", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "resume", "--json", "--model", "gpt-5", "--", "r-1", "-"}},
 	} {
-		got := turnArgs(hn(tc.agent), "", tc.resume, tc.model, tc.w, tc.perm, "hi")
+		got := turnArgs(hn(tc.agent), "", tc.resume, tc.model, tc.w, "hi")
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
 		}
 	}
 }
 
-// writesFor gives the edit rule from edit = "session"; a folder that cannot go
+// writesFor gives an edit rule for the turn's folder; a folder that cannot go
 // in a rule gets none; codex gets none for a folder that holds a protected
 // file, which its sandbox could not keep out.
 func TestWritesFor(t *testing.T) {
@@ -85,49 +71,42 @@ func TestWritesFor(t *testing.T) {
 	real, _ := filepath.EvalSymlinks(folder)
 	data := filepath.Join(t.TempDir(), "home")
 	protect := []string{filepath.Join(data, settings.PolicyFile)}
-	def := settings.DefaultPolicy()
-	w, why := writesFor(hn("claude"), folder, def, protect)
+	w, why := writesFor(hn("claude"), folder, protect)
 	if why != "" || len(w.Edit) == 0 || w.Edit[0] != folder || !slices.Contains(w.Edit, real) || len(w.Protect) == 0 {
 		t.Fatalf("claude: %+v %q", w, why)
 	}
-	if w, _ := writesFor(hn("codex"), folder, def, protect); len(w.Edit) == 0 {
+	if w, _ := writesFor(hn("codex"), folder, protect); len(w.Edit) == 0 {
 		t.Fatalf("codex: %+v", w)
-	}
-	none := def
-	none.Allow = slices.DeleteFunc(slices.Clone(none.Allow), func(s string) bool { return s == "tool:edit" })
-	none.Ask = []string{"tool:edit"}
-	if w, _ := writesFor(hn("claude"), folder, none, protect); len(w.Edit) != 0 || len(w.Protect) == 0 {
-		t.Fatalf("edit none: %+v", w)
 	}
 	odd := filepath.Join(t.TempDir(), "a,b")
 	if err := os.Mkdir(odd, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if w, why := writesFor(hn("claude"), odd, def, protect); len(w.Edit) != 0 || why != "folder_shape" {
+	if w, why := writesFor(hn("claude"), odd, protect); len(w.Edit) != 0 || why != "folder_shape" {
 		t.Fatalf("a comma in the folder: %+v %q", w, why)
 	}
 	// codex takes any folder name: its sandbox needs no rule.
-	if w, why := writesFor(hn("codex"), odd, def, protect); len(w.Edit) == 0 || why != "" {
+	if w, why := writesFor(hn("codex"), odd, protect); len(w.Edit) == 0 || why != "" {
 		t.Fatalf("codex, a comma in the folder: %+v %q", w, why)
 	}
 	// A data folder named relative to the service's own folder is still
 	// found inside the session's folder.
 	wd, _ := os.Getwd()
 	t.Chdir(filepath.Dir(data))
-	if w, why := writesFor(hn("codex"), filepath.Dir(data), def, []string{filepath.Join("home", settings.PolicyFile)}); len(w.Edit) != 0 || why != "data_folder_inside" {
+	if w, why := writesFor(hn("codex"), filepath.Dir(data), []string{filepath.Join("home", settings.PolicyFile)}); len(w.Edit) != 0 || why != "data_folder_inside" {
 		t.Fatalf("codex, a relative data folder inside: %+v %q", w, why)
 	}
 	t.Chdir(wd)
 	// The data folder inside the session's folder.
 	parent := filepath.Dir(data)
-	if w, why := writesFor(hn("codex"), parent, def, protect); len(w.Edit) != 0 || why != "data_folder_inside" {
+	if w, why := writesFor(hn("codex"), parent, protect); len(w.Edit) != 0 || why != "data_folder_inside" {
 		t.Fatalf("codex over the data folder: %+v %q", w, why)
 	}
-	if w, why := writesFor(hn("claude"), parent, def, protect); len(w.Edit) == 0 || why != "" || len(w.Protect) == 0 {
+	if w, why := writesFor(hn("claude"), parent, protect); len(w.Edit) == 0 || why != "" || len(w.Protect) == 0 {
 		t.Fatalf("claude over the data folder keeps the deny rules: %+v %q", w, why)
 	}
 	// A protected file that cannot go in a deny rule leaves edits out.
-	if w, why := writesFor(hn("claude"), folder, def, []string{"/data/a(b"}); len(w.Edit) != 0 || why != "protected_file_shape" {
+	if w, why := writesFor(hn("claude"), folder, []string{"/data/a(b"}); len(w.Edit) != 0 || why != "protected_file_shape" {
 		t.Fatalf("an odd protected file: %+v %q", w, why)
 	}
 }
@@ -160,7 +139,7 @@ func TestBrokenPermissionsRefusesTurn(t *testing.T) {
 	if r := start(); r.Status != 400 || !strings.Contains(r.Msg, "is not on the service's PATH") || wired.Load() != 1 {
 		t.Fatalf("missing file: %+v, wire %d", r, wired.Load())
 	}
-	writePerm(t, path, "# mine\nallow = go test\n")
+	writePerm(t, path, "# mine\nhome_files = mine\n")
 	if r := start(); r.Status != 400 || !strings.Contains(r.Msg, "permissions.toml") || !strings.Contains(r.Msg, "line 2") {
 		t.Fatalf("broken file: %+v, want 400 naming the file and line 2", r)
 	}
@@ -170,7 +149,7 @@ func TestBrokenPermissionsRefusesTurn(t *testing.T) {
 	if snap, _ := st.Snapshot(); len(snap.Sessions) != 0 {
 		t.Errorf("broken file: %d sessions stored, want none", len(snap.Sessions))
 	}
-	writePerm(t, path, "allow = [\"go test\"]\n")
+	writePerm(t, path, "home_files = []\n")
 	if r := start(); r.Status != 400 || !strings.Contains(r.Msg, "is not on the service's PATH") || wired.Load() != 2 {
 		t.Fatalf("fixed file: %+v, wire %d", r, wired.Load())
 	}
@@ -259,51 +238,5 @@ func TestAppendReal(t *testing.T) {
 	missing := filepath.Join(link, "new.txt")
 	if got := appendReal(nil, missing); !slices.Equal(got, []string{missing, filepath.Join(real, "new.txt")}) {
 		t.Errorf("missing file: %v", got)
-	}
-}
-
-// A typed tool:subagent changes nothing (his call, 2026-12-02): with it in
-// Allow, in Ask or in Forbid, each harness's turn in Direct, Copy and Sandbox
-// has the same command line, the same run config, the same refusal and the
-// same unkept sentences as with none. Its own subagents are off in all of
-// them (harness.Info.AlwaysOff).
-func TestSubagentRuleChangesNothing(t *testing.T) {
-	base := settings.Policy{Allow: []string{"*", "tool:*", "go test"}, Ask: []string{"tool:edit"}, Forbid: []string{"tool:x"}}
-	with := map[string]func(settings.Policy) settings.Policy{
-		"allow": func(p settings.Policy) settings.Policy {
-			p.Allow = append(slices.Clone(p.Allow), "tool:subagent")
-			return p
-		},
-		"ask": func(p settings.Policy) settings.Policy {
-			p.Ask = append(slices.Clone(p.Ask), "tool:subagent")
-			return p
-		},
-		"forbid": func(p settings.Policy) settings.Policy {
-			p.Forbid = append(slices.Clone(p.Forbid), "tool:subagent")
-			return p
-		},
-	}
-	modes := map[string]func(*harness.Turn){
-		"direct":  func(*harness.Turn) {},
-		"copy":    func(t *harness.Turn) { t.InWall, t.NoChecks = true, true },
-		"sandbox": func(t *harness.Turn) { t.InWall = true },
-	}
-	w := Writes{Edit: []string{"/work"}}
-	launch := func(h harness.Harness, perm settings.Policy, mode func(*harness.Turn)) string {
-		spec := turnSpec("", "", "", w, perm, "hi")
-		mode(&spec)
-		env, _ := h.WireOpenRouter(harness.OpenRouterWire{Base: "http://b/openrouter", KeyEnv: "K", Model: "m"})
-		return strings.Join(h.Args(spec), "\x00") + "\x01" + strings.Join(harness.TurnEnv(h, spec, env), "\x00") +
-			"\x01" + harness.Refusal(h, spec) + "\x01" + strings.Join(harness.Unkept(h), "\x00")
-	}
-	for _, h := range harness.All() {
-		for mode, m := range modes {
-			want := launch(h, base, m)
-			for list, add := range with {
-				if got := launch(h, add(base), m); got != want {
-					t.Errorf("%s %s, tool:subagent in %s:\n got %q\nwant %q", h.Info().Name, mode, list, got, want)
-				}
-			}
-		}
 	}
 }

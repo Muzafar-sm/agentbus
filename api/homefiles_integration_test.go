@@ -35,7 +35,7 @@ func TestFolderHomeFiles(t *testing.T) {
 	// The runner's home is the test's own, not the process's HOME.
 	e, _ := diffStack(t, stack{permissions: filepath.Join(t.TempDir(), settings.PolicyFile), userHome: home})
 	folder := t.TempDir()
-	sess := e.newSession(t, folder, true)
+	sess := e.newSession(t, folder, false)
 	first := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"edit1"}`)
 
 	j := waitEnded(t, e, first.Turn)
@@ -106,7 +106,7 @@ func TestFolderHomeFilesSlowRunner(t *testing.T) {
 			close(release)
 		}
 	})
-	sess := e.newSession(t, t.TempDir(), true)
+	sess := e.newSession(t, t.TempDir(), false)
 	j := waitEnded(t, e, startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"edit1"}`).Turn)
 	hold.Store(true)
 	type answer struct {

@@ -296,7 +296,7 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 // ended by itself. Every deadline its lines name is the same instant, so
 // nothing got a second grace period, whether its tree found the process
 // (run.kill, issue #302) or its tag did (run.sweep). stray, which only the tag
-// finds, got SIGTERM before anything got SIGKILL. tool, when not 0, ignores
+// finds, got SIGTERM (when, is run.TestEndTellsWhatOnlyItsTagFinds). tool, when not 0, ignores
 // SIGTERM and got SIGKILL. Each line is written before the end is, so all of
 // them are there by then. The deadlines are compared with each other, as the
 // log holds them; no clock is read.
@@ -325,11 +325,7 @@ func endedAtOneDeadline(t *testing.T, log, turn, why string, tool, stray int) {
 		case why:
 			began++
 		case "term":
-			if has(stray) {
-				if warned = true; killed {
-					t.Errorf("the process outside the tree (pid %d) got SIGTERM only once others got SIGKILL: %s", stray, k[0])
-				}
-			}
+			warned = warned || has(stray)
 		case "kill":
 			if f["pids"] == "" {
 				t.Errorf("a run.kill line names no process: %s", k[0])

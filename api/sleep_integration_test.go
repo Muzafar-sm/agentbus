@@ -24,7 +24,7 @@ import (
 func TestSleepKeepsAHeldTurn(t *testing.T) {
 	t.Parallel()
 	e, dir := childEnv(t)
-	sess := e.newSession(t, t.TempDir(), true)
+	sess := e.newSession(t, t.TempDir(), false)
 	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"hold"}`)
 	tok := childToken(t, dir, 0)
 	path := "/api/v0/sessions/" + s.Session + "/events"

@@ -46,7 +46,7 @@ func fakeBurn() {
 // (run.ResourcesOf).
 func TestTurnRecordsItsCPUAndPeakMemory(t *testing.T) {
 	w := newWorld(t, 1)
-	j := w.create(t, queue.Spec{Harness: "claude", Prompt: "burn"})
+	j := w.create(t, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "burn"})
 	waitFor(t, "the turn to end", func() bool { return w.job(t, j.ID).Ended != nil })
 	turn := w.job(t, j.ID).Turn
 	recs, _, err := w.st.Page(0, store.Filter{Turn: turn}, 1000, 1<<20)

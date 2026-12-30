@@ -19,123 +19,42 @@ import (
 	"testing"
 )
 
-// The runner side reads a copy only through an os.Root. A copy is a folder a
-// turn writes while the runner reads it, and the runner runs outside the
-// turn's wall: a read by path there follows whatever link the turn put on
-// the way, out of the copy, to what the wall hides from it (the data
-// folder's token). So code outside the wall opens a path inside a copy only
-// through an os.Root opened on it (workspace.OpenIn and the like), and hands
-// git no path in a copy to read a file by.
+// The runner reads an agent's cache, a folder a turn writes, only through an
+// os.Root. A turn may write there while the runner reads it, and the runner runs
+// outside the turn's wall: a read by path there follows whatever link the
+// turn put on the way, out of the folder, to what the wall hides from it (the
+// data folder's token). So code outside the wall opens a path inside one only
+// through an os.Root opened on it.
 //
-// The check follows every value that names a place a turn writes, from
-// where it is made (copySources: Space.Dir, the overlay's upper layer, a
-// session's cache and temp folders) through assignments, struct fields,
-// calls, returns, joins and string building, across the runner-side
-// packages, and fails where one reaches a call that looks a path up
-// (touchCalls; os.OpenRoot too, as a root opened through a link a turn made
-// would stand outside the copy), the folder of a program it starts
-// (exec.Cmd.Dir), or a call it cannot see into (another package of the
-// module, an interface, a func value). An exact rule is not possible
-// statically: the analysis cannot tell a branch taken for the person's
-// folder from one taken for a copy, nor a path's top (the copy's own
-// folder, which no turn can swap) from a path inside it. copyAllowed names
-// each such call, with why it is safe; it only shrinks, as an entry no
-// call needs fails the test.
-var copyPackages = []string{"harness", "workspace", "isolation", "run", "runner"}
+// The check follows every value that names a place a turn writes, from where it is
+// made (copySources) through assignments, struct fields, calls, returns, joins
+// and string building, across the runner-side packages, and fails where one
+// reaches a call that looks a path up (touchCalls; os.OpenRoot too, as a root
+// opened through a link a turn made would stand outside), the folder of a program
+// it starts (exec.Cmd.Dir), or a call it cannot see into (another package of the
+// module, an interface, a func value). An exact rule is not possible statically:
+// the analysis cannot tell such a folder's top, which no turn can swap, from a
+// path inside it. copyAllowed names each such call, with why it is safe; it only
+// shrinks, as an entry no call needs fails the test.
+var copyPackages = []string{"harness", "workspace", "run", "runner/owndirs", "runner"}
 
-// copySources are what names a folder a turn writes: fields, and functions
-// whose result is one.
+// copySources are the functions whose result names a folder a turn writes.
 var copySources = map[string]bool{
-	"isolation.Space.Dir":      true,
-	"isolation.Space.Root":     true,
-	"isolation.Space.upperDir": true,
-	"isolation.CacheDir":       true,
-	"isolation.TempDir":        true,
+	"owndirs.AgentCacheDir": true,
 }
 
-// copyAllowed are "file function call" where a copy's path may reach a call
-// that looks a path up, as copyReads reports them, each with why it is safe.
+// copyAllowed are "file function call" where such a path may reach a call that
+// looks a path up, as copyReads reports them, each with why it is safe.
 var copyAllowed = []string{
-	// Programs that must run in a copy: the agent, run_command, and git's
-	// reset of a copy to a checkpoint (resetTo: a discard's candidate, a new
-	// fork, an update's advance) and a new fork's index refresh. Every other
-	// private git run has an empty folder of the runner's as its work tree
-	// (Space.noWork).
-	"run/run.go Engine.start exec.Cmd.Dir",
-	"run/command.go RunCommand exec.Cmd.Dir",
-	"isolation/gitshadow.go Space.runGitFull exec.Cmd.Dir",
-	"isolation/privategit.go privateGit exec.CommandContext",
 	// The env of the agent's start; it names folders and opens none.
 	"run/run.go Engine.start func value e.cfg.WallEnv",
-	// The session's state folder, made in the space's temp folder, which
-	// only the runner writes: the wall gives a turn its session's folder
-	// below it, never the folder it is made in.
-	"run/run.go Engine.start os.Lstat",
-	"run/run.go Engine.start os.Mkdir",
-	// Records the folder's path in the store; opens nothing.
-	"run/run.go turnSink.Emit store.EnsureDirectWorkspace",
-	// An Lstat of .git at the copy's top and in the runner's folders above
-	// it: an Lstat follows no link at the name it looks at.
-	"harness/opencode.go gitAbove os.Lstat",
-	// clonefile(2) of a whole folder, CLONE_NOFOLLOW: the kernel copies what
-	// it holds, a link as a link, and looks no path up below its top.
-	"isolation/clone_darwin.go cloneTree unix.Clonefile",
-	// The new copy's own top folder, made before any turn runs in it, and
-	// the root a copy is built through, opened on that top or on a copy's
-	// own top when a fork is built from it.
-	"isolation/copy.go copyTree os.Mkdir",
-	"isolation/copy.go copyTree os.OpenRoot",
-	// What is copied, looked at by its own name only: an Lstat follows no
-	// link at the name, and anything but a folder there is refused; the
-	// root then opened is checked to be the folder looked at (os.SameFile).
-	"isolation/copy.go copyTree os.Lstat",
-	"isolation/nestedgit.go leaveOutNestedGit os.OpenRoot",
-	// The disk of a copy's top and of its staging folder; the top's own
-	// folder is the runner's, which no turn can swap.
-	"isolation/discard.go Space.canPublishDiscard func value diskID",
-	"isolation/swap.go canSwap func value diskID",
-	// A copy's top moved aside whole: a rename follows no link at its name.
-	"isolation/remove.go retire func value renameCopy",
-	// git worktree unlock, prune and remove of a worktree the runner made
-	// (the worktree backend, and leftovers of runners before records): git
-	// is handed the worktree's top, in the runner's own folder.
-	"isolation/git.go git exec.Command",
-	// The person's folder, as git reads it: its .git, the git folder a .git
-	// file names, its commondir, config, index and excludes file, which may
-	// lie outside the folder by design (a worktree, a submodule). Reached
-	// from a copy's path only while a new copy is built from the person's
-	// folder or a snapshot of it, before any turn runs there. A copy a turn
-	// wrote is read through roots instead: its repos by gitWork.rt
-	// (mirrorGit, readCopy, saveGitRulesIn), a fork's top by ownGit.
-	"isolation/enclosing.go enclosedTracked os.Stat",
-	"isolation/enclosing.go gitWork.repoAbove os.ReadFile",
-	"isolation/enclosing.go gitWork.tracked os.Stat",
-	"isolation/enclosing.go isGitDir os.Stat",
-	"isolation/gitwork.go gitDirOf os.Lstat",
-	"isolation/gitwork.go gitDirOf os.ReadFile",
-	"isolation/gitwork.go gitWork.repo os.ReadFile",
-	"isolation/gitwork.go readCfgFile os.Stat",
-	"isolation/gitwork.go writeGitRules filepath.Glob",
-	"isolation/nested.go commonDir os.ReadFile",
-	"isolation/nested.go copyIndex os.ReadFile",
-	"isolation/nested.go copyIndex os.Stat",
-	"isolation/nestedgit.go leaveOutNestedGit os.Stat",
-	"isolation/standalone.go buildInto os.Rename",
-	"isolation/standalone.go buildInto os.Stat",
-	"isolation/standalone.go buildStandalone exec.Cmd.Dir",
-	"isolation/standalone.go buildStandalone filepath.Glob",
-	"isolation/standalone.go buildStandalone func value read",
-	"isolation/standalone.go buildStandalone os.ReadFile",
-	"isolation/standalone.go buildStandalone os.Rename",
-	"isolation/standalone.go hasAlternates os.ReadFile",
-	"isolation/standalone.go readUnder os.ReadFile",
-	"isolation/standalone.go standaloneGit os.Lstat",
-	"isolation/standalone.go standaloneGit os.Remove",
-	"isolation/standalone.go standaloneGit os.Rename",
-	"isolation/standalone.go standaloneRules os.ReadFile",
+	// Measures an agent's cache before it is cleared, with no turn using it
+	// (cacheUse): WalkDir follows no link, not at the cache's own name, which
+	// no turn can swap, nor below it.
+	"runner/storage.go diskBytes filepath.WalkDir",
 }
 
-func TestRunnerReadsCopiesThroughRoots(t *testing.T) {
+func TestRunnerReadsCachesThroughRoots(t *testing.T) {
 	seen := map[string]bool{}
 	for _, goos := range []string{"darwin", "linux"} {
 		for _, r := range copyReads(t, goos) {
@@ -153,7 +72,7 @@ func TestRunnerReadsCopiesThroughRoots(t *testing.T) {
 	sort.Strings(got)
 	for _, r := range got {
 		if !allowed[r] {
-			t.Errorf("%s: a copy's path reaches a call that looks it up; read the copy through an os.Root (workspace.OpenIn), or add it to copyAllowed with why it is safe", r)
+			t.Errorf("%s: the path of a folder a turn writes reaches a call that looks it up; read it through an os.Root, or add it to copyAllowed with why it is safe", r)
 		}
 	}
 	for _, a := range copyAllowed {

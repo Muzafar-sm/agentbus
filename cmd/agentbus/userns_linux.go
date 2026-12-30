@@ -31,10 +31,10 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
-	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/netjail"
 	"github.com/staysup/agentbus/proctag"
 )
@@ -68,7 +68,7 @@ func apparmorHint() string { return netjail.AppArmorAdvice() }
 // this process has nothing more to do: it was the parent and the child ran
 // the service, ending with code. Otherwise the service runs in this
 // process: in the namespace (the child), or outside it, with the reason
-// given to isolation. main calls it, never run, so a test's process is
+// in its log. main calls it, never run, so a test's process is
 // never started again.
 func userns(args []string, getenv func(string) string, stderr io.Writer) (code int, done bool) {
 	if len(args) == 0 || (args[0] != "up" && args[0] != modeRunner) {
@@ -89,7 +89,6 @@ func userns(args []string, getenv func(string) string, stderr io.Writer) (code i
 		return 0, false
 	}
 	if getenv(usernsEnv) == usernsOff {
-		isolation.NoNamespace(usernsEnv + "=" + usernsOff + " keeps it out of one")
 		return 0, false
 	}
 	return usernsStart(logf)
@@ -101,7 +100,6 @@ func userns(args []string, getenv func(string) string, stderr io.Writer) (code i
 func usernsStart(logf func(string, ...any)) (int, bool) {
 	outside := func(why string) (int, bool) {
 		runtime.UnlockOSThread()
-		isolation.NoNamespace(why)
 		logf("%s", outsideLine(why, apparmorHint()))
 		return 0, false
 	}
@@ -189,11 +187,11 @@ func usernsStart(logf func(string, ...any)) (int, bool) {
 
 // outsideLine is what up and runner say at start when they run outside a
 // namespace. When AppArmor is why (issue #146: Ubuntu 24.04 with the default
-// install), it is one plain line: Copy is on the slow path, why, and the one
-// command that lifts it. The full reason stays with the session's fallback.
+// install), the wall cannot start either, so it is one plain line: turns in the
+// box cannot run (issue #271), why, and the one command that lifts it.
 func outsideLine(why, advice string) string {
 	if advice != "" && strings.HasSuffix(why, advice) {
-		return "Copy is on the slow path: each session gets a full copy of its folder, not an overlay" + advice
+		return "Turns in the box cannot run on this machine; turns with no box still run" + advice
 	}
 	return "running outside a user namespace, so a session's copy is not an overlay mount: " + why
 }
@@ -240,23 +238,34 @@ func usernsInside(root string, logf func(string, ...any)) (int, bool) {
 	if root == "" {
 		return refuse("the runner's folder could not be found")
 	}
-	workdir := copiesIn(workOf(root))
-	if err := os.MkdirAll(workdir, 0o700); err != nil {
-		return refuse("the workdir could not be made")
-	}
-	if why := isolation.OverlayWhy(workdir); why != "" {
+	if why := overlayIn(workOf(root)); why != "" {
 		return refuse("in the namespace, " + why)
 	}
 	fmt.Fprintln(report, "ok")
 	report.Close()
 	if procs != nil {
-		proctag.Through(procsThrough(procs))
+		proctag.Through(procsThrough(procs, time.After))
 	} else {
 		logf("the parent outside the namespace passed no socket: a restarted runner finds no process tag its earlier namespace left")
 	}
 	logf("running in its own user and mount namespace as uid %d, so a session's copy is an overlay mount; "+
 		"your own tools reach a copy at /proc/%d/root/<its path>", os.Getuid(), os.Getpid())
 	return 0, false
+}
+
+// overlayIn is why an overlay cannot be mounted on the disk of the runner's work
+// folder, or "". It asks in a folder of its own there, which goes again: the
+// probe writes, and nothing is written where a release before 0.7.7 left copies.
+func overlayIn(work string) string {
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		return "the workdir could not be made"
+	}
+	dir, err := os.MkdirTemp(work, ".probe-")
+	if err != nil {
+		return "the workdir cannot be written"
+	}
+	defer os.RemoveAll(dir)
+	return overlayWhy(dir)
 }
 
 // clearAmbient clears the ambient capabilities on every thread, then reads

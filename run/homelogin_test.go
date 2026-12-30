@@ -2,7 +2,6 @@ package run
 
 import (
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,16 +11,13 @@ import (
 	"github.com/staysup/agentbus/ids"
 )
 
-// homeLoginEngine is an engine with agents' homes. It holds no reading of
-// a home's login: which login a turn runs on comes from control
-// (Request.HomeLogin).
+// homeLoginEngine is an engine with agents' homes.
 func homeLoginEngine(t *testing.T) *Engine {
 	t.Helper()
 	return &Engine{cfg: Config{HomesMade: filepath.Join(t.TempDir(), "homes-made"), AgentHomes: filepath.Join(t.TempDir(), "agents")}}
 }
 
-// personLogin makes realHome hold the person's own codex login, as a turn
-// on the local login links it.
+// personLogin makes a home hold the person's own codex login.
 func personLogin(t *testing.T) string {
 	t.Helper()
 	real := t.TempDir()
@@ -34,121 +30,101 @@ func personLogin(t *testing.T) string {
 	return real
 }
 
-// L1 (his decision 1, 2026-12-21): a turn control sent on its agent home's
-// login runs on it: the switch at the home, the Keychain folder there too
-// (never the person's store, even one the runner's own environment held),
-// and no link to the person's login. One control sent on the person's
-// login gets the local login, as before; a key turn gets neither, whatever
-// control said.
-func TestAgentHomeRunsOnTheLoginControlChose(t *testing.T) {
-	real := personLogin(t)
-	base := []string{"HOME=" + real, "CLAUDE_SECURESTORAGE_CONFIG_DIR=/person/store"}
-	for _, tc := range []struct {
-		home, own, homeLogin bool
-	}{{true, true, true}, {false, true, false}, {true, false, false}} {
-		for _, name := range []string{"claude", "codex"} {
-			e := homeLoginEngine(t)
-			h, _ := harness.Get(name)
-			set := e.setUpAgentHome("a_0123456789abcdef", real, h, base, tc.own, tc.home, nil, toolsPlace{base: t.TempDir()})
-			if set.why != "" || set.grantsWhy != "" || set.loginWhy != "" {
-				t.Fatalf("%s %+v: %s%s%s", name, tc, set.why, set.grantsWhy, set.loginWhy)
-			}
-			if set.homeLogin != tc.homeLogin {
-				t.Errorf("%s %+v: home login %v", name, tc, set.homeLogin)
-			}
-			i := h.Info()
-			want := filepath.Join(set.dir, i.ConfigDir)
-			if borrowsLogin(i, true, tc.own, tc.home) {
-				// Round 4, P1: the person's login comes through a folder of
-				// the turn's own, never the agent's home.
-				if set.login.name == "" {
-					t.Fatalf("%s %+v: no login folder of the turn's own", name, tc)
+// #852: a turn of an agent whose home is its own, on its tool's own login,
+// runs on the home's login or does not start, for every harness: in a home
+// that holds none (a new one) it is refused with the line that signs it in,
+// naming the machine, and the tool's folder is there for the probe to report.
+// Signed in, by the tool's file there or by the runner's record that its
+// probe read it so, it runs with the switch and the login store at the home,
+// even when the runner's environment named the person's. A turn on a key
+// needs no login. The person's login is never reached: no link, no variable.
+func TestAgentHomeRunsOnItsOwnLoginOrNotAtAll(t *testing.T) {
+	const agent = ids.AgentID("a_0123456789abcdef")
+	for _, name := range []string{"claude", "codex", "agy"} {
+		for _, tc := range []struct {
+			name               string
+			own, byFile, byRec bool
+			runs               bool
+		}{{"not signed in", true, false, false, false}, {"by file", true, true, false, true}, {"by record", true, false, true, true}, {"on a key", false, false, false, true}} {
+			t.Run(name+" "+tc.name, func(t *testing.T) {
+				real := personLogin(t)
+				e := homeLoginEngine(t)
+				e.cfg.RunnerName = func() string { return "build-box" }
+				h, _ := harness.Get(name)
+				i := h.Info()
+				if tc.byFile {
+					signIn(t, e, agent, i)
 				}
-				want = filepath.Join(set.login.path(), i.ConfigDir)
-				if b, err := os.ReadFile(filepath.Join(want, "auth.json")); err != nil || string(b) != "PERSON" {
-					t.Errorf("%s %+v: the turn's login folder does not reach the person's login: %q %v", name, tc, b, err)
+				if tc.byRec {
+					if _, why := e.homes().Make(agent); why != "" {
+						t.Fatal(why)
+					}
+					if err := e.homes().MarkSignedIn(agent, name); err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
-			if v := envValue(set.env, i.ConfigEnv); v != want {
-				t.Errorf("%s %+v: %s=%q, want %q", name, tc, i.ConfigEnv, v, want)
-			}
-			v, _ := envSet(set.env, "CLAUDE_SECURESTORAGE_CONFIG_DIR")
-			switch {
-			case tc.homeLogin && name == "claude" && v != filepath.Join(set.dir, ".claude"):
-				t.Errorf("claude on its home's login: CLAUDE_SECURESTORAGE_CONFIG_DIR=%q, want the home's", v)
-			case !tc.homeLogin && tc.own && name == "claude" && v != "":
-				t.Errorf("claude on the local login: CLAUDE_SECURESTORAGE_CONFIG_DIR=%q, want empty", v)
-			}
-			if _, err := os.Lstat(filepath.Join(set.dir, ".codex", "auth.json")); err == nil {
-				t.Errorf("%s %+v: the agent's home holds an auth.json, which no turn puts there", name, tc)
-			}
-			set.login.remove()
+				set := e.setUpAgentHome(agent, h, []string{"HOME=" + real, "CLAUDE_SECURESTORAGE_CONFIG_DIR=/person/store"}, tc.own, nil)
+				if set.why != "" || set.grantsWhy != "" {
+					t.Fatalf("%s%s", set.why, set.grantsWhy)
+				}
+				dir := filepath.Join(e.cfg.AgentHomes, string(agent))
+				if ents, _ := os.ReadDir(filepath.Join(dir, i.ConfigDir)); !tc.byFile && len(ents) != 0 {
+					t.Errorf("the home's config folder holds %d entries, which no turn puts there", len(ents))
+				}
+				if b, _ := os.ReadFile(filepath.Join(real, ".codex", "auth.json")); string(b) != "PERSON" {
+					t.Errorf("the person's login: %q", b)
+				}
+				if !tc.runs {
+					if want := NotSignedInHome(i, "build-box", harness.HomeLoginLine(i, dir)); set.signInWhy != want || set.env != nil {
+						t.Errorf("refused with %q, env %q; want %q and none", set.signInWhy, set.env, want)
+					}
+					if fi, err := os.Stat(filepath.Join(dir, i.ConfigDir)); err != nil || !fi.IsDir() {
+						t.Errorf("the tool's folder in the new home, which the probe looks for: %v", err)
+					}
+					return
+				}
+				if set.signInWhy != "" || set.dir != dir {
+					t.Fatalf("did not start: %q, dir %q", set.signInWhy, set.dir)
+				}
+				if i.ConfigEnv != "" && envValue(set.env, i.ConfigEnv) != filepath.Join(dir, i.ConfigDir) {
+					t.Errorf("%s=%q, want the home's", i.ConfigEnv, envValue(set.env, i.ConfigEnv))
+				}
+				if v := envValue(set.env, "CLAUDE_SECURESTORAGE_CONFIG_DIR"); name == "claude" && tc.own && v != filepath.Join(dir, ".claude") {
+					t.Errorf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%q, want the home's", v)
+				}
+			})
 		}
 	}
 }
 
-// Round 1, P2, on the runner's side (2026-12-21): a home that holds a login
-// of its own, a file of the tool's there or the runner's record that its
-// probe once read it signed in, is never moved to the person's login in silence. When
-// control sent the turn on the person's login, which it does only before
-// it has heard of that login, the turn does not start and says why; the
-// home's file and the person's login stay as they were, with no link. When
-// control sent it on the home's login, it runs there.
-func TestHomeWithItsOwnLoginNeverFallsBackInSilence(t *testing.T) {
+// A link at the tool's login file in the home is no login of the home's own
+// (HoldsOwnLogin): the turn and the probe remove it (UnlinkPerson), so the
+// turn is refused with the line and nothing reads the person's login through
+// it. The person's file stays.
+func TestALinkToThePersonsLoginIsNoLoginOfTheHome(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
-	for _, tc := range []struct {
-		name           string
-		byRecord, home bool
-	}{{"file, person", false, false}, {"file, home", false, true}, {"record, person", true, false}, {"record, home", true, true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			real := personLogin(t)
-			e := homeLoginEngine(t)
-			codex, _ := harness.Get("codex")
-			dir, why := e.homes().Make(agent)
-			if why != "" {
-				t.Fatal(why)
-			}
-			own := filepath.Join(dir, ".codex", "auth.json")
-			if tc.byRecord {
-				if err := e.homes().MarkSignedIn(agent, "codex"); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				if err := os.MkdirAll(filepath.Dir(own), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(own, []byte("AGENT"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			set := e.setUpAgentHome(agent, real, codex, []string{"HOME=" + real}, true, tc.home, nil, toolsPlace{base: t.TempDir()})
-			if set.why != "" || set.grantsWhy != "" {
-				t.Fatalf("%s%s", set.why, set.grantsWhy)
-			}
-			if !tc.home {
-				if set.loginWhy != homeLoginUnheard || set.homeLogin {
-					t.Errorf("sent on the person's login: loginWhy %q, home login %v; want the sentence", set.loginWhy, set.homeLogin)
-				}
-			} else {
-				if set.loginWhy != "" || !set.homeLogin {
-					t.Errorf("sent on the home's login: loginWhy %q, home login %v", set.loginWhy, set.homeLogin)
-				}
-				if v := envValue(set.env, "CODEX_HOME"); v != filepath.Join(dir, ".codex") {
-					t.Errorf("CODEX_HOME %q", v)
-				}
-			}
-			if fi, err := os.Lstat(own); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
-				t.Error("the home got a link to the person's login")
-			}
-			if !tc.byRecord {
-				if b, _ := os.ReadFile(own); string(b) != "AGENT" {
-					t.Errorf("the home's own login: %q", b)
-				}
-			}
-			if b, _ := os.ReadFile(filepath.Join(real, ".codex", "auth.json")); string(b) != "PERSON" {
-				t.Errorf("the person's login: %q", b)
-			}
-		})
+	real := personLogin(t)
+	e := homeLoginEngine(t)
+	dir, why := e.homes().Make(agent)
+	if why != "" {
+		t.Fatal(why)
+	}
+	person, link := filepath.Join(real, ".codex", "auth.json"), filepath.Join(dir, ".codex", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(person, link); err != nil {
+		t.Fatal(err)
+	}
+	codex, _ := harness.Get("codex")
+	if set := e.setUpAgentHome(agent, codex, []string{"HOME=" + real}, true, nil); set.signInWhy == "" {
+		t.Errorf("a home with only a link to the person's login started: %+v", set)
+	}
+	if _, err := os.Lstat(link); err == nil {
+		t.Error("the link is still in the agent's home")
+	}
+	if b, _ := os.ReadFile(person); string(b) != "PERSON" {
+		t.Errorf("the person's login: %q", b)
 	}
 }
 
@@ -174,12 +150,10 @@ func TestHomeLoginTurnSeesOnlyThePins(t *testing.T) {
 			base = append(base, k+"=inherited")
 		}
 		e := homeLoginEngine(t)
-		if name == "agy" {
-			signAgyIn(t, e, "a_0123456789abcdef")
-		}
-		set := e.setUpAgentHome("a_0123456789abcdef", t.TempDir(), h, base, true, true, nil, toolsPlace{base: t.TempDir()})
-		if set.why != "" || !set.homeLogin {
-			t.Fatalf("%s: %q, home login %v", name, set.why, set.homeLogin)
+		signIn(t, e, "a_0123456789abcdef", h.Info())
+		set := e.setUpAgentHome("a_0123456789abcdef", h, base, true, nil)
+		if set.why != "" || set.signInWhy != "" {
+			t.Fatalf("%s: %q %q", name, set.why, set.signInWhy)
 		}
 		for _, k := range clear {
 			if v, ok := envSet(set.env, k); ok {
@@ -197,16 +171,15 @@ func TestHomeLoginTurnSeesOnlyThePins(t *testing.T) {
 	}
 }
 
-// signAgyIn makes agent's home hold agy's login file, as agy's own
-// sign-in leaves it (harness.HomeLogin.Files).
-func signAgyIn(t *testing.T, e *Engine, agent ids.AgentID) string {
+// signIn makes agent's home hold info's login file, as the tool's own
+// sign-in leaves it (harness.HomeLogin.Files), and returns the home.
+func signIn(t *testing.T, e *Engine, agent ids.AgentID, info harness.Info) string {
 	t.Helper()
 	dir, why := e.homes().Make(agent)
 	if why != "" {
 		t.Fatal(why)
 	}
-	agy, _ := harness.Get("agy")
-	f := filepath.Join(dir, agy.Info().HomeLogin.Files[0])
+	f := filepath.Join(dir, info.HomeLogin.Files[0])
 	if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -240,85 +213,41 @@ func personAgyLinks(t *testing.T, real, home string) []string {
 }
 
 // Finding 1 (2026-12-22): a home of a harness that keeps a login there
-// holds no link to the person's login, on every turn, whichever login the
-// turn runs on: an agy home that starts with all three links (the login
+// holds no link to the person's login, on every turn, signed in there or
+// not: an agy home that starts with all three links (the login
 // file, the 1.6.1 marker, Library/Keychains) ends with none, each removal
 // in the log, and the person's files as they were. A file of the home's
 // own at such a name stays. No new link is made either.
 func TestAgyAgentHomeLinksNothing(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
-	for _, homeLogin := range []bool{true, false} {
+	for _, signedIn := range []bool{true, false} {
 		real := t.TempDir()
 		e := homeLoginEngine(t)
 		var logged []string
 		e.cfg.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
-		// On the home's login the home is signed in; on the person's it is
-		// not, or the runner refuses it (homeLoginUnheard).
+		agy, _ := harness.Get("agy")
 		dir, _ := e.homes().Make(agent)
-		if homeLogin {
-			dir = signAgyIn(t, e, agent)
+		if signedIn {
+			signIn(t, e, agent, agy.Info())
 		}
 		links := personAgyLinks(t, real, dir)
-		agy, _ := harness.Get("agy")
-		set := e.setUpAgentHome(agent, real, agy, []string{"HOME=" + real, "SSH_TTY=/dev/pts/0"}, true, homeLogin, nil, toolsPlace{base: t.TempDir()})
-		if set.why != "" || set.homeLogin != homeLogin || !set.moved {
-			t.Fatalf("home login %v: %q, home login %v, moved %v", homeLogin, set.why, set.homeLogin, set.moved)
+		set := e.setUpAgentHome(agent, agy, []string{"HOME=" + real, "SSH_TTY=/dev/pts/0"}, true, nil)
+		if set.why != "" || (set.signInWhy == "") != signedIn || set.moved != signedIn {
+			t.Fatalf("signed in %v: %q %q, moved %v", signedIn, set.why, set.signInWhy, set.moved)
 		}
 		for _, l := range links {
 			if _, err := os.Lstat(filepath.Join(dir, l)); err == nil {
-				t.Errorf("home login %v: %s is in the agent's home", homeLogin, l)
+				t.Errorf("signed in %v: %s is in the agent's home", signedIn, l)
 			}
 			if b, err := os.ReadFile(filepath.Join(real, l)); err != nil || string(b) != "PERSON" {
-				t.Errorf("home login %v: the person's %s: %q %v", homeLogin, l, b, err)
+				t.Errorf("signed in %v: the person's %s: %q %v", signedIn, l, b, err)
 			}
 			if !slices.Contains(logged, fmt.Sprintf("run.home_link_removed agent=%s harness=agy path=%q", agent, l)) {
-				t.Errorf("home login %v: no log line for %s: %q", homeLogin, l, logged)
+				t.Errorf("signed in %v: no log line for %s: %q", signedIn, l, logged)
 			}
 		}
-		if b, _ := os.ReadFile(filepath.Join(dir, agy.Info().HomeLogin.Files[0])); homeLogin && string(b) != "AGENT" {
-			t.Errorf("home login %v: the home's own login: %q", homeLogin, b)
+		if b, _ := os.ReadFile(filepath.Join(dir, agy.Info().HomeLogin.Files[0])); signedIn && string(b) != "AGENT" {
+			t.Errorf("signed in %v: the home's own login: %q", signedIn, b)
 		}
-	}
-}
-
-// Round 4, P1 (2026-12-21): the agent's home never holds anything of the
-// person's login. Two turns of an agent on the person's codex login, at once,
-// each get a login folder of their own, and the agent's home holds no link.
-// The person signs the home in while they run (the tool's own sign-in, as
-// the reported line runs it, writing the way codex does: through a link at
-// its place): it writes the home's own auth.json, and the person's file is
-// untouched. A turn that ends removes its own folder only.
-func TestBorrowedLoginNeverInTheAgentsHome(t *testing.T) {
-	const agent = ids.AgentID("a_0123456789abcdef")
-	real := personLogin(t)
-	e := homeLoginEngine(t)
-	codex, _ := harness.Get("codex")
-	at := toolsPlace{base: t.TempDir()}
-	one := e.setUpAgentHome(agent, real, codex, []string{"HOME=" + real}, true, false, nil, at)
-	two := e.setUpAgentHome(agent, real, codex, []string{"HOME=" + real}, true, false, nil, at)
-	if one.why != "" || two.why != "" || one.login.name == "" || two.login.name == "" || one.login.path() == two.login.path() {
-		t.Fatalf("two turns on the person's login: %q %q, folders %q %q", one.why, two.why, one.login.path(), two.login.path())
-	}
-	auth := filepath.Join(one.dir, ".codex", "auth.json")
-	if _, err := os.Lstat(auth); err == nil {
-		t.Fatal("the agent's home holds an auth.json while turns run on the person's login")
-	}
-	// The sign-in, mid-turn: it writes through whatever is at the path.
-	if err := os.WriteFile(auth, []byte("AGENT"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(filepath.Join(real, ".codex", "auth.json")); string(b) != "PERSON" {
-		t.Fatalf("the sign-in reached the person's login: %q", b)
-	}
-	one.login.remove()
-	if _, err := os.Stat(one.login.path()); err == nil {
-		t.Error("the turn's login folder is still there after it ended")
-	}
-	if b, _ := os.ReadFile(filepath.Join(two.login.path(), ".codex", "auth.json")); string(b) != "PERSON" {
-		t.Errorf("the other turn lost its login: %q", b)
-	}
-	two.login.remove()
-	if b, _ := os.ReadFile(auth); string(b) != "AGENT" {
-		t.Errorf("the home's own login: %q", b)
 	}
 }

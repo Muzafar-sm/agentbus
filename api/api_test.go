@@ -15,12 +15,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/agents/agentstest"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
+	"github.com/staysup/agentbus/workspace/oldcopytest"
 )
 
 const token = "tok-THIS-MUST-NEVER-APPEAR-0123456789"
@@ -38,6 +43,8 @@ type env struct {
 	// pre-registers a folder in it and sends the turn by folder_ref, so a
 	// queued turn waits for a runner, not for a folder job no one takes.
 	fr *folders.Registry
+	// jobsDB is the queue's file (newJobsEnv, stackEnv).
+	jobsDB string
 	// workdir is the runner's folder for copies.
 	workdir string
 	// reporter is a runner row that reports fr's folders at once
@@ -144,13 +151,15 @@ func (e *env) reportFolders(t *testing.T) {
 // (POST /workspaces, POST /sessions, POST /turns), the shape the cockpit and
 // call_api make. A test that used one-call POST /turns with a folder calls
 // startFlow instead.
+//
+// Copy is retired (0.7.7), so POST /workspaces makes no copy workspace: one
+// with sandbox is a copy workspace that exists already (copyWorkspace).
 func (e *env) makeWorkspace(t *testing.T, ref, machine string, sandbox bool) string {
 	t.Helper()
-	mode := "direct"
 	if sandbox {
-		mode = "copy"
+		return e.copyWorkspace(t, ref, machine)
 	}
-	body := fmt.Sprintf(`{"folder_ref":%q,"machine":%q,"mode":%q}`, ref, machine, mode)
+	body := fmt.Sprintf(`{"folder_ref":%q,"machine":%q,"mode":"direct"}`, ref, machine)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(body)))
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create workspace: %d %s", resp.StatusCode, raw)
@@ -162,8 +171,67 @@ func (e *env) makeWorkspace(t *testing.T, ref, machine string, sandbox bool) str
 	return w.ID
 }
 
+// copyWorkspace is a copy workspace of the folder ref on machine that exists
+// already: the workspace.created POST /api/v0/workspaces wrote for mode copy
+// before Copy was retired, appended to the record as that release wrote it
+// (as seedWorkspace does for a session from before workspaces). With a runner
+// behind the API (stackEnv), its copy is on that runner too, as a runner left it
+// then (oldcopytest).
+func (e *env) copyWorkspace(t *testing.T, ref, machine string) string {
+	t.Helper()
+	id := queue.NewID("ws_")
+	sb := true
+	if _, _, err := e.store.Append(event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: time.Now().UTC(),
+		Workspace: id, FolderRef: ref, Machine: machine, Sandbox: &sb, Mode: store.ModeCopy}); err != nil {
+		t.Fatal(err)
+	}
+	if e.runs && e.workdir != "" && e.fr != nil {
+		folder, ok := e.fr.Path(ref)
+		if !ok {
+			t.Fatalf("copyWorkspace: no folder %s on the runner", ref)
+		}
+		oldcopytest.Make(t, e.workdir, id, oldcopytest.Folder{Path: folder, Ref: ref})
+	}
+	return id
+}
+
+// copyWorkspaceOf is copyWorkspace for a workspace of several folders on
+// machine, in order.
+func (e *env) copyWorkspaceOf(t *testing.T, machine string, folders ...event.WorkspaceFolderEntry) string {
+	t.Helper()
+	id := queue.NewID("ws_")
+	sb := true
+	if _, _, err := e.store.Append(event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: time.Now().UTC(),
+		Workspace: id, Folders: folders, Machine: machine, Sandbox: &sb, Mode: store.ModeCopy}); err != nil {
+		t.Fatal(err)
+	}
+	if e.runs && e.workdir != "" && e.fr != nil {
+		var held []oldcopytest.Folder
+		for _, f := range folders {
+			folder, ok := e.fr.Path(f.FolderRef)
+			if !ok {
+				t.Fatalf("copyWorkspaceOf: no folder %s on the runner", f.FolderRef)
+			}
+			held = append(held, oldcopytest.Folder{Name: string(f.Name), Path: folder, Ref: f.FolderRef})
+		}
+		oldcopytest.Make(t, e.workdir, id, held...)
+	}
+	return id
+}
+
 func (e *env) makeSession(t *testing.T, workspace string) string {
 	t.Helper()
+	if w, ok, err := e.store.Workspace(ids.WorkspaceID(workspace)); err != nil || ok && w.Mode == store.ModeCopy {
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A session of a copy is one an older release opened: none opens now.
+		s := queue.NewID("")
+		if _, _, err := e.store.Append(event.Event{ID: "sc_" + s, Kind: event.SessionCreated, Time: time.Now().UTC(), Session: s, Workspace: workspace}); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/sessions", strings.NewReader(fmt.Sprintf(`{"workspace":%q}`, workspace))))
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create session: %d %s", resp.StatusCode, raw)
@@ -185,12 +253,12 @@ func (e *env) newSession(t *testing.T, folder string, sandbox bool) string {
 	return e.makeSession(t, e.makeWorkspace(t, ref, machine, sandbox))
 }
 
-// startFlow creates a sandbox workspace in folder, a session in it, and starts
+// startFlow creates a workspace of folder, a session in it, and starts
 // a turn, returning the POST /turns response and its body.
 func (e *env) startFlow(t *testing.T, folder, agent, prompt string) (*http.Response, string) {
 	t.Helper()
 	ref, machine := e.folderRef(t, folder)
-	ws := e.makeWorkspace(t, ref, machine, true)
+	ws := e.makeWorkspace(t, ref, machine, false)
 	sess := e.makeSession(t, ws)
 	return do(t, e.req(t, "POST", "/api/v0/turns",
 		strings.NewReader(fmt.Sprintf(`{"session":%q,"agent":%q,"prompt":%q}`, sess, agent, prompt))))
@@ -377,6 +445,23 @@ func TestHostChecked(t *testing.T) {
 			t.Errorf("Host %q: %d, want %d", host, resp.StatusCode, want)
 		}
 		noToken(t, resp, body)
+	}
+}
+
+// The Host check's refusal of a runner's call carries control's mark, so the
+// runner reads it as control's own and stops with it, never as a proxy's,
+// which it would wait out for good. So does the tool server's, which a runner
+// asks for a turn's tool list. No other route's reply is marked.
+func TestHostRefusalOfARunnerIsMarked(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	for path, want := range map[string]bool{"/api/v0/runner/heartbeat": true, run.ToolPath: true, "/api/v0/sessions": false} {
+		r := e.req(t, "GET", path, nil)
+		r.Host = "evil.example:" + e.port
+		resp, _ := do(t, r)
+		if resp.StatusCode != 403 || jobs.FromControl(resp.Header) != want {
+			t.Errorf("%s: %d, marked %v; want 403, %v", path, resp.StatusCode, jobs.FromControl(resp.Header), want)
+		}
 	}
 }
 
@@ -1073,4 +1158,57 @@ func TestSessionEventsKindPicksProgramKinds(t *testing.T) {
 			t.Errorf("kind=%s: %s", k, body)
 		}
 	}
+}
+
+// saveCopyAgent saves body, an agent body that names "mode":"copy", as an
+// agent saved in Copy mode by a release before 0.7.7 (copyAgent), and answers
+// it. Copy is retired: POST /api/v0/agents makes no such agent.
+func saveCopyAgent(t *testing.T, e *env, body string) SavedAgent {
+	t.Helper()
+	direct := strings.Replace(body, `"mode":"copy"`, `"mode":"direct"`, 1)
+	if direct == body {
+		t.Fatalf("saveCopyAgent: %s names no mode copy", body)
+	}
+	// A copy agent made with no lines of its own had its key made forbidding
+	// these two; one made with its own (policy, or a package's) kept them as
+	// sent.
+	if !strings.Contains(body, `"policy"`) && !strings.Contains(body, `"from"`) {
+		direct = strings.Replace(direct, `"mode":"direct"`, `"mode":"direct","policy":{"forbid":[{"action":"permissions"},{"action":"applyWorkspace"}]}`, 1)
+	}
+	code, raw := with(t, e, token, "POST", "/api/v0/agents", direct)
+	var a SavedAgent
+	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &a) != nil || a.ID == "" {
+		t.Fatalf("save agent: %d %s", code, raw)
+	}
+	e.copyAgent(t, a.ID)
+	a.Mode = settings.ModeCopy
+	return a
+}
+
+// saveWorker saves body, an agent body of mode direct, whose key forbids what the
+// shipped agents' keys do: changing permissions, and applyWorkspace.
+func saveWorker(t *testing.T, e *env, body string) SavedAgent {
+	t.Helper()
+	if !strings.Contains(body, `"policy"`) {
+		body = strings.Replace(body, `"mode":"direct"`, `"mode":"direct","policy":{"forbid":[{"action":"permissions"},{"action":"applyWorkspace"}]}`, 1)
+	}
+	return saveAgent(t, e, "POST", "/api/v0/agents", body)
+}
+
+// copyAgent makes the saved agent id one saved in Copy mode, as a release
+// before 0.7.7 saved it (agentstest.SavedCopy), and
+// e's API reads the agents again, as control does at its start.
+func (e *env) copyAgent(t *testing.T, id ids.AgentID) {
+	t.Helper()
+	if e.q == nil || e.api.cfg.Agents == nil {
+		t.Fatal("copyAgent: the env has no saved agents")
+	}
+	_, e.api.cfg.Agents = agentstest.SavedCopy(t, e.q, e.api.cfg.Agents, id)
+}
+
+// quoted is s as a JSON reply's string holds it, without its quotes, so a
+// reply's raw body can be searched for words that quote a name.
+func quoted(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b[1 : len(b)-1])
 }

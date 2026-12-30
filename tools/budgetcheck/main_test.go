@@ -14,6 +14,7 @@ import (
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/replay"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -192,7 +193,7 @@ func record(t *testing.T, path string, n int, share float64) float64 {
 			x := fmt.Sprintf("x-%s-%d", turn, j)
 			b := []byte(req)
 			if from != "" {
-				rw := r.Rewrite("s", turn, b)
+				rw := r.Rewrite("s", turn, b, gateway.Betas{InlineTools: true, TurnControl: true})
 				if rw.Body == nil {
 					t.Fatalf("%s: not spliced: %+v", turn, rw)
 				}

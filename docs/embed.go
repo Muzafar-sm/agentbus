@@ -4,9 +4,9 @@ package docs
 
 import _ "embed"
 
-// LLMsIntro is the opening of /docs/llms.txt, the short page a coding agent
-// reads in one go: the three nouns, how to call the API from a turn, and the
-// rules. The routes table that ends the page is not here: package api
+// LLMsIntro is the opening of /docs/llms.txt, the one page an agent
+// reads in one go, inside a turn or outside with a key: the nouns, how to start
+// and follow work, and the rules. The routes table that ends the page is not here: package api
 // generates it from its route list (api/guide.go), so the page cannot name a
 // route that does not exist or leave one out.
 //

@@ -1,0 +1,100 @@
+package: github
+kind: integration
+version: 11
+title: GitHub
+description: |
+  Read repositories, issues and CI, push with git, open pull requests and issues.
+
+  To set it up, a person adds it, then saves a GitHub token for it: in the
+  cockpit, under Keys, Tokens, or through the API as the secret
+  integration/github. Until then it is not ready and its calls are refused.
+  An agent never needs the token. If it is not set, ask the person for it.
+
+  Two things decide what an agent can do here: its key and the token.
+
+  The key decides which calls the agent may make. The action is use on
+  Integration::github, and each call has a level. Read: a clone, a fetch and
+  every tool not named here. Write: a push and create_pull_request. Send:
+  create_issue and add_issue_comment, which publish text as the owner of the
+  token. Nothing here is delete. For an agent that only reads GitHub, put these
+  lines in its key: forbid write on Integration::github, and forbid send on
+  Integration::github. A call the key does not allow is refused at once, and
+  the refusal names the line.
+
+  The token decides what those calls reach. GitHub holds them to the token's
+  rights and to the repositories' rulesets or branch protection. AgentBus
+  copies none of that: it limits no repository and no branch, and a key that
+  may push may also push a tag, delete a branch or force a push. So use a
+  fine-grained token for only the repositories you mean, with no more rights
+  than it needs. Add a ruleset that keeps main, and every other branch and
+  tag you care for, from being pushed, forced or deleted. A token that may
+  bypass a ruleset is not limited by it.
+
+  Tools: an agent sees each tool its key allows as github_<tool>, such as
+  github_list_pull_requests. add_issue_comment comments on a pull request too,
+  by its number. Not offered: merge, a change to a pull request
+  (update_pull_request), a change to an issue, closing one too (issue_write,
+  update_issue_state), and GitHub's tools that write a branch by name
+  (create_branch, push_files, create_or_update_file, delete_file). To make a
+  branch, push it with git.
+
+  git: the remote is
+  $AGENTBUS_URL/api/v0/integrations/github/git/<owner>/<repo>.git. A turn has
+  AGENTBUS_URL in its environment, and its own AgentBus token too: git sends
+  that one as a bearer token, in http.extraHeader. The guide,
+  GET /docs/llms.txt, has the whole command.
+
+  Control adds the GitHub token to each call and gives it to no turn. It
+  passes git's bytes on unread, and GitHub's answer back, so a refused push
+  shows GitHub's own reason. Each call is in the record, with its repository.
+  A token committed into a repository is not hidden.
+
+  Its addresses are fixed here: GitHub at another address is another package.
+needs:
+  secret:
+    short: Create a fine-grained token
+    url: https://github.com/settings/personal-access-tokens/new
+    how: >-
+      Make a fine-grained personal access token on GitHub: Settings, Developer
+      settings, Personal access tokens, Fine-grained tokens, Generate new
+      token. Under Resource owner, pick the owner of the repositories: one token
+      reaches one owner's. Under Repository access, pick only the repositories
+      agents should reach. Under Permissions, give these repository permissions:
+      Contents, Issues and Pull requests, read and write; Actions and Commit
+      statuses, read-only. For agents that only read, make all five read-only.
+      Add Workflows, read and write, only if agents may change files in
+      .github/workflows. An organization may have to approve the token before
+      it works there. A token made before version 11 of this package needs
+      Issues added. Then set it here again, the same value too: AgentBus reads
+      what each tool takes as the token is set.
+spec:
+  name: github
+  title: GitHub
+  mcp:
+    endpoint: https://api.githubcopilot.com/mcp/
+    headers:
+      X-MCP-Tools: get_me,list_branches,get_commit,get_file_contents,list_pull_requests,pull_request_read,actions_get,actions_list,get_job_logs,create_pull_request,list_issues,issue_read,search_issues,create_issue,add_issue_comment
+      # Names and arguments read on 2026-12-28 in github/github-mcp-server v2.4.2
+      # (2026-12-22). issues_granular gives create_issue, which only creates; the
+      # default issue_write in its place can also close an issue.
+      X-MCP-Features: issues_granular
+    tools:
+      get_me: tool:read
+      list_branches: tool:read
+      get_commit: tool:read
+      get_file_contents: tool:read
+      list_pull_requests: tool:read
+      pull_request_read: tool:read
+      actions_get: tool:read
+      actions_list: tool:read
+      get_job_logs: tool:read
+      create_pull_request: tool:write
+      list_issues: tool:read
+      issue_read: tool:read
+      search_issues: tool:read
+      create_issue: tool:send
+      add_issue_comment: tool:send
+    repository: "{owner}/{repo}"
+  git:
+    endpoint: https://github.com
+    user: x-access-token

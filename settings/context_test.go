@@ -2,9 +2,14 @@ package settings
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/settings/settingstest"
 )
 
 func fptr(f float64) *float64 { return &f }
@@ -39,13 +44,12 @@ func TestCompactionPointsAreFacts(t *testing.T) {
 // as control's reads its policy: every runner keeps the person's budget.
 // A server that sends none gives the default; so does one that cannot be read.
 func TestBudgetOnEveryStore(t *testing.T) {
-	d := openTestDB(t, t.TempDir())
+	dir := t.TempDir()
+	d := openTestDB(t, dir)
 	if got := BudgetOf(d)(); got != 0.4 {
 		t.Fatalf("a fresh database's budget = %v, want 0.4", got)
 	}
-	if _, _, err := d.ChangePolicy(Policy{Context: Context{HistoryBudget: fptr(0.3)}}, Any); err != nil {
-		t.Fatal(err)
-	}
+	settingstest.Set(t, filepath.Join(dir, DBFile), `{"context.history_budget":0.3}`)
 	if got := BudgetOf(d)(); got != 0.3 {
 		t.Fatalf("the database's budget = %v, want 0.3", got)
 	}
@@ -73,13 +77,12 @@ func TestBudgetOnEveryStore(t *testing.T) {
 // budget it sends on its own first (a server from 0.6.7 to 0.6.10 sends it
 // only there), else the policy's.
 func TestSnapshotCarriesTheBudget(t *testing.T) {
-	d := openTestDB(t, t.TempDir())
+	dir := t.TempDir()
+	d := openTestDB(t, dir)
 	if sn, err := Read(d); err != nil || sn.HistoryBudget != 0.4 {
 		t.Fatalf("a fresh database's snapshot budget = %v (%v), want 0.4", sn.HistoryBudget, err)
 	}
-	if _, _, err := d.ChangePolicy(Policy{Context: Context{HistoryBudget: fptr(0.3)}}, Any); err != nil {
-		t.Fatal(err)
-	}
+	settingstest.Set(t, filepath.Join(dir, DBFile), `{"context.history_budget":0.3}`)
 	if sn, err := Read(d); err != nil || sn.HistoryBudget != 0.3 {
 		t.Fatalf("the database's snapshot budget = %v (%v), want 0.3", sn.HistoryBudget, err)
 	}
@@ -102,16 +105,17 @@ func TestSnapshotCarriesTheBudget(t *testing.T) {
 	}
 }
 
-// The history budget is a policy key: a share above 0 and at most 1. Anything
-// else is refused, in words that name the key.
+// The history budget is a share above 0 and at most 1. Anything else is
+// refused, in words that name the key.
 func TestHistoryBudgetCheck(t *testing.T) {
-	for _, bad := range []string{`{"context":{"history_budget":0}}`, `{"context":{"history_budget":1.5}}`, `{"context":{"history_budget":-0.1}}`, `{"context":{"history_budget":"0.4"}}`} {
-		if _, err := DecodePolicyChange([]byte(bad)); err == nil {
-			t.Errorf("%s was accepted", bad)
+	for _, bad := range []float64{0, 1.5, -0.1, math.NaN()} {
+		p := Policy{Context: Context{HistoryBudget: &bad}}
+		if err := p.Check(); err == nil || !strings.Contains(err.Error(), "history_budget") {
+			t.Errorf("%v: %v, want a refusal naming history_budget", bad, err)
 		}
 	}
-	p, err := DecodePolicy([]byte(`{"context":{"history_budget":1}}`))
-	if err != nil || p.HistoryBudget() != 1 {
+	p := Policy{Context: Context{HistoryBudget: fptr(1)}}
+	if err := p.Check(); err != nil || p.HistoryBudget() != 1 {
 		t.Fatalf("history_budget 1: %v %v", p.HistoryBudget(), err)
 	}
 	if DefaultPolicy().HistoryBudget() != 0.4 {

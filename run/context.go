@@ -23,6 +23,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/homefiles"
+	"github.com/staysup/agentbus/notice"
 )
 
 // FolderDoc is the file of a turn's folder every turn is given.
@@ -75,9 +76,13 @@ func folderDoc(h harness.Harness, folder string) (text, why string) {
 	return text, ""
 }
 
+// contextText is a piece of a turn's context as the agent gets it: a notice of
+// AgentBus's, or "" for a piece there is nothing of.
+func contextText(s string) string { return notice.Of(notice.Context, s) }
+
 // addedContext is the context.added pieces of a turn's hint: the folder's
-// AGENTS.md, the instructions and who asked, in the order joinText joins
-// them. A part that is empty is not given, so it is not listed.
+// AGENTS.md, the instructions, and who asked, in the order joinText joins them. A part that is empty is not given, so it is
+// not listed.
 func addedContext(doc, instructions, asked string) []event.Added {
 	var out []event.Added
 	for _, p := range []event.Added{{Kind: event.AddedAgentsMD, Text: doc}, {Kind: event.AddedInstructions, Text: instructions},

@@ -1,0 +1,30 @@
+# The request a harness sends the gateway: its request line and headers as it
+# writes them (names, case, order), every value invented. The test sets
+# Content-Length and encodes the body as Content-Encoding says (wire_test.go).
+# harness: claude
+# format: anthropic
+# captured: Claude Code 2.1.353 on its own login, 2026-12-28, against a local raw stand-in (ANTHROPIC_BASE_URL); values invented
+POST /v1/messages?beta=true HTTP/1.1
+Accept: application/json
+Authorization: Bearer sk-ant-oat01-FAKE-wire-fixture-0123456789abcdef
+Content-Type: application/json
+User-Agent: claude-cli/2.1.353 (external, sdk-cli)
+X-Claude-Code-Session-Id: 00000000-0000-4000-8000-00000000c1a0
+X-Stainless-Arch: arm64
+X-Stainless-Lang: js
+X-Stainless-OS: Linux
+X-Stainless-Package-Version: 0.128.0
+X-Stainless-Retry-Count: 0
+X-Stainless-Runtime: node
+X-Stainless-Runtime-Version: v26.12.1
+X-Stainless-Timeout: 600
+anthropic-beta: claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,per-turn-control-2026-07-01,inline-tools-2026-09-15,effort-2025-11-24
+anthropic-dangerous-direct-browser-access: true
+anthropic-version: 2023-06-01
+x-app: cli
+Connection: keep-alive
+Host: 127.0.0.1:8099
+Accept-Encoding: gzip, deflate, br, zstd
+Content-Length: 0
+
+{"model":"claude-x","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}

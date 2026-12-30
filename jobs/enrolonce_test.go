@@ -61,7 +61,7 @@ func TestEnrollRefusesALiveMachine(t *testing.T) {
 
 func enrollBody(machine string) EnrollRequest {
 	return EnrollRequest{Name: "r", Capacity: 1, Protocol: ProtocolVersion,
-		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine}}
+		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine}}
 }
 
 func runnerCount(t *testing.T, q *queue.Queue) int {

@@ -64,7 +64,7 @@ func (r *Runner) held(ctx context.Context, session, turn string, h store.TurnHol
 		// wants 0, which a reply with no count (an empty one, or a control
 		// from before checked) also reads as (CodeRabbit on this change).
 		var reply heldReply
-		status, err := callErr(ctx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/record/held", r.token, a, &reply, nil)
+		status, err := callErr(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/record/held", r.token, a, &reply, nil)
 		if err == nil && status == http.StatusOK && (reply.Checked == nil || *reply.Checked != len(a.Events)+len(a.Calls)+len(a.Replies)) {
 			err = errReplyUnread
 		}
@@ -172,6 +172,10 @@ func (r *Runner) trim(ctx context.Context) {
 		r.cfg.Logf("history.trim failed=%q", "the store could not be read")
 		return
 	}
+	// No job's own work: a runner that retires ends it at once, a call
+	// under way cut, and what it did not check is trimmed by the next.
+	ctx, stop := r.untilRetired(ctx)
+	defer stop()
 	var gone store.Removed
 	removed, kept, unchecked := 0, 0, 0
 	keptBy := map[string]int{}

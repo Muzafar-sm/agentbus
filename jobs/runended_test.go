@@ -9,7 +9,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
-	"github.com/staysup/agentbus/workspace"
 )
 
 // A remote turn whose agent exited 0, and whose runner finished the job, but
@@ -27,8 +26,8 @@ func TestEndedTurnClosesItsHold(t *testing.T) {
 	for name, recorded := range map[string]bool{"run.ended recorded": true, "run.ended never arrived": false} {
 		t.Run(name, func(t *testing.T) {
 			e := newOutcomeEnv(t)
-			if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "add a test",
-				FolderRef: "fld_0123456789abcdef", Machine: testConnector, Isolate: true}, queue.Links{}); err != nil {
+			if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "add a test",
+				FolderRef: "fld_0123456789abcdef", Machine: testConnector}, queue.Links{}); err != nil {
 				t.Fatal(err)
 			}
 			j, base := e.take(t, queue.KindTurn)
@@ -64,12 +63,10 @@ func TestEndedTurnClosesItsHold(t *testing.T) {
 					t.Fatalf("record the end: %d", code)
 				}
 			}
-			// The finish the runner builds for an agent that exited 0 in its copy.
-			res, _ := json.Marshal(queue.Result{Session: j.Session, ExitCode: &exit, State: store.RunFinished, Changeset: cs('1'),
-				Changes: &workspace.Changes{Kind: workspace.KindSnapshot, Count: 1, From: "base", To: j.Turn,
-					Files: []workspace.Change{{Path: "a_test.go", Change: "added", Size: 12, SHA256: cs('2')}}}})
+			// The finish the runner builds for an agent that exited 0.
+			res, _ := json.Marshal(queue.Result{Session: j.Session, ExitCode: &exit, State: store.RunFinished})
 			fin := FinishCall{Number: 1, Status: queue.Finished, Result: res, Session: j.Session,
-				Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: j.Session, Snapshot: cs('3')}}
+				Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: "fld_0123456789abcdef"}}
 			if code := send(t, e.srv, e.tok, "POST", base+"/finish", fin, nil); code != 200 {
 				t.Fatalf("finish: %d", code)
 			}

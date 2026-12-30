@@ -1,30 +1,31 @@
 package integration
 
-// The integrations control keeps: integrations.json in the store's own
-// folder of control's data folder, written whole by rename, as tools.json
-// is. The command opens that folder once, as an os.Root, and hands it to
-// Open; the store opens no path of its own, so every file it touches is in
-// that folder (the stores of cmd/agentbus/layers_test.go). Each add and
-// remove is recorded by the API (integration.added, integration.removed)
-// before it answers.
+// The integrations control keeps: rows of its jobs.db, beside the agents and
+// the keys (queue/integrations.go), read and written through Backend, as the
+// saved agents are. An add or a removal and the mark that its event is due are
+// one transaction, so after a stop at any point the record comes to say what is
+// kept, once. Nothing here undoes a change: one that fails was never made.
+//
+// A row holds no address (Row). Where an integration's calls go is read each
+// time from the package of its name in this release, so no request and no row
+// can send a secret anywhere else.
+//
+// The secret an integration takes is in a store of its own (package
+// credentials), so the two cannot share a transaction. An add keeps no secret.
+// A removal removes the secret first, then the integration: a stop between
+// leaves an integration with no secret, which is not ready, sends nothing, and
+// is removed by the next try.
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io/fs"
-	"os"
+	"fmt"
 	"sort"
 	"sync"
+	"time"
+
+	"github.com/staysup/agentbus/integrationrow"
 )
-
-// FileName is the file in the store's folder that holds the integrations.
-const FileName = "integrations.json"
-
-// fileMode is the file's mode, and its temp's: the person's alone, as
-// os.CreateTemp made it before the store had a folder of its own.
-const fileMode = 0o600
 
 // MaxIntegrations bounds how many are kept.
 const MaxIntegrations = 50
@@ -33,42 +34,76 @@ const MaxIntegrations = 50
 var (
 	ErrExists   = errors.New("integration: one of that name is kept already")
 	ErrNotFound = errors.New("integration: no such integration")
+	ErrGone     = errors.New("integration: its package is not in this release")
+	ErrNoSecret = errors.New("integration: it takes no secret")
 	ErrFull     = errors.New("integration: too many integrations")
-	ErrUnread   = errors.New("integration: " + FileName + " cannot be read")
-	ErrUnsaved  = errors.New("integration: the integrations could not be saved")
+	ErrUnread   = errors.New("integration: a stored integration cannot be read")
 )
 
-// Store keeps the integrations. A nil root keeps them in memory, for tests.
+// Backend keeps the integrations: control's queue (queue/integrations.go).
+type Backend interface {
+	// Integrations are every integration kept, as JSON.
+	Integrations() ([]json.RawMessage, error)
+	// ChangeIntegration runs fn and writes the change it answers in one
+	// transaction, with its event due, and refuses a caller whose key has ended.
+	ChangeIntegration(asker integrationrow.Asker, fn func() (*integrationrow.Change, error)) error
+}
+
+// Caller is who asks for a change.
+type Caller struct {
+	// Asker is who asks, as the queue knows them; nil is the person with no key.
+	Asker integrationrow.Asker
+	// By is the same as the record's event.By in JSON.
+	By json.RawMessage
+}
+
+// Row is an integration as jobs.db keeps it: what its package does not say.
+type Row struct {
+	Name          string    `json:"name"`
+	Secret        string    `json:"secret,omitempty"` // as its package said at the add
+	SecretVersion string    `json:"secret_version,omitempty"`
+	From          *From     `json:"from,omitempty"`
+	Added         time.Time `json:"added"`
+	// Tools are the tools as its server described them.
+	Tools []ServerTool `json:"tools,omitempty"`
+}
+
+func rowOf(r Record) Row {
+	w := Row{Name: r.Name, Secret: r.Secret, SecretVersion: r.SecretVersion, From: r.From, Added: r.Added}
+	if r.MCP != nil {
+		w.Tools = r.MCP.Tools
+	}
+	return w
+}
+
+// Store keeps the integrations.
 type Store struct {
-	root *os.Root
-	mu   sync.Mutex
-	list []Record // by name
+	b Backend
+	// bundled is the integration a package of this release makes, a new one each
+	// time (packages.Set.Integration).
+	bundled func(name string) (Record, bool)
+	// one is held by one change from before its transaction until list says what
+	// it wrote, so the next change starts from that. What a change runs in its
+	// transaction must not change the store again.
+	one  sync.Mutex
+	mu   sync.Mutex // list
+	list []Row      // by name
 }
 
-type file struct {
-	Integrations []Record `json:"integrations"`
-}
-
-// Open reads the store in root, the store's folder, which the command
-// opened; a missing file is none kept, and a damaged one is ErrUnread. The
-// store keeps root and never closes it: the service uses it while it runs.
-func Open(root *os.Root) (*Store, error) {
-	s := &Store{root: root}
-	if root == nil {
-		return s, nil
+// Open reads the integrations from b, whose packages are bundled.
+func Open(b Backend, bundled func(name string) (Record, bool)) (*Store, error) {
+	rows, err := b.Integrations()
+	if err != nil {
+		return nil, err
 	}
-	b, err := root.ReadFile(FileName)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return s, nil
-	case err != nil:
-		return nil, ErrUnread
+	s := &Store{b: b, bundled: bundled}
+	for _, data := range rows {
+		var r Row
+		if json.Unmarshal(data, &r) != nil || r.Name == "" {
+			return nil, ErrUnread
+		}
+		s.list = append(s.list, r)
 	}
-	var f file
-	if json.Unmarshal(b, &f) != nil {
-		return nil, ErrUnread
-	}
-	s.list = f.Integrations
 	sort.Slice(s.list, func(i, j int) bool { return s.list[i].Name < s.list[j].Name })
 	return s, nil
 }
@@ -78,9 +113,11 @@ func (s *Store) List() []Record {
 	if s == nil {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]Record(nil), s.list...)
+	var out []Record
+	for _, w := range s.rows() {
+		out = append(out, s.record(w))
+	}
+	return out
 }
 
 // Get is the integration named name.
@@ -88,141 +125,179 @@ func (s *Store) Get(name string) (Record, bool) {
 	if s == nil {
 		return Record{}, false
 	}
+	w, has := find(s.rows(), name)
+	if !has {
+		return Record{}, false
+	}
+	return s.record(w), true
+}
+
+func (s *Store) rows() []Row {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, r := range s.list {
+	return append([]Row(nil), s.list...)
+}
+
+// record is the integration w keeps, as the package of its name makes it now.
+// With no such package it has no form (Record.Gone).
+func (s *Store) record(w Row) Record {
+	r, ok := s.bundled(w.Name)
+	if !ok {
+		r = Record{Name: w.Name, Secret: w.Secret}
+	}
+	r.From, r.Added = w.From, w.Added
+	if r.Secret != "" {
+		r.SecretVersion = w.SecretVersion
+	}
+	if r.MCP != nil {
+		for i, t := range r.MCP.Tools {
+			for _, read := range w.Tools {
+				if read.Name == t.Name {
+					r.MCP.Tools[i].Description, r.MCP.Tools[i].Inputs = read.Description, read.Inputs
+				}
+			}
+		}
+	}
+	return r
+}
+
+// change makes one change: edit, run in the change's transaction with what is
+// kept, answers what it writes and the integration it leaves (nil: none), or no
+// change. What edit refuses, or what cannot be written, changes nothing.
+func (s *Store) change(c Caller, edit func(kept []Row) (*integrationrow.Change, *Row, error)) error {
+	s.one.Lock()
+	defer s.one.Unlock()
+	var next []Row
+	wrote := false
+	err := s.b.ChangeIntegration(c.Asker, func() (*integrationrow.Change, error) {
+		kept := s.rows()
+		row, now, err := edit(kept)
+		if err != nil || row == nil {
+			return nil, err
+		}
+		row.By = c.By
+		if now != nil {
+			if row.Data, err = json.Marshal(now); err != nil {
+				return nil, fmt.Errorf("integration: write: %w", err)
+			}
+			next = append(next, *now)
+		}
+		for _, r := range kept {
+			if r.Name != row.Name {
+				next = append(next, r)
+			}
+		}
+		sort.Slice(next, func(i, j int) bool { return next[i].Name < next[j].Name })
+		wrote = true
+		return row, nil
+	})
+	if err != nil || !wrote {
+		return err
+	}
+	s.mu.Lock()
+	s.list = next
+	s.mu.Unlock()
+	return nil
+}
+
+// Add keeps r. check, when set, runs first, in the same transaction: its error
+// keeps nothing.
+func (s *Store) Add(c Caller, r Record, check func() error) error {
+	return s.change(c, func(kept []Row) (*integrationrow.Change, *Row, error) {
+		if check != nil {
+			if err := check(); err != nil {
+				return nil, nil, err
+			}
+		}
+		if _, has := find(kept, r.Name); has {
+			return nil, nil, ErrExists
+		}
+		if len(kept) >= MaxIntegrations {
+			return nil, nil, ErrFull
+		}
+		row := &integrationrow.Change{Kind: integrationrow.Added, Name: r.Name}
+		if r.From != nil {
+			var err error
+			if row.Package, err = json.Marshal(r.From); err != nil {
+				return nil, nil, fmt.Errorf("integration: write: %w", err)
+			}
+		}
+		w := rowOf(r)
+		return row, &w, nil
+	})
+}
+
+// Remove forgets the integration named name. before, when set, runs first, in
+// the same transaction, with the name of the secret it takes, "" for none: its
+// error keeps the integration.
+func (s *Store) Remove(c Caller, name string, before func(secret string) error) error {
+	return s.change(c, func(kept []Row) (*integrationrow.Change, *Row, error) {
+		r, has := find(kept, name)
+		if !has {
+			return nil, nil, ErrNotFound
+		}
+		if before != nil {
+			if err := before(r.Secret); err != nil {
+				return nil, nil, err
+			}
+		}
+		return &integrationrow.Change{Kind: integrationrow.Removed, Name: name}, nil, nil
+	})
+}
+
+// Refresh gives the integration kept the tools of r, as its server listed
+// them again. Only if it is the one r was read from, still at that version of
+// its secret: otherwise nothing changes. before, when set, runs first, in the
+// same transaction.
+func (s *Store) Refresh(c Caller, r Record, before func()) error {
+	return s.change(c, func(kept []Row) (*integrationrow.Change, *Row, error) {
+		if before != nil {
+			before()
+		}
+		now, has := find(kept, r.Name)
+		if !has || !s.record(now).Same(r) || now.SecretVersion != r.SecretVersion {
+			return nil, nil, nil
+		}
+		now.Tools = rowOf(r).Tools
+		return &integrationrow.Change{Kind: integrationrow.Set, Name: r.Name}, &now, nil
+	})
+}
+
+// Bind binds the integration named name to the version of its secret
+// (Record.SecretVersion) that set makes, as a person sets the secret again
+// or for the first time. set runs in the same transaction, before the integration
+// is written: its error changes nothing. A stop, or a write that fails, once set
+// is done leaves the integration bound to the version before, so its calls are
+// refused until the secret is set again. set is not run for none of that name
+// (ErrNotFound), one whose package is gone (ErrGone), or one that takes no
+// secret (ErrNoSecret).
+func (s *Store) Bind(c Caller, name string, set func() (version string, err error)) error {
+	return s.change(c, func(kept []Row) (*integrationrow.Change, *Row, error) {
+		now, has := find(kept, name)
+		if !has {
+			return nil, nil, ErrNotFound
+		}
+		r := s.record(now)
+		if r.Gone() {
+			return nil, nil, ErrGone
+		}
+		if r.Secret == "" {
+			return nil, nil, ErrNoSecret
+		}
+		version, err := set()
+		if err != nil {
+			return nil, nil, err
+		}
+		now.Secret, now.SecretVersion = r.Secret, version
+		return &integrationrow.Change{Kind: integrationrow.Set, Name: name}, &now, nil
+	})
+}
+
+func find(list []Row, name string) (Row, bool) {
+	for _, r := range list {
 		if r.Name == name {
 			return r, true
 		}
 	}
-	return Record{}, false
-}
-
-// Add keeps r, then runs done with the store still held and the list as it
-// is now, so a change and what follows it (its event, the tools served) are
-// one step. A done that fails undoes the add. done must not call the store.
-func (s *Store) Add(r Record, done func([]Record) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, x := range s.list {
-		if x.Name == r.Name {
-			return ErrExists
-		}
-	}
-	if len(s.list) >= MaxIntegrations {
-		return ErrFull
-	}
-	old := s.list
-	next := append(append([]Record(nil), old...), r)
-	sort.Slice(next, func(i, j int) bool { return next[i].Name < next[j].Name })
-	if err := s.save(next); err != nil {
-		return err
-	}
-	s.list = next
-	if done != nil {
-		if err := done(append([]Record(nil), s.list...)); err != nil {
-			if s.save(old) == nil {
-				s.list = old
-			}
-			return err
-		}
-	}
-	return nil
-}
-
-// Remove forgets the integration named name, then runs done as Add does.
-func (s *Store) Remove(name string, done func([]Record) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	old := s.list
-	var next []Record
-	for _, x := range old {
-		if x.Name != name {
-			next = append(next, x)
-		}
-	}
-	if len(next) == len(old) {
-		return ErrNotFound
-	}
-	if err := s.save(next); err != nil {
-		return err
-	}
-	s.list = next
-	if done != nil {
-		if err := done(append([]Record(nil), s.list...)); err != nil {
-			if s.save(old) == nil {
-				s.list = old
-			}
-			return err
-		}
-	}
-	return nil
-}
-
-// Bind binds the integration named name to version of its secret
-// (Record.SecretVersion), as a person sets the secret again while it is
-// kept: its destination is the same. None of that name is no error.
-func (s *Store) Bind(name, version string) error {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := append([]Record(nil), s.list...)
-	found := false
-	for i := range next {
-		if next[i].Name == name {
-			next[i].SecretVersion, found = version, true
-		}
-	}
-	if !found {
-		return nil
-	}
-	if err := s.save(next); err != nil {
-		return err
-	}
-	s.list = next
-	return nil
-}
-
-// save writes list whole, by rename, in the store's folder.
-func (s *Store) save(list []Record) error {
-	if s.root == nil {
-		return nil
-	}
-	if list == nil {
-		list = []Record{}
-	}
-	b, err := json.MarshalIndent(file{Integrations: list}, "", "  ")
-	if err != nil {
-		return ErrUnsaved
-	}
-	tmp, name, err := s.temp()
-	if err != nil {
-		return ErrUnsaved
-	}
-	_, werr := tmp.Write(b)
-	cerr := tmp.Close()
-	if werr != nil || cerr != nil || s.root.Rename(name, FileName) != nil {
-		_ = s.root.Remove(name)
-		return ErrUnsaved
-	}
-	return nil
-}
-
-// temp makes a new file for save in the store's folder, named as
-// os.CreateTemp names one (".integrations-" and random digits) and made
-// only if no file has that name, which os.Root has no call for.
-func (s *Store) temp() (*os.File, string, error) {
-	for range 10000 {
-		var r [8]byte
-		_, _ = rand.Read(r[:])
-		name := ".integrations-" + hex.EncodeToString(r[:])
-		f, err := s.root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, fileMode)
-		if errors.Is(err, fs.ErrExist) {
-			continue
-		}
-		return f, name, err
-	}
-	return nil, "", fs.ErrExist
+	return Row{}, false
 }

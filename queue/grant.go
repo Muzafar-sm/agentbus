@@ -26,9 +26,8 @@ func giveOwner(db *sql.DB, owner ids.OwnerID) error {
 
 // markCopyTurns writes isolate on every turn job of a copy workspace whose
 // spec does not say it: a continuation queued by a build that named only its
-// session. The runner runs such a turn in its workspace's copy, so its mode
-// is Copy (TurnMode), and its wall, its rules and its token's grant are all
-// read from that one field, as for every other turn (found in review
+// session. Its refusal, its wall and its token's grant are then all read from that
+// one field (WorksInCopy), as for every other turn (found in review
 // 2026-12-08, t_f712813f68f84d63: the grant read it as Direct while the
 // runner walled it). A job whose workspace has no copy row is left as it is:
 // nothing says it runs in a copy.

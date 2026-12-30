@@ -19,8 +19,9 @@ import (
 //	  state/   the runner's own: its store, identity, folders.json, outbox,
 //	           finishes, home records, wall files, blob cache and logs.
 //	           Hidden whole from every walled turn (wall.Spec.Data).
-//	  work/    what turns use: copies/ (isolation's folder) and homes/
-//	           (agents/ and sessions/). A walled turn sees only its own part
+//	  work/    what turns use: copies/ (what a release before 0.7.7 left), scratch/,
+//	           caches/ (one per agent) and homes/ (agents/ and
+//	           sessions/). A walled turn sees only its own part
 //	           (wall.Spec.Own).
 //
 // AGENTBUS_HOME names control's data folder only, and a runner never reads it.
@@ -31,6 +32,8 @@ const (
 	runnerStateDir   = "state"
 	runnerWorkDir    = "work"
 	workCopiesDir    = "copies"
+	workScratchDir   = "scratch" // each session's scratch, for a session with no folder
+	workCachesDir    = "caches"  // each agent's build and package cache
 	workHomesDir     = "homes"
 	agentHomesDir    = "agents"
 	sessionHomesDir  = "sessions"
@@ -86,6 +89,14 @@ func workOf(root string) string  { return filepath.Join(root, runnerWorkDir) }
 // copiesIn is where the runner with work folder work makes its copies.
 func copiesIn(work string) string { return filepath.Join(work, workCopiesDir) }
 
+// scratchIn is where the runner with work folder work keeps the scratch folder of
+// each session with no working folder.
+func scratchIn(work string) string { return filepath.Join(work, workScratchDir) }
+
+// cachesIn is where the runner with work folder work keeps each agent's build
+// and package cache.
+func cachesIn(work string) string { return filepath.Join(work, workCachesDir) }
+
 // sessionHomesIn and agentHomesIn are where the runner with work folder work
 // keeps session homes and agent homes, a folder each, so what cleans session
 // homes never walks an agent home.
@@ -97,7 +108,7 @@ func agentHomesIn(work string) string { return filepath.Join(work, workHomesDir,
 // makeWork makes work/ and its folders before any turn runs, and answers
 // where session homes are.
 func makeWork(work string) (string, error) {
-	for _, dir := range []string{work, copiesIn(work), filepath.Join(work, workHomesDir), sessionHomesIn(work), agentHomesIn(work)} {
+	for _, dir := range []string{work, copiesIn(work), scratchIn(work), cachesIn(work), filepath.Join(work, workHomesDir), sessionHomesIn(work), agentHomesIn(work)} {
 		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 			return "", fmt.Errorf("%s could not be made", dir)
 		}

@@ -16,9 +16,20 @@ import (
 
 	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 )
+
+// ofPerson are the keys of ks that are no agent's.
+func ofPerson(ks []queue.Key) (out []queue.Key) {
+	for _, k := range ks {
+		if k.Agent == "" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
 
 func keysService(t *testing.T, home string) *service {
 	t.Helper()
@@ -63,12 +74,12 @@ func TestUpgradeTurnsTheOldTokenIntoKeyOne(t *testing.T) {
 	}
 	code, raw := keyCall(t, svc, old, "GET", "/api/v0/keys", "")
 	var l struct{ Keys []queue.Key }
-	if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(l.Keys) != 1 || l.Keys[0].Name != firstKeyName {
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(ofPerson(l.Keys)) != 1 || l.Keys[0].Name != firstKeyName {
 		t.Fatalf("keys after the upgrade: %d %s", code, raw)
 	}
 	svc.stop()
 	svc2 := keysService(t, home)
-	if code, raw := keyCall(t, svc2, old, "GET", "/api/v0/keys", ""); code != http.StatusOK || strings.Count(raw, `"id"`) != 1 {
+	if code, raw := keyCall(t, svc2, old, "GET", "/api/v0/keys", ""); code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(ofPerson(l.Keys)) != 1 {
 		t.Fatalf("keys after a restart: %d %s", code, raw)
 	}
 }
@@ -112,11 +123,11 @@ func TestOldKeyHiddenByItsHash(t *testing.T) {
 	raw := make([]byte, 32)
 	rand.Read(raw)
 	old := hex.EncodeToString(raw)
-	k, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, "direct", "", api.HashOf(old), time.Now())
+	k, err := q.CreateKey(queue.DefaultTeam, firstKeyName, policy.Root(), nil, api.HashOf(old), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RevokeKey(queue.DefaultTeam, k.ID, time.Now()); err != nil {
+	if _, err := q.RevokeKey(queue.DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
 	text := "export AGENTBUS_TOKEN=" + old + " # mine"
@@ -190,11 +201,12 @@ func signInWith(t *testing.T, svc *service, code string) string {
 
 // A fresh install: the first start shows the first key once (the lines up
 // prints), the key works, and the sign-in link signs the cockpit in with a
-// key of its own. The next start shows no key. The value is written to the
+// sign-in of it. The next start shows no key. The value is written to the
 // token file (0600) for the person to save, and only its hash is kept: once
 // the person removes the file, the key still works.
 func TestFirstKeyWorksAfterItsFileIsRemoved(t *testing.T) {
 	t.Parallel()
+	ownEnv(t).Setenv(newFolderEnv, "1")
 	home := t.TempDir()
 	svc := keysService(t, home)
 	key := readToken(t, home)
@@ -208,8 +220,8 @@ func TestFirstKeyWorksAfterItsFileIsRemoved(t *testing.T) {
 		t.Fatalf("the first key: %d %s", code, raw)
 	}
 	cockpit := signInWith(t, svc, svc.api.NewSignInCode())
-	if code, raw := keyCall(t, svc, cockpit, "GET", "/api/v0/keys", ""); code != http.StatusOK || !strings.Contains(raw, `"name":"cockpit, `) {
-		t.Fatalf("the cockpit's key: %d %s", code, raw)
+	if code, raw := keyCall(t, svc, cockpit, "GET", "/api/v0/keys/me", ""); code != http.StatusOK || !strings.Contains(raw, `"name":"first key"`) || !strings.Contains(raw, `"label":"cockpit, `) {
+		t.Fatalf("the cockpit's sign-in of the first key: %d %s", code, raw)
 	}
 	wantMode(t, filepath.Join(home, tokenFile), 0o600)
 	svc.stop()
@@ -241,7 +253,7 @@ func TestOpenSignsInWithEveryKeyRevoked(t *testing.T) {
 	key := readToken(t, home)
 	code, raw := keyCall(t, svc, key, "GET", "/api/v0/keys", "")
 	var l struct{ Keys []queue.Key }
-	if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(l.Keys) != 1 {
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &l) != nil || len(ofPerson(l.Keys)) != 1 {
 		t.Fatalf("keys: %d %s", code, raw)
 	}
 	if code, raw := keyCall(t, svc, key, "DELETE", "/api/v0/keys/"+l.Keys[0].ID, ""); code != http.StatusNoContent {

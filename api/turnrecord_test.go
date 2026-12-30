@@ -34,8 +34,8 @@ func toolCompleted(id, out string, isErr bool) event.Event {
 func jsonStr(s string) string { b, _ := json.Marshal(s); return string(b) }
 
 // A direct-mode turn (no isolated copy) reads back the commands its tool calls
-// ran, with their output, and no checkpoint: files is empty.
-func TestTurnRecordDirectCommandsNoCheckpoint(t *testing.T) {
+// ran, with their output.
+func TestTurnRecordDirectCommands(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
@@ -55,9 +55,6 @@ func TestTurnRecordDirectCommandsNoCheckpoint(t *testing.T) {
 	}
 	if rec.Agent != "claude" || rec.Turn != "t_1" {
 		t.Fatalf("header: agent %q turn %q", rec.Agent, rec.Turn)
-	}
-	if len(rec.Files) != 0 {
-		t.Fatalf("direct turn has no checkpoint; files %+v", rec.Files)
 	}
 	if len(rec.Commands) != 2 {
 		t.Fatalf("commands %+v", rec.Commands)
@@ -334,10 +331,8 @@ func TestTurnRecordNonShellToolDoesNotPollute(t *testing.T) {
 func withID(id string, e event.Event) event.Event     { e.ID = id; return e }
 func withTime(t time.Time, e event.Event) event.Event { e.Time = t; return e }
 
-// A queued turn in a workspace with no copy (Direct) has no changeset to list,
-// whatever a turn.changed on the record says: files stays empty. The turn's
-// job has not ended, so its state reads running.
-func TestTurnRecordQueuedDirectKeepsFilesEmpty(t *testing.T) {
+// A turn whose job has not ended reads running, whatever its events say.
+func TestTurnRecordOfATurnNotEndedReadsRunning(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, t.TempDir(), false)
@@ -352,9 +347,6 @@ func TestTurnRecordQueuedDirectKeepsFilesEmpty(t *testing.T) {
 	}
 	appendAll(t, e.store,
 		event.Event{ID: "evt_s", Kind: event.TurnStarted, Time: time.Now().UTC(), Session: s.Session, Turn: s.Turn, Harness: "claude"},
-		event.Event{ID: "evt_c", Kind: event.TurnChanged, Time: time.Now().UTC().Add(time.Second), Session: s.Session, Turn: s.Turn,
-			Changes: &event.TurnChanges{Isolated: true, From: "a", To: "b", Count: 1,
-				Files: []event.ChangedFile{{Path: "x.txt", Change: "added", Size: 1, SHA256: "00"}}}},
 	)
 	var rec TurnRecord
 	if getJSON(t, e, "/api/v0/turns/"+s.Turn+"/record", &rec) != http.StatusOK {
@@ -362,8 +354,5 @@ func TestTurnRecordQueuedDirectKeepsFilesEmpty(t *testing.T) {
 	}
 	if rec.State != "working" {
 		t.Errorf("state %q, want running", rec.State)
-	}
-	if len(rec.Files) != 0 || rec.Files == nil {
-		t.Fatalf("files %+v, want an empty list", rec.Files)
 	}
 }

@@ -10,7 +10,7 @@ import (
 
 // The three command routes are retired: each answers 410, to the main token
 // and to an agent's turn alike, whatever is sent, with one line that names
-// run_command and the shell agent's turn. Nothing is read or queued.
+// run_command and the call it makes. Nothing is read or queued.
 func TestCommandRoutesAreGone(t *testing.T) {
 	t.Parallel()
 	grants := map[string]run.Grant{"abr_turn": {Session: "s_d", Turn: "t_0000000000000001", Root: "s_d"}}
@@ -24,9 +24,9 @@ func TestCommandRoutesAreGone(t *testing.T) {
 			{"POST", "/api/v0/commands/c_0000000000000001/stop", ""},
 		} {
 			code, out := callAs(t, e, tok, c.method, c.path, c.body)
-			if code != http.StatusGone || !strings.Contains(out, "run_command") || !strings.Contains(out, "agent shell") ||
+			if code != http.StatusGone || !strings.Contains(out, "run_command") || !strings.Contains(out, "/api/v0/turns with command") ||
 				!strings.Contains(out, "/api/v0/turns/{id}/stop") {
-				t.Errorf("%s %s as %s: %d %s, want 410 naming run_command and the shell agent", c.method, c.path, tok, code, out)
+				t.Errorf("%s %s as %s: %d %s, want 410 naming run_command and the call", c.method, c.path, tok, code, out)
 			}
 		}
 	}

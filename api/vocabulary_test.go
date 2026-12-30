@@ -3,7 +3,6 @@ package api
 import (
 	"testing"
 
-	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/policy"
 )
 
@@ -26,9 +25,9 @@ func TestPolicyVocabularyIsTheRoutes(t *testing.T) {
 		if rt.self {
 			continue
 		}
-		seen[rt.op] = true
-		if l, ok := vocab[rt.op]; !ok || l != rt.level {
-			t.Errorf("%s %s: op %s is at %s, and the vocabulary files it at %q", rt.method, rt.path, rt.op, rt.level, l)
+		seen[rt.asks()] = true
+		if l, ok := vocab[rt.asks()]; !ok || l != rt.level {
+			t.Errorf("%s %s: %s is at %s, and the vocabulary files it at %q", rt.method, rt.path, rt.asks(), rt.level, l)
 		}
 	}
 	for _, k := range machineKinds {
@@ -42,24 +41,17 @@ func TestPolicyVocabularyIsTheRoutes(t *testing.T) {
 			t.Errorf("machine action %s is at %s, and the vocabulary files %s at %q", k.name, k.level, name, vocab[name])
 		}
 	}
-	for _, name := range []string{"refreshModels", "runShell"} {
+	// addAutomation: POST /automations is checkAutomation for a dry run, and
+	// decides an add in its handler.
+	for _, name := range []string{"refreshModels", "runShell", "box", "addAutomation", "workspaceChanges"} { // box: 0.7.4 decides it; workspaceChanges guards old events
 		seen[name] = true
 	}
-	if vocab["refreshModels"] != policy.Write || vocab["runShell"] != policy.Permissions {
+	if vocab["refreshModels"] != policy.Write || vocab["runShell"] != policy.Permissions || vocab["addAutomation"] != policy.Permissions {
 		t.Errorf("refreshModels is at %s and runShell at %s, want write and permissions", vocab["refreshModels"], vocab["runShell"])
 	}
 	for name := range vocab {
 		if !seen[name] {
 			t.Errorf("the vocabulary names %s, which no route or handler has", name)
 		}
-	}
-}
-
-// A policy's Session::, Turn::, Workspace:: and Key:: names are held to the
-// API's own path id shape.
-func TestPolicyIDsAreThePathIDs(t *testing.T) {
-	t.Parallel()
-	if packages.IDShape() != sessionID.String() {
-		t.Fatalf("a policy's id shape is %s, the API's %s", packages.IDShape(), sessionID.String())
 	}
 }

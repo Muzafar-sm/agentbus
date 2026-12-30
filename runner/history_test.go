@@ -47,18 +47,20 @@ func (c *storeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/record"):
 		var b jobs.RecordBatch
 		if json.NewDecoder(r.Body).Decode(&b) != nil {
+			markControl(w)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		for _, raw := range b.Events {
 			var e event.Event
 			if json.Unmarshal(raw, &e) != nil {
+				markControl(w)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			e.Seq = 0
 			if _, err := c.st.AppendOnce(e); err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
+				controlFails(w, http.StatusInternalServerError)
 				return
 			}
 		}
@@ -66,16 +68,18 @@ func (c *storeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/record/held"):
 		var b jobs.HeldAsk
 		if json.NewDecoder(r.Body).Decode(&b) != nil {
+			markControl(w)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		l, err := c.st.Lacks(b.Session, b.Turn, store.TurnHolding{Events: b.Events, Calls: b.Calls, Replies: b.Replies})
 		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
+			controlFails(w, http.StatusInternalServerError)
 			return
 		}
 		json.NewEncoder(w).Encode(l)
 	default:
+		markControl(w)
 		w.WriteHeader(http.StatusNotFound)
 	}
 }

@@ -209,7 +209,18 @@ func startT(t testing.TB, c config) (*service, error) {
 	if c.mode == modeUp && c.runnerRoot == "" {
 		c.runnerRoot = runnerHomeOf(t, c.home)
 	}
-	return start(c)
+	if c.home != "" {
+		saveGeneral(t, c.home)
+	}
+	svc, err := start(c)
+	switch {
+	case err != nil:
+	case c.mode == modeUp:
+		runnerCopies.Store("http://"+svc.addr, newCopies(c.runnerRoot))
+	case c.mode == modeRunner && c.work != "":
+		runnerCopies.Store(c.server, copiesIn(c.work))
+	}
+	return svc, err
 }
 
 // runnerHomeOf is the runner's own folder a test gives up or a runner whose
@@ -328,3 +339,14 @@ func TestOwnEnvHasItsOwnTurnTempRoot(t *testing.T) {
 		t.Errorf("the test build's root from the test's environment is %q, want %q", r, got)
 	}
 }
+
+// runnerCopies is where the runner of each control startT started keeps its
+// copies, by control's address: up's built-in runner, or a runner startT
+// started for that control. A test helper that has only control finds the
+// runner's copies there (copySession).
+var runnerCopies sync.Map
+
+// machineCopies is where the runner of a machine keeps its copies, by the
+// machine's id, for a test with several runners of one control: copySession
+// reads it before runnerCopies.
+var machineCopies sync.Map

@@ -283,7 +283,7 @@ func TestTraits(t *testing.T) {
 	q, c := open(t)
 	r := capsRunner(t, q, nil, nil)
 	a, err := q.RunnerBeat(r.ID, Beat{Generation: 1, ProbeEvery: time.Minute, Probed: true, Report: &Capabilities{OS: "darwin", Arch: "arm64",
-		Wall: &WallReport{Engine: "srt", Levels: []string{WallCopy, WallSandbox}},
+		Wall: &WallReport{Engine: "srt", Levels: []string{WallCopy, "vm"}},
 		CLIs: []harness.Report{row("claude", harness.LoginYes), row("codex", harness.LoginNo), row("agy", harness.LoginIneligible),
 			row("CUSTOM_REVIEWER", harness.LoginYes)}}})
 	if err != nil {
@@ -293,7 +293,7 @@ func TestTraits(t *testing.T) {
 		t.Fatalf("agy: %+v", rd)
 	}
 	want := []string{"ARCH_ARM64", "CLI_AGY", "CLI_CLAUDE", "CLI_CLAUDE_LOGGED_IN", "CLI_CODEX", "CUSTOM_REVIEWER", "CUSTOM_REVIEWER_LOGGED_IN",
-		"OS_DARWIN", "WALL_COPY", "WALL_SANDBOX"}
+		"OS_DARWIN", "WALL_COPY", "WALL_VM"}
 	if got := a.Runner.Traits(c.now()); !slices.Equal(got, want) {
 		t.Fatalf("traits %v, want %v", got, want)
 	}

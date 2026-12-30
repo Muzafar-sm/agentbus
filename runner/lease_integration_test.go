@@ -22,7 +22,7 @@ import (
 // (TestFoldersTypedAtOnceAllListed, 2026-11-26).
 func TestHeartbeatWaitsOutASlowQueue(t *testing.T) {
 	w := newWorld(t, 1)
-	j := w.create(t, queue.Spec{Harness: "claude", Prompt: "hold"})
+	j := w.create(t, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "hold"})
 	waitFor(t, "a turn", func() bool { return len(w.runs()) == 1 })
 	// _txlock=immediate: the transaction takes the write lock when it
 	// begins, so it never meets a busy queue half way.

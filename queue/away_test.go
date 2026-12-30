@@ -124,7 +124,7 @@ func TestControlAwayPastTheLeaseFirstCall(t *testing.T) {
 			}
 		}},
 		{"another runner's take, just past the lease", lease + time.Second, func(t *testing.T, q *Queue, r, other Runner, a Attempt) {
-			if _, _, ok, _, err := q.Take(other.ID, lease, LaneInteractive); err != nil || ok {
+			if _, _, ok, err := q.Take(other.ID, lease, LaneInteractive); err != nil || ok {
 				t.Fatalf("the first take: ok %v %v", ok, err)
 			}
 		}},
@@ -133,22 +133,14 @@ func TestControlAwayPastTheLeaseFirstCall(t *testing.T) {
 				t.Fatalf("the first pin login: %v", err)
 			}
 		}},
-		{"update asks, three hours", 3 * time.Hour, func(t *testing.T, q *Queue, r, other Runner, a Attempt) {
-			if _, err := q.AttemptUpdate(r.ID, a.ID, 1); err != nil {
-				t.Fatalf("the first update asks: %v", err)
-			}
-		}},
 		{"read of the pinned rules, three hours", 3 * time.Hour, func(t *testing.T, q *Queue, r, other Runner, a Attempt) {
 			if _, _, err := q.Pinned(r.ID, a.ID, 1); err != nil {
 				t.Fatalf("the first read of the pinned rules: %v", err)
 			}
 		}},
-		{"notes and checkpoint asks, three hours", 3 * time.Hour, func(t *testing.T, q *Queue, r, other Runner, a Attempt) {
-			if _, err := q.AttemptNotes(r.ID, a.ID, 1, true); err != nil {
+		{"notes, three hours", 3 * time.Hour, func(t *testing.T, q *Queue, r, other Runner, a Attempt) {
+			if _, err := q.AttemptNotes(r.ID, a.ID, 1); err != nil {
 				t.Fatalf("the first notes: %v", err)
-			}
-			if _, err := q.AttemptCheckpoints(r.ID, a.ID, 1); err != nil {
-				t.Fatalf("the first checkpoint asks: %v", err)
 			}
 			if _, err := q.ClaimNotes(r.ID, a.ID, 1, nil); err != nil {
 				t.Fatalf("the first claim of notes: %v", err)
@@ -510,16 +502,8 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 			_, _, err := q.Pinned(r.ID, a.ID, 1)
 			return err
 		}},
-		{"update asks", func(q *Queue, r Runner, a Attempt) error {
-			_, err := q.AttemptUpdate(r.ID, a.ID, 1)
-			return err
-		}},
 		{"notes", func(q *Queue, r Runner, a Attempt) error {
-			_, err := q.AttemptNotes(r.ID, a.ID, 1, true)
-			return err
-		}},
-		{"checkpoint asks", func(q *Queue, r Runner, a Attempt) error {
-			_, err := q.AttemptCheckpoints(r.ID, a.ID, 1)
+			_, err := q.AttemptNotes(r.ID, a.ID, 1)
 			return err
 		}},
 		{"claim of notes", func(q *Queue, r Runner, a Attempt) error {
@@ -538,12 +522,11 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 			j := &jumping{c: c}
-			q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
+			q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { q.Close() })
-			withRecord(t, q)
 			watch(t, q)
 			r := runner(t, q, 1)
 			job, a := startedBy(t, q, r, "")
@@ -566,12 +549,11 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 func TestLeaseJudgedByTheClockWithoutWatching(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 	j := &jumping{c: c}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
-	withRecord(t, q)
 	r := runner(t, q, 1)
 	job, a := startedBy(t, q, r, "")
 	j.arm(1)
@@ -596,12 +578,11 @@ func TestLeaseJudgedByTheClockWithoutWatching(t *testing.T) {
 func TestControlStallAfterACallBeganIsAGapForTheNext(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 	j := &jumping{c: c}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
-	withRecord(t, q)
 	watch(t, q)
 	r := runner(t, q, 1)
 	job, a := startedBy(t, q, r, "")

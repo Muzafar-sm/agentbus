@@ -230,21 +230,13 @@ func TestTurnContextHistoryBudget(t *testing.T) {
 }
 
 // TestCompactionRoutesGone: the compaction document went in 0.6.11, with its
-// two routes. The history budget is read and saved through the policy's
-// routes, like any key.
+// two routes.
 func TestCompactionRoutesGone(t *testing.T) {
 	t.Parallel()
-	e, _ := settingsEnv(t)
+	e, _, _ := settingsEnv(t)
 	for _, m := range []string{"GET", "PUT"} {
 		if resp, out := send(t, e, m, "/api/v0/settings/compaction", "*", `{"budget":0.3}`); resp.StatusCode != 404 {
 			t.Errorf("%s /api/v0/settings/compaction: %d %s, want 404", m, resp.StatusCode, out)
 		}
-	}
-	resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "*", `{"context":{"history_budget":0.3}}`)
-	if resp.StatusCode != 200 || !strings.Contains(out, `"history_budget":0.3`) {
-		t.Fatalf("PATCH the history budget: %d %s", resp.StatusCode, out)
-	}
-	if resp, out := send(t, e, "GET", "/api/v0/settings/permissions", "", ""); resp.StatusCode != 200 || !strings.Contains(out, `"history_budget":0.3`) {
-		t.Fatalf("GET after: %d %s", resp.StatusCode, out)
 	}
 }

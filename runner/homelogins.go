@@ -6,9 +6,9 @@ package runner
 // (harness.HomeLogin), the tool's own status command, run with its switch at
 // the home (harness.ProbeHome). The result goes on the report as logins,
 // beside the CLI rows, with each home's path and the tool's own line that
-// signs it in (harness.HomeLoginLine). Control reads it and decides which
-// login a turn of that agent runs on (jobs' loginOf); the runner keeps no
-// reading of its own for that. It never touches a home's login.
+// signs it in (harness.HomeLoginLine). Control reads it and refuses a turn of
+// that agent whose home reads signed out (jobs' loginOf). It never touches a
+// home's login.
 //
 // It runs on a loop of its own, as the wall probe does, so a machine with
 // many agent homes never makes the CLI probe late (harness.ProbeWorst).
@@ -67,8 +67,8 @@ func (r *Runner) probeHomes(ctx context.Context) []queue.HomeLogin {
 				return out
 			}
 			agent := ids.AgentID(name)
-			// The home holds nothing of the person's login (run's
-			// borrowsLogin, and UnlinkPerson, held here on every probe),
+			// The home holds nothing of the person's login (UnlinkPerson,
+			// held here on every probe),
 			// so what the tool's status reads with every credential source
 			// pinned is the home's own login.
 			if err := r.cfg.Engine.UnlinkPerson(agent, info); err != nil {
@@ -77,18 +77,17 @@ func (r *Runner) probeHomes(ctx context.Context) []queue.HomeLogin {
 				}
 				continue
 			}
-			// A home that is the only login its tool can use there, with no
-			// login file of its own, reads no without asking the tool
-			// (finding 4, 2026-12-22): control then refuses its turns with
-			// the line.
+			// A tool pointed at the home by HOME alone (no ConfigEnv: agy)
+			// finds no login Keychain there, so its login is a file or none:
+			// with no file the home reads no without starting the tool
+			// (finding 4, 2026-12-22).
 			login := harness.LoginNo
-			if harness.LocalLoginInHome(info) || r.cfg.Engine.HoldsOwnLogin(agent, info) {
+			if info.ConfigEnv != "" || r.cfg.Engine.HoldsOwnLogin(agent, info) {
 				login = harness.ProbeHome(ctx, info, r.cfg.LookPath, environ, home)
 			}
 			// A home read signed in is kept as one with a login of its
 			// own (run.AgentHomes.MarkSignedIn): on macOS no file shows
-			// claude's, and a later no must not move the agent to the
-			// person's login in silence.
+			// claude's, and a turn starts only on a home that has one.
 			if login == harness.LoginYes {
 				if err := r.cfg.Engine.MarkSignedIn(agent, info.Name); err != nil && r.cfg.Logf != nil {
 					r.cfg.Logf("runner.home_login_record error=unwritable")

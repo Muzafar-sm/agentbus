@@ -23,7 +23,7 @@ func TestXProcTurnRecordsItsCPUAndPeakMemory(t *testing.T) {
 	x.addRunner("far", folder)
 	fs := x.folders()
 	line := `awk 'BEGIN { s = "x"; while (length(s) < 33554432) s = s s; for (i = 0; i < 3000000; i++) n += i; print length(s), n }'; true`
-	code, st := x.startTurnX(map[string]any{"agent": "shell", "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "isolate": false, "prompt": line})
+	code, st := x.startTurnX(map[string]any{"agent": "shell", "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": line})
 	if code != http.StatusAccepted {
 		t.Fatalf("the line: %d %+v", code, st)
 	}

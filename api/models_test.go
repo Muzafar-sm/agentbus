@@ -15,7 +15,7 @@ import (
 
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/models"
-	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -47,7 +47,7 @@ func modelsEnvKeys(t *testing.T) (*env, *credentials.Subscriptions, *atomic.Int3
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := queuetest.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

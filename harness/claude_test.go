@@ -217,6 +217,23 @@ func TestClaudeWalledSandboxOff(t *testing.T) {
 	}
 }
 
+// In the wall Claude Code saves no session, or it drops each summary of a long
+// conversation: the wall refuses its projects folder (#877). Outside the wall
+// it saves them as it always has.
+func TestClaudeWalledSavesNoSession(t *testing.T) {
+	const flag = "--no-session-persistence"
+	var c claude
+	for _, turn := range []Turn{{Prompt: "hi"}, {Prompt: "hi", ResumeID: "r-1"}} {
+		if slices.Contains(c.Args(turn), flag) {
+			t.Errorf("a turn outside the wall got %s (resume %q)", flag, turn.ResumeID)
+		}
+		turn.InWall = true
+		if !slices.Contains(c.Args(turn), flag) {
+			t.Errorf("a walled turn has no %s (resume %q)", flag, turn.ResumeID)
+		}
+	}
+}
+
 // The own-login path clears ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, in
 // --settings and in the process env, so neither a settings.json key nor one
 // set where agentbus started (#208: the Claude desktop app sets
@@ -239,5 +256,22 @@ func TestClaudeWireOwnLoginClearsKeys(t *testing.T) {
 	}
 	if _, ok := envVal(env, "CLAUDE_CODE_OAUTH_TOKEN"); ok {
 		t.Error("env sets CLAUDE_CODE_OAUTH_TOKEN, the tool's own login")
+	}
+}
+
+// The session id claude's result line names, and only one shaped like an id. A
+// turn outside the box records it (run's resumeOf).
+func TestClaudeResumeID(t *testing.T) {
+	h, _ := Get("claude")
+	const id = "0b5b9a7e-1111-4222-8333-444455556666"
+	for _, tc := range []struct{ line, want string }{
+		{`{"type":"result","session_id":"` + id + `"}`, id},
+		{`{"type":"assistant","session_id":"not-the-result"}`, "keep"},
+		{`{"type":"result","session_id":"--dangerously-skip-permissions"}`, "keep"},
+		{"no json here", "keep"},
+	} {
+		if got := h.ResumeID([]byte(tc.line), "keep"); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.line, got, tc.want)
+		}
 	}
 }

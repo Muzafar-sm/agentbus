@@ -266,7 +266,7 @@ func TestTurnTokenReadsPlanUsageOnly(t *testing.T) {
 	if _, err := secrets.Set(keyName, v, credentials.Write{Expect: credentials.Expect{None: true}}); err != nil {
 		t.Fatal(err)
 	}
-	grants := map[string]run.Grant{"abr_turn": {Session: "s1", Turn: "t1", Root: "s1"}}
+	grants := map[string]run.Grant{"abr_turn": {Session: "s1", Turn: "t_copy", Root: "s1"}}
 	e := planEnv(t, st, subs, func(c *Config) {
 		c.Settings = db
 		c.RunnerTokens = fakeTurns(st, grants)

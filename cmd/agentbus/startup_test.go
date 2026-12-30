@@ -76,7 +76,7 @@ func TestStoreOpenNamesItsSteps(t *testing.T) {
 	for _, s := range st.OpenSteps() {
 		names = append(names, s.Name)
 	}
-	want := []string{"schema", "rename_runs", "ids", "claim_calls", "plan_readings", "last_seq", "commit"}
+	want := []string{"schema", "rename_runs", "ids", "claim_calls", "plan_readings", "left_runs", "last_seq", "commit"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("steps %v, want %v", names, want)
 	}

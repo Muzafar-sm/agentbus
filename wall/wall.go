@@ -44,7 +44,7 @@ const (
 
 // Copy is the wall of a Copy turn: an allow-list of writes. Its processes
 // write only the turn's copy (Spec.Dir), the turn's own folders (Spec.Keep:
-// its private temp folder, the session's cache and home) and each agent
+// its private temp folder, its agent's cache, the session's home) and each agent
 // CLI's state (Spec.State), and on macOS the one Keychain lock file
 // (keychainLock). Everything else is refused: the person's code wherever it
 // is, the home's config files, the shared /tmp and /private/var/folders,
@@ -55,27 +55,8 @@ const (
 // changes only through Apply.
 const Copy = "copy"
 
-// Sandbox is the wall of a Sandbox turn. Its write rule is Copy's, one rule
-// for both: what Sandbox adds is not the wall's to keep, it is the person's
-// permission rules, which a Copy turn runs without and a Sandbox turn runs
-// under (control and the gateway decide by them). It is a level of its own
-// so the record says which mode a turn ran in, a runner of a build that
-// knows only Copy refuses a Sandbox turn, and the settings can narrow later
-// (a network allow-list, sockets closed) with nothing above the wall
-// changing.
-//
-// Its Linux counterpart is a bwrap or systemd-run unit with a seccomp
-// filter; in Kubernetes, a pod's securityContext with an admission policy
-// (OPA Gatekeeper, Kyverno) in front of it. Those decide once, when the
-// process or pod is admitted, from its declared spec. Ours also decides
-// each command and tool call as the agent asks for it, in the gateway,
-// because what an agent will run is not known when its turn starts, and a
-// rule may hold one call for a person's answer, which no admission check
-// can do.
-const Sandbox = "sandbox"
-
 // Levels are the walls this build can put around a turn.
-var Levels = []string{Copy, Sandbox}
+var Levels = []string{Copy}
 
 // Builds says this build can put a wall of the level around a turn.
 func Builds(level string) bool {
@@ -114,7 +95,7 @@ const (
 	Loose   = "srt started a wall, but a command inside it could make a user namespace and undo it: it needs bubblewrap 0.8 or later, not setuid"
 	// SocketsClosed is the one line a runner says when its walls close Unix
 	// sockets (Result.NoSockets).
-	SocketsClosed = "Copy turns on this machine run with Unix sockets closed (Docker, ssh-agent): with them open, a command in the wall could make a user namespace; bubblewrap 0.8 or later, not setuid, opens them"
+	SocketsClosed = "Turns in the box on this machine run with Unix sockets closed (Docker, ssh-agent): with them open, a command in the wall could make a user namespace; bubblewrap 0.8 or later, not setuid, opens them"
 )
 
 // namespaces says the probe checks that a command in the wall cannot make a
@@ -493,14 +474,22 @@ func findTools(look func(string) (string, error)) (Tools, error) {
 
 // Spec is one turn's wall.
 type Spec struct {
-	// Level is the wall's level: Copy or Sandbox.
+	// Level is the wall's level: Copy.
 	Level string
 	// Dir is the folder the turn works in, its copy. srt anchors its
 	// mandatory denies there (.git/hooks, .git/config and the like), so the
-	// wall's command must start in it.
+	// wall's command must start in it, but with Lift.
 	Dir string
+	// Lift, for a boxed scratch, is the runner's folder of scratches: Dir is
+	// a scratch in it. The wall is then started in its own folder (Command's
+	// dir), which is on no write list and hidden, so srt anchors its guard of
+	// git's names there, and the starter changes into Dir (InArg, Start). The
+	// settings are the same bytes. Command builds no wall unless Dir's real
+	// path is its plain path, a folder of Lift's own (ErrScratchPath).
+	// Empty, the wall is as it always was.
+	Lift string
 	// Keep are the folders the turn writes besides Dir, whole: its private
-	// temp folder, the session's own cache, and the session's own home when
+	// temp folder, its agent's cache, and the session's own home when
 	// the turn runs in one. Never the person's home.
 	Keep []string
 	// State are the paths of the person's each agent CLI writes as it runs,
@@ -546,17 +535,43 @@ type Spec struct {
 	Tools *Tools
 }
 
-// errFiles is why a wall is not built: its own files could not be written.
+// ErrFiles is why a wall is not built: its own files could not be written.
 // Fixed wording: Go's own message names the path.
-var errFiles = errors.New("wall: the wall's own files could not be written")
+var ErrFiles = errors.New("wall: the wall's own files could not be written")
 
-// errWay is why a wall is not built: a folder of AgentBus's own on the way to
+// ErrWay is why a wall is not built: a folder of AgentBus's own on the way to
 // a folder the turn uses could not be read, or is a link. Fixed wording.
-var errWay = errors.New("wall: a folder on the way to the turn's own folders could not be checked")
+var ErrWay = errors.New("wall: a folder on the way to the turn's own folders could not be checked")
+
+// ErrScratchPath is why the wall of a boxed scratch is not built: the
+// scratch's real path is not its plain path under the folder of scratches
+// (Spec.Lift), so a link on the way could lead it to a folder of the
+// person's. Fixed wording.
+var ErrScratchPath = errors.New("wall: the scratch's real path is not its plain path in the runner's folder of scratches (a link is on the way), so no wall was built for it")
+
+// liftable says dir, the scratch, is a folder of root's own whose real path is
+// its plain path: lifting srt's guard of git's names there opens nothing of
+// the person's (#849: a link above the scratch).
+func liftable(root, dir string) bool {
+	if !filepath.IsAbs(root) || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || filepath.Dir(dir) != filepath.Clean(root) {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil || real != dir {
+		return false
+	}
+	fi, err := os.Lstat(dir)
+	return err == nil && fi.IsDir()
+}
 
 // ErrInData is why a wall is not built: a folder the turn uses is in
 // AgentBus's data folder, which the wall hides whole. Fixed wording.
 var ErrInData = errors.New("wall: a folder the turn uses is in AgentBus's data folder, which the wall hides whole")
+
+// ErrOverOwn is why a wall is not built: AgentBus's data folder or its work
+// folder is in the folder the turn works in, a home folder say. Hidden is not
+// refused: on macOS the turn could still write there. Fixed wording.
+var ErrOverOwn = errors.New("wall: the folder the turn works in holds AgentBus's own folders, which the wall cannot keep it from writing: use a folder that does not")
 
 // Writable is the allow-list: what the wall lets the turn write, each by its
 // real path. Dir, each of Keep, each of State as it is put in here
@@ -646,33 +661,82 @@ type Rooted struct{ Root, Rel string }
 func rootedPaths(list []Rooted) []string {
 	var out []string
 	for _, r := range list {
-		if r.Root == "" || !filepath.IsLocal(r.Rel) {
-			continue
-		}
-		root := resolved(r.Root)
-		base := filepath.Base(r.Rel)
-		if !strings.Contains(base, "*") {
-			if linkFree(root, r.Rel) {
-				out = append(out, filepath.Join(root, r.Rel))
-			}
-			continue
-		}
-		dir := filepath.Dir(r.Rel)
-		if !linkFree(root, dir) {
-			continue
-		}
-		if writePatterns {
-			out = append(out, filepath.Join(root, dir, base))
-			continue
-		}
-		found, _ := filepath.Glob(filepath.Join(root, dir, base))
-		for _, f := range found {
-			if fi, err := os.Lstat(f); err == nil && fi.Mode().IsRegular() {
-				out = append(out, f)
+		p, pattern, ok := r.place()
+		switch {
+		case !ok:
+		case !pattern || writePatterns:
+			out = append(out, p)
+		default:
+			// The one listing of what a pattern matches (allowedWrite).
+			found, _ := filepath.Glob(p)
+			for _, f := range found {
+				if fi, err := os.Lstat(f); err == nil && fi.Mode().IsRegular() {
+					out = append(out, f)
+				}
 			}
 		}
 	}
 	return out
+}
+
+// place is where r is on this machine: its Root resolved, with Rel joined to
+// it, and whether its last part is a pattern. ok is false for one the wall
+// leaves out: no Root, a Rel that leaves it, or a link on the way (for a
+// pattern, on the way to its folder).
+func (r Rooted) place() (path string, pattern, ok bool) {
+	if r.Root == "" || !filepath.IsLocal(r.Rel) {
+		return "", false, false
+	}
+	root := resolved(r.Root)
+	pattern = strings.Contains(filepath.Base(r.Rel), "*")
+	free := r.Rel
+	if pattern {
+		free = filepath.Dir(r.Rel)
+	}
+	return filepath.Join(root, r.Rel), pattern, linkFree(root, free)
+}
+
+// allowedWrite is Check's own answer to whether list gives the turn the
+// write a, an entry of the settings. It lists no folder, so nothing that
+// comes or goes in one between the listing (rootedPaths) and the check
+// changes the answer (#506: a codex that ended took its logs_2.sqlite-wal
+// with it, a second listing no longer had it, and the turn failed). It takes
+// nothing from the listing but the entry itself, and proves of it:
+//
+//   - it is an entry of list, by its real path, with no link on the way; or,
+//     where srt reads no patterns, it is directly in a pattern's folder,
+//     its name matches the pattern, and what is there now is a regular file,
+//     or nothing. A folder or a link there refuses.
+//   - Nothing there is no danger: srt 0.0.83 leaves out a write that is not
+//     there (linux-sandbox-utils.js, "Skipping non-existent write path").
+//
+// A file that matches and is not in the settings, such as one made since the
+// listing, needs no check: the list is all the turn may write, so the wall
+// refuses writes to it.
+func allowedWrite(a string, list []Rooted) bool {
+	for _, r := range list {
+		p, pattern, ok := r.place()
+		if !ok {
+			continue
+		}
+		if !pattern || writePatterns {
+			if a == p {
+				return true
+			}
+			continue
+		}
+		if filepath.Dir(a) != filepath.Dir(p) {
+			continue
+		}
+		if match, _ := filepath.Match(filepath.Base(p), filepath.Base(a)); !match {
+			continue
+		}
+		fi, err := os.Lstat(a)
+		if errors.Is(err, fs.ErrNotExist) || (err == nil && fi.Mode().IsRegular()) {
+			return true
+		}
+	}
+	return false
 }
 
 // linkFree says no part of rel below root is a link, up to the first that
@@ -757,8 +821,15 @@ func (s Spec) Opened() ([]string, error) {
 }
 
 // outsideData is ErrInData when Dir, a folder of Keep or of Read is a folder
-// of Data or in one, by the path given or its real one.
+// of Data or in one, and ErrOverOwn when a folder of Data or Own is in Dir (a
+// turn in the person's folder as it is; a copy never holds one), by the path
+// given or its real one.
 func (s Spec) outsideData() error {
+	for _, d := range append(append([]string{}, s.Data...), s.Own...) {
+		if within(abs(d), abs(s.Dir)) || within(resolved(d), resolved(s.Dir)) {
+			return ErrOverOwn
+		}
+	}
 	if len(s.Data) == 0 {
 		return nil
 	}
@@ -798,7 +869,7 @@ func way(o, root, k string) (at string, in bool, err error) {
 			return at, true, nil
 		}
 		if err != nil || !fi.IsDir() {
-			return "", false, errWay
+			return "", false, ErrWay
 		}
 	}
 	return at, true, nil
@@ -906,9 +977,9 @@ func (s Spec) Settings() (map[string]any, error) {
 // and the SHA-256 of the settings in hex. No process in the wall writes dir,
 // or the folder of the tools bundle its node and srt are from (Root): the
 // allow-list holds neither, and Check says so of the bytes srt is handed.
-// Start the command in s.Dir. The caller removes dir when the command has
-// ended; on macOS the launcher leaves the wall's refused writes in it
-// (Refusals).
+// Start the command in s.Dir; with s.Lift, in dir, and the starter changes
+// into s.Dir (InArg, Start). The caller removes dir when the command has ended; on
+// macOS the launcher leaves the wall's refused writes in it (Refusals).
 func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, error) {
 	if !Builds(s.Level) {
 		return nil, "", errors.New("wall: this build cannot build a " + s.Level + " wall")
@@ -918,10 +989,14 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	}
 	// The starter is this program (Start).
 	if selfErr != nil || !filepath.IsAbs(self) {
-		return nil, "", errFiles
+		return nil, "", ErrFiles
+	}
+	// No wall, and so no command, for a scratch a link leads elsewhere.
+	if s.Lift != "" && !liftable(s.Lift, s.Dir) {
+		return nil, "", ErrScratchPath
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
-		return nil, "", errFiles
+		return nil, "", ErrFiles
 	}
 	whole := []string{dir}
 	if w.Root != "" {
@@ -935,7 +1010,7 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	}
 	b, err := json.Marshal(set)
 	if err != nil {
-		return nil, "", errFiles
+		return nil, "", ErrFiles
 	}
 	// The one check of the result, on the bytes srt is handed (Check).
 	if err := Check(b, Protected{Whole: whole, Ours: s.Own, Data: s.Data, Turn: append([]string{s.Dir}, s.Keep...), Read: s.Read, State: s.State, Home: s.Home}); err != nil {
@@ -948,13 +1023,17 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	}
 	launch, settings := filepath.Join(dir, "launch.mjs"), filepath.Join(dir, "settings.json")
 	if err := os.WriteFile(launch, launcher, 0o600); err != nil {
-		return nil, "", errFiles
+		return nil, "", ErrFiles
 	}
 	if err := os.WriteFile(settings, b, 0o600); err != nil {
-		return nil, "", errFiles
+		return nil, "", ErrFiles
 	}
 	sum := sha256.Sum256(b)
-	return append([]string{w.Node, launch, w.Lib, settings, self, "--"}, argv...), hex.EncodeToString(sum[:]), nil
+	line := []string{w.Node, launch, w.Lib, settings, self}
+	if s.Lift != "" {
+		line = append(line, InArg, s.Dir)
+	}
+	return append(append(line, "--"), argv...), hex.EncodeToString(sum[:]), nil
 }
 
 func noStart() string {

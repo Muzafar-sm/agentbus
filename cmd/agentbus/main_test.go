@@ -150,6 +150,7 @@ func TestAPIPathsNeverReachUpstream(t *testing.T) {
 
 func TestTokenMadeOnceWithMode0600(t *testing.T) {
 	t.Parallel()
+	ownEnv(t).Setenv(newFolderEnv, "1")
 	home := filepath.Join(t.TempDir(), "nested", "home")
 	svc := startService(t, home, "http://127.0.0.1:1")
 	info, err := os.Stat(filepath.Join(home, "token"))
@@ -177,6 +178,7 @@ func TestTokenMadeOnceWithMode0600(t *testing.T) {
 
 func TestTokenReadableByOthersRefused(t *testing.T) {
 	t.Parallel()
+	ownEnv(t).Setenv(newFolderEnv, "1")
 	home := t.TempDir()
 	os.WriteFile(filepath.Join(home, "token"), []byte("abc\n"), 0o644)
 	os.Chmod(filepath.Join(home, "token"), 0o644)

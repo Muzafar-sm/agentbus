@@ -109,7 +109,7 @@ func TestRanTurnInCodexHistory(t *testing.T) {
 		t.Fatalf("plan %+v %v, want t_sh", plan, err)
 	}
 	src.addTurn("t2", p2, plan.Turn)
-	rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)))
+	rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -136,7 +136,7 @@ func TestRanTurnInChatCompletionsHistory(t *testing.T) {
 		t.Fatalf("plan %+v %v, want t_sh", plan, err)
 	}
 	src.addTurn("t2", chatP2, plan.Turn)
-	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -164,7 +164,7 @@ func TestRanTurnWithNothingToAdd(t *testing.T) {
 	src.turns["t_x"] = ft
 	r := NewChatCompletions(src)
 	src.addTurn("t2", chatP2, "t_x")
-	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}

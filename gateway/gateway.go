@@ -4,10 +4,17 @@
 // the vendor unchanged, headers included, so the agent's own sign-in is used.
 // Two exceptions: Accept-Encoding is dropped so the vendor replies in a form
 // the gateway can read, and a Rewriter, when set, may change the body of a
-// run's model request (own replay: the earlier turn's history in front). Every reply comes back unchanged and streams
+// run's model request (own replay: the earlier turn's history in front). What
+// else differs on the wire (header names' case, their order, Host, hop-by-hop
+// headers), each with its reason, is wireDiffs in wire_test.go, which fails
+// on any other difference for every harness. Every reply comes back unchanged and streams
 // as it arrives. A copy of each
 // model call is read by the vendor's adapter and turned into events, after the
 // reply has been handed on, so events never slow the agent down.
+//
+// Of a request's anthropic-beta header the gateway reads two facts, whether it
+// carries the inline-tools beta and whether the per-turn-control one (Betas),
+// and only those two yes or no go on, to the Rewriter.
 //
 // No header value reaches an event, an error message or a log, with two
 // exceptions: the User-Agent's first token, and only when it has the shape
@@ -28,6 +35,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -69,19 +77,7 @@ type Gateway struct {
 	// that carries it fixes the turn's line (offLine). Nil: no line is known,
 	// so no call is off it.
 	prompts func(session, turn string) (prompt string, found bool)
-	// decider, when set, is how a held Ask reply learns its decision from
-	// control's record (SetDecider, hold.go); nil refuses Ask calls inline.
-	decider Decider
-	// approvalScope, when set, scopes a raised approval's id to the attempt that
-	// raised it, as <attempt>.<id> (SetApprovalScope, guard.go), so control can
-	// bind every approval to one attempt and no runner can name another's.
-	approvalScope func(turn, localID string) string
-	// holdTimeout, pingInterval and pollInterval override the hold's gaps for
-	// tests (SetHoldTiming); zero takes the measured defaults.
-	holdTimeout  time.Duration
-	pingInterval time.Duration
-	pollInterval time.Duration
-	prefix       string // cut from the vendor path before anything reads it (SetPrefix)
+	prefix  string // cut from the vendor path before anything reads it (SetPrefix)
 	// upWait: how long a call whose next hop refuses the connection is held
 	// and tried again (SetUpstreamWait, waitUp); zero sends the error on.
 	upWait time.Duration
@@ -194,6 +190,23 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 	// decompresses the reply, so the agent would get different bytes.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
+	// HTTP/1.1, the version every harness speaks to the gateway: Go's
+	// transport would speak HTTP/2 to an https vendor, so the vendor got
+	// another protocol than the harness sent (wire_test.go). Claude Code
+	// speaks HTTP/1.1 to api.anthropic.com itself.
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetHTTP1(true)
+	// The clone brings the default transport's TLS offer of h2 along, and
+	// Protocols does not take it back: a vendor that picks h2 would then get
+	// HTTP/1.1 on an HTTP/2 connection, and every call would fail (Go 1.27.5,
+	// 2026-12-28; found in review).
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = new(tls.Config)
+	}
+	transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	// Each call has a connection to itself while it runs, so as many idle ones
+	// are kept to a host as in all, in place of Go's two.
+	transport.MaxIdleConnsPerHost = transport.MaxIdleConns
 
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
@@ -269,8 +282,8 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			}
 			if ok && g.sendExchange && rl == nil && !own {
 				r.Out.Header.Set(ExchangeHeader, ex.id)
-				if len(ex.edited) > 0 {
-					r.Out.Header.Set(EditedHeader, strings.Join(ex.edited, ","))
+				if v := editedValue(ex.edited, ex.changed); v != "" {
+					r.Out.Header.Set(EditedHeader, v)
 				}
 				if ex.offLine {
 					r.Out.Header.Set(LineHeader, LineOff)
@@ -289,9 +302,39 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 }
 
 // Rewriter may change the body of a model request of a run's turn, a request
-// whose base URL names its turn, before it goes on. It gets the body decoded.
+// whose base URL names its turn, before it goes on. It gets the body decoded,
+// and of the request's headers two yes or no: which of the betas that parts of
+// an earlier process's messages need it carries (Betas). A caller with no
+// request headers to read passes both as true, which takes nothing out.
 type Rewriter interface {
-	Rewrite(session, turn string, body []byte) Rewrite
+	Rewrite(session, turn string, body []byte, betas Betas) Rewrite
+}
+
+// Betas is what a request's anthropic-beta header lines say that own replay
+// needs: which parts of an earlier process's messages the API takes.
+type Betas struct {
+	// InlineTools: tool_addition blocks ("inline-tools-2026-09-15").
+	InlineTools bool
+	// TurnControl: an output_config on a message
+	// ("per-turn-control-2026-07-01").
+	TurnControl bool
+}
+
+// betasOf reads them by name without the date, as Claude Code sends them: each
+// one of the header's comma-separated values. Seen on 2.1.358 (2026-12-25, a
+// local listener): a turn's requests carry both, one that announces no tool
+// too, and the one sent again after several 400s carries neither. The header
+// goes on to the vendor unchanged, and nothing else of it is kept.
+func betasOf(h http.Header) Betas {
+	var b Betas
+	for _, line := range h.Values("Anthropic-Beta") {
+		for v := range strings.SplitSeq(line, ",") {
+			v = strings.TrimSpace(v)
+			b.InlineTools = b.InlineTools || strings.HasPrefix(v, "inline-tools-")
+			b.TurnControl = b.TurnControl || strings.HasPrefix(v, "per-turn-control-")
+		}
+	}
+	return b
 }
 
 // Rewrite is a Rewriter's answer.
@@ -314,6 +357,10 @@ type Rewrite struct {
 	// one word of a fixed list (EditedNotes, EditedHistory). It goes on the
 	// call's model.responded, and to control's relay in EditedHeader.
 	Edited []string
+	// Changed counts what the Rewriter left out of the request, nil for
+	// nothing. It goes on the call's model.requested, and to control's
+	// relay in EditedHeader.
+	Changed *event.ReplayChanged
 	// Replied, when set, is called once the call's fate is known: with the
 	// vendor's status when its reply begins, or 0 when no vendor answered
 	// (the vendor could not be reached, the agent closed the call, the reply
@@ -374,18 +421,15 @@ type exchange struct {
 	// runner's word in LineHeader). A runner's gateway says so to control's
 	// relay.
 	offLine bool
-	// rules: the run turn's command lists (allow, ask, forbid) and the unlisted
-	// default, which the guard applies to every shell command in the reply
-	// (guard.go). allowOnce: command lines allowed once for this turn, from an
-	// earlier card (approvals.go).
-	rules     Rules
-	allowOnce []string
 	// replaced: the run turn's replaced tools (Guard.Replaced), refused in
-	// the reply whatever the rules.
+	// the reply.
 	replaced []harness.Replacement
 	// edited: what AgentBus changed in the harness's request (Rewrite's
 	// Edited, or a relayed call's EditedHeader), put on model.responded.
 	edited []string
+	// changed: what own replay left out of it (Rewrite's Changed, or a
+	// relayed call's EditedHeader), put on model.requested.
+	changed *event.ReplayChanged
 	// relayed: control's relay took the call for a runner's turn
 	// (ServeRelayed).
 	relayed bool
@@ -778,7 +822,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 	if rl != nil {
 		// The runner's gateway changed the call (EditedHeader); control's
 		// record says so on its model.responded.
-		ex.edited = rl.Edited
+		ex.edited, ex.changed = rl.Edited, rl.Changed
 	}
 	g.signinOf(ex, r)
 	if runTurn != "" {
@@ -789,11 +833,10 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 	// (2026-11-05).
 	//
 	// A request the gateway cannot read is refused here and sent nowhere: its
-	// turn's rules were never read for it, so its reply could not be guarded
-	// or its calls checked. err is decode's own fixed wording.
+	// reply could not be guarded (guard.go). err is decode's own fixed wording.
 	if plain, err := decode(r.Header.Get("Content-Encoding"), body, "request", false); err != nil {
 		g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: err.Error()},
-			{Kind: event.ModelResponded, Error: unreadableRequest}})
+			{Kind: event.ModelResponded, Status: http.StatusBadRequest, Error: unreadableRequest}})
 		g.flushed(ex.done)
 		writeError(w, http.StatusBadRequest, unreadableRequest)
 		return
@@ -844,13 +887,6 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			r.Header.Del("Content-Encoding")
 		}
 		if g.guard != nil && runTurn != "" && rl == nil {
-			ex.rules = Rules{
-				Allow:    g.guard.Allow(session, runTurn),
-				Ask:      g.guard.Ask(session, runTurn),
-				Forbid:   g.guard.Forbid(session, runTurn),
-				Unlisted: g.guard.Unlisted(session, runTurn),
-			}
-			ex.allowOnce = g.guard.AllowOnce(session, runTurn)
 			ex.replaced = g.guard.Replaced(session, runTurn)
 		}
 		var replayed int
@@ -859,7 +895,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		// so a main request is never sent without its history on this
 		// gateway's word alone.
 		if g.rewrite != nil && runTurn != "" && rl == nil && !bare {
-			rw := g.rewrite.Rewrite(session, runTurn, plain)
+			rw := g.rewrite.Rewrite(session, runTurn, plain, betasOf(r.Header))
 			g.emit(ex, rw.Events)
 			if rw.Refuse != nil {
 				// The agent's own request is kept: it shows the layout the
@@ -872,7 +908,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 				return
 			}
 			ex.replied = rw.Replied
-			ex.edited = rw.Edited
+			ex.edited, ex.changed = rw.Edited, rw.Changed
 			if rw.Body != nil {
 				// What the vendor gets, sent plain: a compressed request is
 				// decoded once and not compressed again.
@@ -975,7 +1011,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	// for no encoding (Accept-Encoding is dropped); a reply compressed anyway
 	// is not guarded.
 	guarded := false
-	if (ex.rules.guards() || len(ex.allowOnce) > 0 || len(ex.replaced) > 0) && !ex.probe && status == http.StatusOK {
+	if len(ex.replaced) > 0 && !ex.probe && status == http.StatusOK {
 		switch strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding"))) {
 		case "", "identity":
 			guarded = true
@@ -1043,7 +1079,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	if guarded {
 		// The agent gets the reply with each refused call renamed; the
 		// adapter reads the tee, so it sees the calls as the model wrote them.
-		resp.Body = g.guardReply(resp.Request.Context(), ex, ex.rules, ex.allowOnce, resp.Body, guardEnd)
+		resp.Body = g.guardReply(ex, resp.Body, guardEnd)
 		resp.Header.Del("Content-Length")
 		resp.ContentLength = -1
 	}
@@ -1212,6 +1248,10 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 		}
 		if e.Kind == event.ModelResponded {
 			e.LatencyMS = &latency
+			// A refusal's words are the vendor's, but for one of control's relay.
+			if status != http.StatusOK && e.Error != "" && header.Get(ReplyHeader) != ReplyControl {
+				e.ErrorOf = &event.ErrorOf{Author: event.ErrorService}
+			}
 			if cut {
 				e.Error = strings.TrimPrefix(e.Error+"; the reply was cut off", "; ")
 			}
@@ -1358,6 +1398,9 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 		}
 		if e.Kind == event.ModelRequested && ex.secret != "" {
 			e.Secret = ex.secret
+		}
+		if e.Kind == event.ModelRequested {
+			e.ReplayChanged = ex.changed
 		}
 		if e.Kind == event.ModelResponded && len(ex.edited) > 0 {
 			e.Edited = ex.edited

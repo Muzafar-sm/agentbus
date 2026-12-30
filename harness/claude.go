@@ -46,18 +46,6 @@ func (claude) Info() Info {
 		// Claude Code keeps its settings, memory, plugins, transcripts and
 		// .claude.json under CLAUDE_CONFIG_DIR when it is set.
 		ConfigEnv: "CLAUDE_CONFIG_DIR", ConfigDir: ".claude",
-		// The local login (Info.LocalLoginEnv). With CLAUDE_CONFIG_DIR at a
-		// folder of its own, claude 2.1.341
-		// answered "Not logged in": it looks for another Keychain item,
-		// Claude Code-credentials-<8 hex>. With
-		// CLAUDE_SECURESTORAGE_CONFIG_DIR set empty as well it ran a whole
-		// turn on the default login, and made no new Keychain item
-		// (measured 2026-12-17, macOS 13, DESIGN_packages 16.7). On Linux
-		// the login is the file ~/.claude/.credentials.json, which claude may
-		// replace by rename when it renews it, so it is reached by this
-		// variable there too, never by a link (16.7 point 4; not measured on
-		// Linux).
-		LocalLoginEnv: []string{"CLAUDE_SECURESTORAGE_CONFIG_DIR="},
 		// A login of the agent's own (Info.HomeLogin): with
 		// CLAUDE_CONFIG_DIR at the home's config folder, claude keeps its
 		// claude.ai login there, "its own settings, session history, and
@@ -79,8 +67,9 @@ func (claude) Info() Info {
 		// (CLAUDE_CODE_OAUTH_REFRESH_TOKEN, _SCOPES), and a named profile or
 		// federation (ANTHROPIC_PROFILE, ANTHROPIC_FEDERATION_RULE_ID,
 		// ANTHROPIC_ORGANIZATION_ID). Pointed into the home: the Keychain
-		// item's folder (CLAUDE_SECURESTORAGE_CONFIG_DIR, the variable the
-		// local login uses) and the Anthropic profile folder
+		// item's folder (CLAUDE_SECURESTORAGE_CONFIG_DIR: set empty, claude
+		// uses the person's default login, 2.1.341, macOS 13, 2026-12-17)
+		// and the Anthropic profile folder
 		// (ANTHROPIC_CONFIG_DIR, whose active profile can rank above a
 		// claude.ai login), so neither reads the person's.
 		//
@@ -140,7 +129,8 @@ func (claude) Info() Info {
 			{Default: "/private/tmp", Paths: []string{"cc-socks-*"},
 				Why: "Claude Code's socket folder in the shared /tmp, refused on purpose. It works without it."},
 		},
-		ToolServer: true,
+		ToolServer:      true,
+		NoSessionInWall: true,
 		// With the tool server, Claude Code's own agents are hidden, so
 		// AgentBus agents are the only agents the turn sees (his call,
 		// 2026-11-10). Claude Code 2.1.321 (2026-11-11, read from the tool
@@ -155,12 +145,6 @@ func (claude) Info() Info {
 		// Its own subagents are off on every turn, in every mode (his call,
 		// 2026-12-02): AgentBus is how agents ask agents (Args).
 		AlwaysOff: []Off{{Name: "subagents", Kept: true, Note: "Claude Code's own subagents are off, in every mode."}},
-		// tool:edit allows or denies its file edit tools (Args). Claude Code
-		// has no way to hold one Edit for a person: an ask turned them off
-		// (Claude Code 2.1.325, 2026-12-10, #387).
-		// Its deny of each edit tool wins under bypassPermissions too
-		// (Args), in the wall as outside it.
-		ToolRules: []ToolRule{{Name: "edit", Own: claudeEditTools, Kept: Kept{ChecksOff: true, InWall: true}}},
 		// claude 2.1.333 (claude auth --help, 2026-12-03). On macOS it keeps
 		// its login in the Keychain item "Claude Code-credentials" (one item
 		// per CLAUDE_CONFIG_DIR besides, so an own-login turn sets none of
@@ -168,6 +152,11 @@ func (claude) Info() Info {
 		// 0.6.11, 2026-12-02: a walled turn in the real home reached it.
 		LoginCommand: "claude auth login",
 		Keychain:     []string{"Claude Code-credentials"},
+		// Its sign-in ran out: "OAuth access token has expired.
+		// Re-authenticate to continue." (seen 2026-12-28 on Linux, a boxed
+		// turn on the person's own login, which can read the login but not
+		// save a renewed one; its version was not noted; #545).
+		SignInExpired: "OAuth access token has expired",
 		// Anthropic's API takes a key in x-api-key
 		// (docs.anthropic.com/en/api/overview, read 2026-11-13).
 		APIKey: &APIKey{Name: "anthropic", Label: "Anthropic API key", URL: "https://api.anthropic.com", Header: "X-Api-Key", Format: FormatAnthropic},
@@ -281,12 +270,11 @@ func (claude) Edit(folders, protect []string) ([]string, string) {
 	return folders, ""
 }
 
-// OwnInstructions: --append-system-prompt adds to the person's own system
-// prompt, never replaces it, so the hint always goes in.
-// Refuse: every setting of permissions.toml has a flag on claude, or the
-// gateway's guard.
+// Refuse: nothing.
 func (claude) Refuse(Turn) string { return "" }
 
+// OwnInstructions: --append-system-prompt adds to the person's own system
+// prompt, never replaces it, so the hint always goes in.
 func (claude) OwnInstructions([]string, string) string { return "" }
 
 // OwnServers are the names in the mcpServers of the .claude.json Claude Code
@@ -390,13 +378,23 @@ func (claude) Args(t Turn) []string {
 	if t.InWall {
 		a = append(a, "--settings", `{"sandbox":{"enabled":false}}`)
 	}
-	// Copy has no allow or ask rules (his call, 2026-11-28; its forbids are
-	// the gateway's and the tool gate's, 2026-12-21): its tools ask
-	// nothing, outside the copy too, so bypassPermissions (listed in claude
-	// --help, 2.1.332, 2026-11-28: re-check live). A Sandbox turn keeps
-	// Claude Code's checks: what --allowedTools below lets it do.
-	if t.NoChecks {
+	// In the wall its tools ask nothing, outside the folder too, so
+	// bypassPermissions (listed in claude --help, 2.1.332, 2026-11-28:
+	// re-check live).
+	if t.InWall {
 		a = append(a, "--permission-mode", "bypassPermissions")
+	}
+	// In the wall it saves no session: its projects folder is refused there
+	// (Info.Expected), and without this flag it drops the summary of a long
+	// conversation when that folder can't be made ("compact_error: EPERM ...
+	// mkdir .../projects/..."). The conversation then grows until the model
+	// refuses it (#877). Measured on 2.1.358, 2026-12-29, with writes to that
+	// folder refused: 3 of 3 summaries dropped without the flag, 3 of 3 taken
+	// with it. In an agent's own home, where the folder could be written, it
+	// saves none either, so no turn in the wall records a resume id
+	// (Info.NoSessionInWall).
+	if t.InWall {
+		a = append(a, "--no-session-persistence")
 	}
 	// The hint goes at the end of Claude Code's system prompt. Own replay
 	// keeps each request's system prompt as the agent sent it, and the
@@ -416,15 +414,10 @@ func (claude) Args(t Turn) []string {
 	// edits files. Without it a -p turn cannot edit at all: nobody
 	// is there to approve.
 	allowed = append(allowed, editRules(t.Writes.Edit)...)
-	// The AgentBus gateway decides every shell command of the turn — allow,
-	// ask, forbid, and a command on no list — acting on the model's reply
-	// before the agent runs the call (gateway/guard.go). So the whole Bash
-	// tool is allowed here and the gateway is the gate: Claude Code's own
-	// literal Bash check must not refuse a command first. That check split
-	// a chain at ";" and did not match an env prefix, so it refused an
-	// allowed command with nowhere to approve it (his finding, turn
-	// t_f088dacca881acf7, 2026-11-16). The person's config is never edited;
-	// this is a per-turn flag. File edit rules above are unchanged.
+	// The whole Bash tool: nobody is there to approve a command, and no rule
+	// of AgentBus's reads one. Without it Claude Code's own check refuses one
+	// (his finding, turn t_f088dacca881acf7, 2026-11-16). The person's config
+	// is never edited; this is a per-turn flag.
 	allowed = append(allowed, "Bash")
 	allowed = append(allowed, claudeTools(t)...)
 	// The person's own MCP servers load (no --strict-mcp-config), and
@@ -443,7 +436,7 @@ func (claude) Args(t Turn) []string {
 	}
 	// The tool server comes in by --mcp-config on every turn that has it.
 	if t.Tools != "" {
-		a = append(a, "--mcp-config", claudeMCPConfig(t.Tools, t.ToolsName))
+		a = append(a, "--mcp-config", claudeMCPConfig(t.Tools))
 	}
 	// A review is a normal turn now (read-only retired, B12): it loads the
 	// person's own servers like any turn, in a session's home from Home
@@ -454,17 +447,11 @@ func (claude) Args(t Turn) []string {
 	// research/2026-11-14-use-my-own-tools-design.md), and it cannot work
 	// with a sign-in AgentBus holds. Off on every turn.
 	a = append(a, "--no-chrome")
-	// forbid is the gateway's: it renames a forbidden call in the reply before
-	// the agent runs it, for claude and codex alike, in the shapes a
-	// Bash(<cmd>:*) rule misses — git -C repo push, env prefixes, chains
-	// (gateway/guard.go). No Bash deny here: with the whole Bash tool allowed
-	// above, the agent decides nothing about shell; the one gate does. The data
-	// folder's own files are still never edited: a deny on each, which wins over
-	// the edit rule and the person's settings alike.
+	// The data folder's own files are never edited: a deny on each, which wins
+	// over the edit rule and the person's settings alike.
 	var denied []string
 	denied = append(denied, protectRules(t.Writes.Protect)...)
-	// Temporary glue: mapping tool:edit to Claude Code tools Edit, Write, NotebookEdit (claudeEditTools).
-	// No edit rule: a deny on every tool that edits files, so the
+	// No edit folder: a deny on every tool that edits files, so the
 	// person's own settings (an acceptEdits mode, an Edit allow
 	// rule) cannot approve one either. A deny wins over any allow.
 	if len(t.Writes.Edit) == 0 {
@@ -583,11 +570,11 @@ const (
 )
 
 // claudeMCPConfig is the --mcp-config value of a turn with the tool server at
-// url, under the turn's own name for it (Turn.ToolsName). Claude Code expands ${AGENTBUS_TOKEN} (ToolsKeyEnv) from its own
+// url, named ToolServer. Claude Code expands ${AGENTBUS_TOKEN} (ToolsKeyEnv) from its own
 // environment when it loads the server (2.1.321, 2026-11-11, checked live),
 // so the key is in no argument.
-func claudeMCPConfig(url, name string) string {
-	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{name: map[string]any{
+func claudeMCPConfig(url string) string {
+	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{ToolServer: map[string]any{
 		"type": "http", "url": url,
 		"headers": map[string]string{"Authorization": "Bearer ${" + ToolsKeyEnv + "}"}}}})
 	return string(b)
@@ -779,14 +766,12 @@ var claudeValueFlags = map[string]bool{
 
 // claudeTools is the --allowedTools rule that lets the tool server's tools run
 // without asking: a -p turn has nobody to ask. What a call may do is the
-// turn token's to say. mcp__<server> names one server's tools, that server
-// being this turn's own name for the tool server (Turn.ToolsName), which no
-// server of the person's has.
+// turn token's to say. mcp__<server> names one server's tools (ToolServer).
 func claudeTools(t Turn) []string {
 	if t.Tools == "" {
 		return nil
 	}
-	return []string{"mcp__" + t.ToolsName}
+	return []string{"mcp__" + ToolServer}
 }
 
 // ruleSafe says p can go inside a Claude Code rule as it is: a comma or a
@@ -814,8 +799,7 @@ func protectRules(files []string) []string {
 	return rules
 }
 
-// claudeEditTools are Claude Code's tools that edit files, which tool:edit
-// turns on or off (Info.ToolRules, Args): the names its turns show (Claude
-// Code 2.1.325, 2026-12-10, #386: a rule written tool:Edit or tool:Write
-// matched none of them).
+// claudeEditTools are Claude Code's tools that edit files, denied to
+// a turn with no edit folder (Args): the names its turns show (Claude Code
+// 2.1.325, 2026-12-10, #386).
 var claudeEditTools = []string{"Edit", "Write", "NotebookEdit"}

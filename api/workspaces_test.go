@@ -9,28 +9,25 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
-// POST /api/v0/workspaces creates a workspace from a folder reference, with
-// sandbox true by default; POST /api/v0/sessions creates a session in it; and
+// POST /api/v0/workspaces creates a workspace from a folder reference, and
+// refuses one with no mode; POST /api/v0/sessions creates a session in it; and
 // the session then lists with its workspace and mode folded in. An idempotency
 // key returns the same workspace, and a session in an unknown workspace is 404.
 func TestCreateWorkspaceAndSession(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 
-	// A sandbox workspace (the default) by folder reference.
+	// A copy workspace, one made before 0.7.7.
+	ws := store.Workspace{ID: e.copyWorkspace(t, "fld_0123456789abcdef", "")}
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder_ref":"fld_0123456789abcdef"}`)))
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create workspace: %d %s", resp.StatusCode, raw)
-	}
-	var ws store.Workspace
-	if json.Unmarshal([]byte(raw), &ws) != nil || !strings.HasPrefix(ws.ID, "ws_") || !ws.Sandbox || ws.FolderRef != "fld_0123456789abcdef" {
-		t.Fatalf("workspace: %s", raw)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("no mode: %d %s, want 400", resp.StatusCode, raw)
 	}
 
 	// A direct workspace: sandbox false.
 	resp, raw = do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder_ref":"fld_1111111111111111","mode":"direct"}`)))
 	var direct store.Workspace
-	if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &direct) != nil || direct.Sandbox {
+	if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &direct) != nil || direct.Mode != store.ModeDirect {
 		t.Fatalf("direct workspace: %d %s", resp.StatusCode, raw)
 	}
 
@@ -57,7 +54,7 @@ func TestCreateWorkspaceAndSession(t *testing.T) {
 			found = &snap.Sessions[i]
 		}
 	}
-	if found == nil || found.Workspace != ws.ID || !found.Sandbox || found.Title != "Fix login" {
+	if found == nil || found.Workspace != ws.ID || found.Mode != store.ModeCopy || found.Title != "Fix login" {
 		t.Fatalf("session in list: %+v", found)
 	}
 
@@ -74,7 +71,7 @@ func TestCreateWorkspaceAndSession(t *testing.T) {
 	}
 
 	// An idempotency key returns the same workspace, makes no second one.
-	body := `{"folder_ref":"fld_2222222222222222","idempotency_key":"k1"}`
+	body := `{"folder_ref":"fld_2222222222222222","mode":"direct","idempotency_key":"k1"}`
 	_, raw = do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(body)))
 	var first store.Workspace
 	_ = json.Unmarshal([]byte(raw), &first)
@@ -91,18 +88,18 @@ func TestCreateWorkspaceAndSession(t *testing.T) {
 func TestWorkspaceSessionIdempotencyMismatchAndTitle(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	first := `{"folder_ref":"fld_0123456789abcdef","idempotency_key":"m1"}`
+	first := `{"folder_ref":"fld_0123456789abcdef","mode":"direct","idempotency_key":"m1"}`
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(first))); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("first: %d %s", resp.StatusCode, raw)
 	}
-	// Same key, different mode: refused.
-	mismatch := `{"folder_ref":"fld_0123456789abcdef","mode":"direct","idempotency_key":"m1"}`
+	// Same key, different fields: refused.
+	mismatch := `{"folder_ref":"fld_0123456789abcdef","machine":"con_0123456789abcdef","mode":"direct","idempotency_key":"m1"}`
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(mismatch))); resp.StatusCode != http.StatusConflict {
 		t.Fatalf("reused key, other fields: %d %s, want 409", resp.StatusCode, raw)
 	}
 
 	// Create a workspace and reject a session title with a newline.
-	_, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder_ref":"fld_1111111111111111"}`)))
+	_, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder_ref":"fld_1111111111111111","mode":"direct"}`)))
 	var ws store.Workspace
 	_ = json.Unmarshal([]byte(raw), &ws)
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/sessions", strings.NewReader(`{"workspace":"`+ws.ID+`","title":"line one\nline two"}`))); resp.StatusCode != http.StatusBadRequest {
@@ -115,7 +112,7 @@ func TestWorkspaceSessionIdempotencyMismatchAndTitle(t *testing.T) {
 func TestCreateWorkspaceNoQueueFolder(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t) // no queue
-	if resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder":"/tmp"}`))); resp.StatusCode != http.StatusNotFound {
+	if resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder":"/tmp","mode":"direct"}`))); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("typed folder with no queue: %d %s, want 404", resp.StatusCode, raw)
 	}
 }
@@ -125,7 +122,7 @@ func TestCreateWorkspaceNoQueueFolder(t *testing.T) {
 func TestCreateSessionTitleNormalized(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	_, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder_ref":"fld_0123456789abcdef"}`)))
+	_, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder_ref":"fld_0123456789abcdef","mode":"direct"}`)))
 	var ws store.Workspace
 	_ = json.Unmarshal([]byte(raw), &ws)
 
@@ -163,10 +160,10 @@ func TestCreateWorkspaceValidation(t *testing.T) {
 		body string
 		want int
 	}{
-		{`{}`, http.StatusBadRequest},
-		{`{"folder":"/tmp","folder_ref":"fld_0123456789abcdef"}`, http.StatusBadRequest},
-		{`{"folder_ref":"not-a-ref"}`, http.StatusBadRequest},
-		{`{"folder_ref":"fld_0123456789abcdef","machine":"not-a-con"}`, http.StatusBadRequest},
+		{`{"mode":"direct"}`, http.StatusBadRequest},
+		{`{"folder":"/tmp","folder_ref":"fld_0123456789abcdef","mode":"direct"}`, http.StatusBadRequest},
+		{`{"folder_ref":"not-a-ref","mode":"direct"}`, http.StatusBadRequest},
+		{`{"folder_ref":"fld_0123456789abcdef","machine":"not-a-con","mode":"direct"}`, http.StatusBadRequest},
 	} {
 		resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(tc.body)))
 		if resp.StatusCode != tc.want {

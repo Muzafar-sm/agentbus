@@ -17,9 +17,9 @@ func TestWallSay(t *testing.T) {
 	holds := &queue.WallReport{Engine: wall.Engine, Levels: wall.Levels}
 	closed := &queue.WallReport{Engine: wall.Engine, Levels: wall.Levels, NoSockets: true}
 	cant := func(p string) string {
-		return "Copy and Sandbox turns cannot start on mac: " + p + ". Direct turns still run"
+		return "Turns in the box cannot start on mac: " + p + ". Turns with no box still run"
 	}
-	now := "Copy and Sandbox turns can start on mac now"
+	now := "Turns in the box can start on mac now"
 	sockets := "mac: " + wall.SocketsClosed
 	for _, c := range []struct {
 		name      string

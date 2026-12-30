@@ -25,10 +25,11 @@ func xFresh(extra ...string) string {
 }
 
 // xVendor is a fake Anthropic that answers every call with streamedReply and
-// keeps every body it got.
+// keeps every body it got, and the anthropic-beta it came with.
 type xVendor struct {
 	mu     sync.Mutex
 	bodies []string
+	betas  []string
 	srv    *httptest.Server
 }
 
@@ -38,6 +39,7 @@ func newXVendor(t *testing.T) *xVendor {
 		b, _ := io.ReadAll(r.Body)
 		v.mu.Lock()
 		v.bodies = append(v.bodies, string(b))
+		v.betas = append(v.betas, strings.Join(r.Header.Values("anthropic-beta"), "\n"))
 		v.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, streamedReply)
@@ -68,7 +70,7 @@ func (x *xproc) runTurns(folderRef, machine string, prompts ...string) string {
 	for i, p := range prompts {
 		body := map[string]any{"agent": "claude", "prompt": p}
 		if session == "" {
-			body["folder_ref"], body["machine"], body["isolate"] = folderRef, machine, false
+			body["folder_ref"], body["machine"] = folderRef, machine
 		} else {
 			body["session"] = session
 		}
@@ -97,19 +99,11 @@ func TestXProcHistoryBudget(t *testing.T) {
 	t.Parallel()
 	folder := t.TempDir()
 	v := newXVendor(t)
-	x := startServerUpstream(t, v.srv.URL, "claude")
+	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + v.srv.URL}, "claude")
 	// The budget is set on control only: the runner reads it from control.
 	// 0.004 of claude-x's 1M window is 4,000 tokens; the default (0.4) would
 	// never shorten these turns.
-	req, _ := http.NewRequest("PATCH", x.base+"/api/v0/settings/permissions", strings.NewReader(`{"context":{"history_budget":0.004}}`))
-	req.Header.Set("Authorization", "Bearer "+x.tok)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("If-Match", "*")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("set the budget: %v %v", err, resp)
-	}
-	resp.Body.Close()
+	x.whileStopped(func() { seedPolicy(t, x.serverHome, `{"context.history_budget":0.004}`) })
 	// Each turn runs one tool whose result is ~6 KB (~2,300 tokens).
 	big, _ := json.Marshal(strings.Repeat("output line of kiwi\n", 300))
 	loop := xFresh(`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cat log"}}]}`,
@@ -149,7 +143,7 @@ func TestXProcCompactionMidTurn(t *testing.T) {
 	t.Parallel()
 	folder := t.TempDir()
 	v := newXVendor(t)
-	x := startServerUpstream(t, v.srv.URL, "claude")
+	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + v.srv.URL}, "claude")
 	compacted := `{"model":"claude-x","messages":[{"role":"user","content":"HARNESS SUMMARY of the turn"},` + xEnv + `],"tools":[{"name":"Bash","input_schema":{}}],"stream":true}`
 	bodies, _ := json.Marshal(map[string][]string{"turn two": {xFresh(), compacted}, "*": {xFresh()}})
 	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))

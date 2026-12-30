@@ -33,9 +33,7 @@ var wallAllowed = map[string]int{
 	// Slowness the test makes on purpose, as input: a slow link, a slow
 	// store, a slow reader. A slower machine only makes it slower.
 	"cmd/agentbus/command_integration_test.go": 1, // a link that holds each record 700 ms
-	"isolation/snapshot_integration_test.go":   1, // a blob store that pauses, so a copy's start and end differ
 	"wall/launch_integration_test.go":          2, // a reader that reads late and slowly
-	"connector/race_integration_test.go":       2, // file times: the racy window is the kernel's clock; a slow fetch
 	// A pause that gives the system time to do a wrong thing (deliver twice,
 	// wake twice). A slow machine can only hide the wrong thing, never fail a
 	// right run. No event marks "the loop ticked again".
@@ -47,8 +45,6 @@ var wallAllowed = map[string]int{
 	// test yet; the 5 s margin is the one timing risk left on this list.
 	"cmd/agentbus/lease_xprocess_integration_test.go": 1,
 	// Measures and logs, decides nothing.
-	"isolation/cost_test.go":      1,
-	"isolation/isolation_test.go": 5,
 	// A lower bound: the take waited at least what it was asked. Slowness
 	// only makes it longer.
 	"jobs/jobs_test.go": 1,

@@ -180,23 +180,16 @@ func waitClosedN(t *testing.T, svc *service, session string, n int) []runEvent {
 // turn between two of postTurn's polls, and the reply then says finished.
 func startRun(t *testing.T, svc *service, tok, agent, stdout string) (string, string) {
 	t.Helper()
-	return startRunIn(t, svc, tok, agent, stdout, true)
+	return startRunIn(t, svc, tok, agent, stdout)
 }
 
-// startRunDirect is startRun in a Direct session: for a test of how the
-// person's rules reach a harness, which a Copy session has none of.
-func startRunDirect(t *testing.T, svc *service, tok, agent, stdout string) (string, string) {
-	t.Helper()
-	return startRunIn(t, svc, tok, agent, stdout, false)
-}
-
-func startRunIn(t *testing.T, svc *service, tok, agent, stdout string, isolate bool) (string, string) {
+func startRunIn(t *testing.T, svc *service, tok, agent, stdout string) (string, string) {
 	t.Helper()
 	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", stdout)
 	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	release := filepath.Join(t.TempDir(), "release")
 	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
-	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "isolate": isolate, "prompt": "one"})
+	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "prompt": "one"})
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +305,8 @@ func TestRunStoresResumeIDAndNothingElseFromStdout(t *testing.T) {
 	tok := readToken(t, home)
 	for _, tc := range []struct{ agent, stdout, want string }{
 		// A noise line first, and a line of another type with its own
-		// session_id after the result.
+		// session_id after the result. These turns run in no box, so claude
+		// saves its session (in one it saves none: the test below).
 		{"claude", "warming up\n" + claudeResultA + `{"type":"assistant","session_id":"not-the-result"}` + "\n", idA},
 		{"codex", codexEventsA, codexIDA},
 		{"claude", "no json here\n", ""},
@@ -341,35 +335,42 @@ func TestRunStoresResumeIDAndNothingElseFromStdout(t *testing.T) {
 func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
+	boxed := map[string]string{}
+	for _, h := range []string{"claude", "codex"} {
+		code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Boxed " + h, "harness": h, "access": "subscription"})
+		if code != http.StatusCreated {
+			t.Fatalf("save the boxed %s: %d %v", h, code, ag)
+		}
+		boxed[h] = ag["id"].(string)
+	}
 	for _, tc := range []struct {
 		agent, first, firstID string
 		readOnly              any
 		model                 string
 		want                  string // BASE is the session's base URL, ID the first resume id
 	}{
-		// A Copy session (the default): no permission rules, so the tool
-		// server is on and subagents are allowed, and each harness's own
-		// sandbox is off inside AgentBus's wall.
+		// In the box: no permission rules, so the tool server is on and
+		// subagents are allowed, and each harness's own sandbox is off inside
+		// AgentBus's wall.
 		{"claude", claudeResultA, idA, nil, "haiku",
-			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --no-session-persistence --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop --model haiku -- TEXT--next"},
 		// Read-only turns retired (B12): read_only is accepted and ignored, so
 		// true gets the same normal args as the default.
 		{"claude", claudeResultA, idA, true, "haiku",
-			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --no-session-persistence --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop --model haiku -- TEXT--next"},
 		{"claude", claudeResultA, idA, false, "",
-			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --no-session-persistence --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage,Monitor,TaskOutput,TaskStop -- TEXT--next"},
 		{"codex", codexEventsA, codexIDA, nil, "",
-			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.NAME.url=TOOLS -c mcp_servers.NAME.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" -c mcp_servers.agentbus.enabled=true --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
 		{"codex", codexEventsA, codexIDA, true, "",
-			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.NAME.url=TOOLS -c mcp_servers.NAME.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" -c mcp_servers.agentbus.enabled=true --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
 		{"codex", codexEventsA, codexIDA, false, "gpt-5.5",
-			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.NAME.url=TOOLS -c mcp_servers.NAME.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json --model gpt-5.5 -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" -c mcp_servers.agentbus.enabled=true --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json --model gpt-5.5 -- ID --next`},
 	} {
 		name := tc.agent + " read_only " + strings.TrimSpace(strings.ReplaceAll(jsonOf(tc.readOnly), "null", "default"))
-		id, base := startRun(t, svc, tok, tc.agent, tc.first)
+		id, base := startRun(t, svc, tok, boxed[tc.agent], tc.first)
 		if !snapSession(t, svc, tok, id)["resumable"].(bool) {
 			t.Fatalf("%s: a closed run with a resume_id is not resumable", name)
 		}
@@ -401,8 +402,10 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		}
 		// The reply names the turn's message too (0.6.14): control's id.
 		msg, _ := out["message"].(string)
-		if strings.HasSuffix(base, "/t/"+next) || !strings.HasPrefix(msg, "m_") ||
-			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"working"`+again+`,"message":"`+msg+`"}` ||
+		// And the workspace it runs in, the session's own (0.7.6).
+		ws, _ := snapSession(t, svc, tok, id)["workspace"].(string)
+		if ws == "" || strings.HasSuffix(base, "/t/"+next) || !strings.HasPrefix(msg, "m_") ||
+			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","workspace":"`+ws+`","state":"working"`+again+`,"message":"`+msg+`"}` ||
 			out["base_url"] != session+"/t/"+next {
 			t.Fatalf("%s: %s, want 202 with the same id, a new turn, and the session's base URL with it", name, raw)
 		}
@@ -411,12 +414,26 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		closed := waitClosedN(t, svc, id, 2)
-		if c := closed[1]; c.ExitCode == nil || *c.ExitCode != 4 || c.ResumeID != idB || c.Hold == "" || c.Hold == closed[0].Hold {
-			t.Fatalf("%s: second run.ended %+v, want exit 4, resume_id %s, a new hold", name, c, idB)
+		// Claude saves no session in the box, so it leaves no id (#877).
+		wantID := idB
+		if tc.agent == "claude" {
+			wantID = ""
+		}
+		if c := closed[1]; c.ExitCode == nil || *c.ExitCode != 4 || c.ResumeID != wantID || c.Hold == "" || c.Hold == closed[0].Hold {
+			t.Fatalf("%s: second run.ended %+v, want exit 4, resume_id %q, a new hold", name, c, wantID)
 		}
 		r := readReport(t, report)
 		want := strings.ReplaceAll(strings.ReplaceAll(tc.want, "BASE", base), "ID", tc.firstID)
-		if got := argsOf(t, r.Args, id); got != want {
+		got := argsOf(t, r.Args, id)
+		if tc.agent == "claude" {
+			// The earlier turn, as text above the new message.
+			from, to := strings.Index(got, "[AgentBus: this conversation's earlier turns"), strings.LastIndex(got, "--next")
+			if from < 0 || to < from || !strings.Contains(got[from:to], "the person to Boxed claude ---\none\n") {
+				t.Fatalf("%s: args %q do not carry the earlier turn as text", name, got)
+			}
+			got = got[:from] + "TEXT" + got[to:]
+		}
+		if got != want {
 			t.Errorf("%s: args %q\nwant %q", name, got, want)
 		}
 		if tc.agent == "claude" {
@@ -428,15 +445,13 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		if strings.Contains(strings.Join(r.Env, "\n")+strings.Join(r.Args, "\n"), tok) {
 			t.Fatal("the token reached the child")
 		}
-		// Each turn's job ends only once its turn.changed is in the record,
-		// and the next turn's job starts only after: the order is fixed.
 		waitEnded(t, svc, next)
 		var kinds []string
 		for _, e := range runEvents(t, svc.store, id) {
 			kinds = append(kinds, e.Kind)
 		}
-		if got := strings.Join(kinds, " "); got != "session.created session.agent run.started turn.started context.added run.ended turn.changed "+
-			"run.started turn.started context.added run.ended turn.changed" {
+		if got := strings.Join(kinds, " "); got != "session.created session.agent run.started turn.started context.added run.ended "+
+			"run.started turn.started context.added run.ended" {
 			t.Fatalf("%s: events %s", name, got)
 		}
 		ownEnv(t).Setenv("ABTEST_FAKE_OUT", "")
@@ -571,7 +586,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 
 	// Body refusals, as runs.
 	const badPrompt = "prompt must be from 1 byte to 256 KiB, with no NUL byte"
-	const badBody = "the body must be one JSON object with session, or folder or folder_ref (and optionally on), with agent and prompt, and optionally model and idempotency_key, at most 2 MiB"
+	const badBody = "the body must be one JSON object with prompt, and with agent or session, or with command alone, and optionally folder or folder_ref (and on), report, model and idempotency_key, at most 2 MiB"
 	for _, tc := range []struct {
 		name string
 		body string

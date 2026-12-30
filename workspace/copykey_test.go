@@ -11,20 +11,12 @@ import (
 )
 
 // A copy key is made in few places, each named here with why: KeyOf from a
-// job's workspace and session, ParseKey from where a key was stored. A new
-// place fails this test; the list only shrinks.
+// job's workspace and session. A new place fails this test; the list only shrinks.
 func TestCopyKeyIsBuiltInTwoPlaces(t *testing.T) {
 	allowed := map[string]map[string]string{
 		"KeyOf": {
 			"queue/queue.go":      "queue.CopyKey, the same rule for control's copies table",
 			"runner/lifecycle.go": "copyKeyOf: a job's copy",
-			"runner/runner.go":    "the retired clean: a session that is its own workspace",
-		},
-		"ParseKey": {
-			"isolation/isolation.go": "a copy's record, as Load reads it",
-			"isolation/parts.go":     "a copy's record, as Parts reads it",
-			"isolation/clear.go":     "a temp folder outside, named by its key",
-			"runner/lifecycle.go":    "the runner's records of use and markers, named by their key",
 		},
 	}
 	used := map[string]bool{}

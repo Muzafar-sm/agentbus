@@ -47,8 +47,8 @@ func TestJobsStampFolderUse(t *testing.T) {
 		{"turn", queue.Job{Kind: queue.KindTurn, Spec: queue.Spec{FolderRef: one, Machine: mine}}, []string{one}, true},
 		{"copy of several folders", queue.Job{Kind: queue.KindTurn, Spec: queue.Spec{Machine: mine,
 			Folders: []workspace.Place{{Name: "a", Ref: one}, {Name: "b", Ref: two}}}}, []string{one, two}, true},
-		{"apply", queue.Job{Kind: queue.KindApply, Spec: queue.Spec{FolderRef: two, Machine: mine}}, []string{two}, true},
-		{"close", queue.Job{Kind: queue.KindClose, Spec: queue.Spec{FolderRef: one, Machine: mine}}, []string{one}, false},
+		{"command", queue.Job{Kind: queue.KindExec, Spec: queue.Spec{FolderRef: two, Machine: mine}}, []string{two}, true},
+		{"removal", queue.Job{Kind: queue.KindRemove, Spec: queue.Spec{FolderRef: one, Machine: mine}}, []string{one}, false},
 		{"another machine", queue.Job{Kind: queue.KindTurn, Spec: queue.Spec{FolderRef: one, Machine: "con_0000000000000000"}}, []string{one}, false},
 	}
 	for _, c := range cases {

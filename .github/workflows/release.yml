@@ -47,7 +47,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # A snapshot is versioned after the last tag, and packs that tag's cockpit.
+      # A snapshot is versioned after the last tag.
       - name: Check the tag
         id: tag
         env:
@@ -106,11 +106,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # A dry run packs the registry's main: the registry is tagged only
-      # for a release.
+      # A dry run packs the cockpit's main and the registry's: both are tagged
+      # only for a release. With the last tag's cockpit a trial build showed
+      # the last release's pages (2026-12-24).
       - uses: ./.github/actions/release-prep
         with:
-          tag: ${{ needs.tag.outputs.tag }}
+          cockpit: ${{ needs.tag.outputs.snapshot == 'true' && 'main' || needs.tag.outputs.tag }}
           registry: ${{ needs.tag.outputs.snapshot == 'true' && 'main' || needs.tag.outputs.tag }}
 
       - name: Get goreleaser

@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,8 @@ import (
 //
 //   - a session AgentBus did not make (Request.Made false) ends the turn
 //     with the fixed reason, before anything runs;
+//   - so does one with a resume id, when the turn runs in the box and its agent
+//     keeps no session there: the vendor's session cannot be carried on;
 //   - a shell turn there still runs: it takes no history;
 //   - a session AgentBus made takes the turn, and its turn.started says no
 //     continuity, never transcript with no text (it said transcript before).
@@ -64,6 +67,22 @@ func TestNextTurnWithNoResumeIDAndNoText(t *testing.T) {
 	var rf *engine.Refusal
 	if !errors.As(err, &rf) || !strings.Contains(rf.Msg, "started from a terminal, not by AgentBus") {
 		t.Fatalf("a turn of a session AgentBus did not make, with no resume id: %v, want the reason", err)
+	}
+
+	for i, name := range []string{"claude", "opencode"} {
+		s, hold := fmt.Sprintf("s_box%d", i), fmt.Sprintf("hold_box%d", i)
+		for _, ev := range []event.Event{
+			{ID: "evt_a" + s, Kind: event.RunStarted, Time: now, Session: s, Hold: hold, Harness: name, Folder: folder},
+			{ID: "evt_b" + s, Kind: event.RunEnded, Time: now, Session: s, Hold: hold, ExitCode: &code, ResumeID: "0b5b9a7e-1111-4222-8333-444455556666"},
+		} {
+			if _, _, err := st.Append(ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := eng.Start(engine.Request{Session: s, Turn: "t_box" + name + u, Harness: name, Prompt: "hi", Boxed: true})
+		if !errors.As(err, &rf) || !strings.Contains(rf.Msg, "cannot be continued in the box") {
+			t.Fatalf("a boxed %s turn of a session begun in a terminal: %v, want the reason", name, err)
+		}
 	}
 
 	sh, err := eng.Start(engine.Request{Session: "s1", Turn: "t_sh" + u, Harness: "shell", Access: "none", Prompt: "true"})

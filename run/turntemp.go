@@ -867,9 +867,11 @@ func removeIn(r *os.Root, name string, logf func(string, ...any)) error {
 var removeStep = func(string) {}
 
 // openUp makes the folder name in r, and every folder in it, writable by
-// its owner, each by a handle of its own (stepDown). A folder that cannot
-// be opened, as one with no read or search mode, is left as it is and
-// logged: its mode is never changed by name.
+// its owner, each by a handle of its own (stepDown). One no handle opens, as
+// a folder with no read or search mode, is made its owner's by its name in r
+// first: Root.Chmod follows a link only inside r, so a link swapped in for it
+// changes the mode of something else in r, at most. One that still cannot be
+// opened is left as it is and logged.
 func openUp(r *os.Root, name string, logf func(string, ...any)) {
 	fi, err := r.Lstat(name)
 	if err != nil || !fi.IsDir() {
@@ -877,6 +879,10 @@ func openUp(r *os.Root, name string, logf func(string, ...any)) {
 	}
 	removeStep(name)
 	sub, _, err := stepDown(r, name)
+	if errors.Is(err, fs.ErrPermission) {
+		_ = r.Chmod(name, 0o700)
+		sub, _, err = stepDown(r, name)
+	}
 	if err != nil {
 		if logf != nil {
 			logf("run.temp_left reason=%q", "a folder in a turn's temp folder could not be opened")

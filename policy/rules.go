@@ -1,12 +1,19 @@
 package policy
 
-// A policy's rules, as a policy package's spec holds them and its check reads
-// them (DESIGN_policy_on_keys.md, section 3). Nothing decides by them yet:
-// 0.7.3's third slice adds Decide and puts them on a key.
+// A policy's lines, as a key and a policy package hold them, and the check
+// of their shape (DESIGN_policy.md, section 3). Decide decides by them.
+//
+// Two outcomes, and no third. A shape that cannot be read (a field that does
+// not exist, an empty on, an object with no type) is refused. A line that
+// names something AgentBus does not know (an action, a type, an agent that
+// does not exist yet) is kept, with a warning (Warnings), and matches nothing
+// until it exists.
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
-	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,45 +21,69 @@ import (
 	"unicode/utf8"
 )
 
-// Rule names an action and, if wanted, a resource: an allow lets it, a
-// forbid refuses it.
+// Rule is one line: an action and, if wanted, an object. An allow line keeps
+// it, a forbid line takes it away.
 type Rule struct {
 	// Action is a level's word (read, write, delete, send, permissions), an
-	// action of the vocabulary (an op such as startTurn, or checkFolder), or
-	// a tool's call: tool:read, tool:write, tool:send or tool:delete.
-	Action string `json:"action" doc:"A level (read, write, delete, send or permissions), an operation's name such as startTurn, or an outside tool's call: tool:read, tool:write, tool:send or tool:delete."`
-	// On is the resource, Type::name; a trailing * matches a prefix. Empty
-	// is absent, any resource: a rule read from a tree (SpecOf) that holds on
-	// empty is refused, so "" never reaches here from a file or a with.
-	On string `json:"on,omitempty" doc:"The resource, Type::name, with Type one of Agent, Session, Turn, Workspace, Key, Tool and Model, and name what that type's own names allow; only a trailing * matches a prefix, such as Tool::github_*. Absent: any resource. Present, it is never empty."`
-	// Except lists what the rule skips: resources, or, for a rule on a
-	// level, action names filed under that level.
-	Except []string `json:"except,omitempty" doc:"What the rule skips: resources, or, when action is a level, names of actions under that level, such as createAgent under permissions."`
+	// action of the vocabulary (such as startTurn), or use.
+	Action string `json:"action" doc:"A level (read, write, delete, send or permissions), which covers every action filed under it, or one action: an operation's name such as startTurn, or use, a call of an integration's tool, filed under the level of the call."`
+	// On is the object, Type::name. Empty is absent, any object: an on that
+	// is present and empty is refused (SpecOf), so "" never comes from one.
+	On string `json:"on,omitempty" doc:"The object, Type::name, with Type one of Agent, Session, Key, Integration, Model, Folder, Box and Automation. An agent, an integration, a model and an automation are named by name, a session by its id, a key by its id or its name. In a name * matches any run of characters but /, and ** any run. Absent: any object, and the only way to name what has no type (settings, runners, tools, secrets, workspaces). A line on a session holds for everything in it. A name that does not exist yet is kept and matches nothing until it does."`
+	// Except lists what the line skips: objects, or, for a line on a level,
+	// action names filed under it.
+	Except []string `json:"except,omitempty" doc:"What the line skips: objects (Type::name), or, when action is a level, names of actions under it, such as createAgent under permissions."`
 }
 
-// Budget is a spending limit: limit_usd per request tree or per calendar
-// month (UTC).
-type Budget struct {
-	LimitUSD float64 `json:"limit_usd" doc:"The most it may spend, in US dollars, more than 0."`
-	Per      string  `json:"per" doc:"tree: one request tree. month: every turn under the key and the keys made from it, in the calendar month (UTC)."`
-}
-
-// Spec is a policy's rules: what it allows, what it forbids, and its budget.
-// An absent or empty allow allows nothing, and a forbid wins over an allow.
+// Spec is a policy: a key's own narrowing of what the key above it holds. It is
+// lines and nothing else (his word, 2026-12-24).
+//
+// Allow has three states, kept apart in Go (nil, empty, lines), in JSON
+// (absent, [], lines), in the store and on the API: absent, the key keeps
+// every line of its parent; [], it allows nothing; lines, it keeps only
+// these. omitzero leaves out a nil list alone, where omitempty would leave
+// out [] too and make it absent.
 type Spec struct {
-	Allow  []Rule  `json:"allow,omitempty" doc:"The rules it allows. Absent or empty: it allows nothing."`
-	Forbid []Rule  `json:"forbid,omitempty" doc:"The rules it forbids; a forbid wins over an allow."`
-	Budget *Budget `json:"budget,omitempty" doc:"Its spending limit. Absent: none of its own."`
+	Allow  []Rule `json:"allow,omitzero" doc:"The lines the key keeps. Absent: every line of the key above it. Present: only these. An empty list: the key allows nothing, which is not the same as absent."`
+	Forbid []Rule `json:"forbid,omitempty" doc:"The lines the key loses. A forbid wins over an allow."`
 }
 
-// The budget's periods.
-const (
-	PerTree  = "tree"
-	PerMonth = "month"
-)
+// UnmarshalJSON reads a policy with the check a request's gets (SpecOf), so
+// what is stored, a key's own lines and those a turn started with, means what a
+// sent one means or nothing at all: a null line, an unknown field or an empty
+// on is no policy, never a line that takes nothing away. What a line names is
+// not asked, as there.
+func (s *Spec) UnmarshalJSON(b []byte) error {
+	var tree map[string]any
+	if err := json.Unmarshal(b, &tree); err != nil || tree == nil {
+		return errNoPolicy
+	}
+	read, r := SpecOf(tree)
+	if r != nil {
+		return errNoPolicy
+	}
+	*s = read
+	return nil
+}
 
-// Refusal is why a policy's rules are refused: the field, such as
-// allow[1].on, and what is wrong with it, in fixed words.
+// errNoPolicy: text that is no policy, in fixed words.
+var errNoPolicy = errors.New("policy: not a policy's JSON")
+
+// Clone is s with lists of its own.
+func (s Spec) Clone() Spec {
+	lines := func(in []Rule) []Rule {
+		out := slices.Clone(in)
+		for i := range out {
+			out[i].Except = slices.Clone(out[i].Except)
+		}
+		return out
+	}
+	s.Allow, s.Forbid = lines(s.Allow), lines(s.Forbid)
+	return s
+}
+
+// Refusal is why a policy is refused: the field, such as allow[1].on, and
+// what is wrong with it, in fixed words.
 type Refusal struct {
 	Field string
 	Why   string
@@ -72,117 +103,101 @@ func refuse(field, why string, args ...any) *Refusal {
 	return &Refusal{Field: field, Why: why}
 }
 
-// specFields are the fields of a policy's rules.
-var specFields = []string{"allow", "forbid", "budget"}
+// specFields are the fields of a policy.
+var specFields = []string{"allow", "forbid"}
 
-// NameCheck says what is wrong with name as a name of resource type typ,
-// such as a saved agent's name for Agent, or "". It is each type's own check
-// (packages.ResourceName); policy imports nothing, so it is handed in. It is
-// asked only of a whole name, never of a prefix before a trailing *.
-type NameCheck func(typ, name string) string
-
-// SpecOf checks a policy's rules read as a plain tree (objects as
-// map[string]any, lists as []any, strings, and numbers as int or float64,
-// as YAML or JSON decodes them) and makes them. Every refusal names its
-// field and what is wrong, such as an unknown level, action or resource.
-// names checks each resource's name by its type.
-func SpecOf(tree map[string]any, names NameCheck) (Spec, *Refusal) {
-	for _, k := range sortedKeys(tree) {
-		if !contains(specFields, k) {
-			return Spec{}, refuse(k, "is not a field of a policy (allow, forbid, budget)")
-		}
+// SpecOf reads a policy from a plain tree (objects as map[string]any, lists
+// as []any, and strings, as YAML or JSON decodes them). Every refusal names its field and what is wrong. What the lines
+// name is not asked here: Warnings says what is unknown.
+func SpecOf(tree map[string]any) (Spec, *Refusal) {
+	if r := onlyFields(tree, "", specFields, "a policy"); r != nil {
+		return Spec{}, r
 	}
 	if r := noNulls(tree, "", specFields); r != nil {
 		return Spec{}, r
 	}
 	var s Spec
 	var r *Refusal
-	if s.Allow, r = rulesOf(tree["allow"], "allow", names); r != nil {
+	if s.Allow, r = rulesOf(tree["allow"], "allow"); r != nil {
 		return Spec{}, r
 	}
-	if s.Forbid, r = rulesOf(tree["forbid"], "forbid", names); r != nil {
-		return Spec{}, r
-	}
-	if s.Budget, r = budgetOf(tree["budget"]); r != nil {
+	if s.Forbid, r = rulesOf(tree["forbid"], "forbid"); r != nil {
 		return Spec{}, r
 	}
 	return s, nil
 }
 
-// Check is SpecOf for rules already made, such as a decoded request's. An
-// empty On there is absent: a request read as a tree refuses one first.
-func (s Spec) Check(names NameCheck) *Refusal {
-	for _, list := range []struct {
-		name  string
-		rules []Rule
-	}{{"allow", s.Allow}, {"forbid", s.Forbid}} {
+// Check is SpecOf's check for a policy already made in code. An empty On
+// there is absent.
+func (s Spec) Check() *Refusal {
+	for _, list := range s.lists() {
 		for i, rule := range list.rules {
-			if r := rule.check(list.name+"["+strconv.Itoa(i)+"]", names); r != nil {
+			if r := rule.check(list.name + "[" + strconv.Itoa(i) + "]"); r != nil {
 				return r
 			}
 		}
 	}
-	if s.Budget != nil {
-		return s.Budget.check()
-	}
 	return nil
 }
 
-func rulesOf(v any, field string, names NameCheck) ([]Rule, *Refusal) {
+type namedRules struct {
+	name  string
+	rules []Rule
+}
+
+func (s Spec) lists() []namedRules { return []namedRules{{"allow", s.Allow}, {"forbid", s.Forbid}} }
+
+// rulesOf reads a list of lines: nil when v is absent, an empty list when it
+// is one.
+func rulesOf(v any, field string) ([]Rule, *Refusal) {
 	if v == nil {
 		return nil, nil
 	}
 	list, ok := v.([]any)
 	if !ok {
-		return nil, refuse(field, "must be a list of rules, each with action and optionally on and except")
+		return nil, refuse(field, "must be a list of lines, each with action and optionally on and except")
 	}
 	out := make([]Rule, 0, len(list))
 	for i, e := range list {
 		f := field + "[" + strconv.Itoa(i) + "]"
 		m, ok := e.(map[string]any)
 		if !ok {
-			return nil, refuse(f, "must be a rule: an object with action and optionally on and except")
+			return nil, refuse(f, "must be a line: an object with action and optionally on and except")
 		}
-		for _, k := range sortedKeys(m) {
-			if !contains([]string{"action", "on", "except"}, k) {
-				return nil, refuse(f+"."+k, "is not a field of a rule (action, on, except)")
-			}
+		if r := onlyFields(m, f+".", []string{"action", "on", "except"}, "a line"); r != nil {
+			return nil, r
 		}
 		if r := noNulls(m, f+".", []string{"on", "except"}); r != nil {
 			return nil, r
 		}
 		var rule Rule
-		a, ok := m["action"].(string)
-		if !ok {
-			return nil, refuse(f+".action", "is required: a level, an operation's name or a tool's call, as a string")
+		if rule.Action, ok = m["action"].(string); !ok {
+			return nil, refuse(f+".action", "is required: a level, an operation's name or use, as a string")
 		}
-		rule.Action = a
-		if on, present := m["on"]; present && on != nil {
-			s, ok := on.(string)
-			if !ok {
-				return nil, refuse(f+".on", "must be a resource, Type::name, as a string")
+		if on, present := m["on"]; present {
+			if rule.On, ok = on.(string); !ok {
+				return nil, refuse(f+".on", "must be an object, Type::name, as a string")
 			}
-			if s == "" {
-				// Read as absent it would match any resource: an allow, or
-				// an input left empty, would widen to everything.
-				return nil, refuse(f+".on", "is empty: leave on out for any resource, or name one, Type::name")
+			if rule.On == "" {
+				// Read as absent it would match any object: an allow, or an
+				// input left empty, would widen to everything.
+				return nil, refuse(f+".on", "is empty: leave on out for any object, or name one, Type::name")
 			}
-			rule.On = s
 		}
-		if ex, present := m["except"]; present && ex != nil {
+		if ex, present := m["except"]; present {
 			l, ok := ex.([]any)
 			if !ok {
-				return nil, refuse(f+".except", "must be a list of resources or action names")
+				return nil, refuse(f+".except", "must be a list of objects or action names")
 			}
 			for j, x := range l {
 				s, ok := x.(string)
 				if !ok {
-					return nil, refuse(f+".except["+strconv.Itoa(j)+"]", "must be a resource or an action name, as a string")
+					return nil, refuse(f+".except["+strconv.Itoa(j)+"]", "must be an object or an action name, as a string")
 				}
 				rule.Except = append(rule.Except, s)
 			}
 		}
-		if r := rule.check(f, names); r != nil {
+		if r := rule.check(f); r != nil {
 			return nil, r
 		}
 		out = append(out, rule)
@@ -190,75 +205,146 @@ func rulesOf(v any, field string, names NameCheck) ([]Rule, *Refusal) {
 	return out, nil
 }
 
-// check refuses a rule that names an unknown level, action or resource.
-func (rule Rule) check(field string, names NameCheck) *Refusal {
-	level, ok := ActionLevel(rule.Action)
-	if !ok {
-		return refuse(field+".action", "%s is no level, action or tool call: a level is read, write, delete, send or permissions, an action is an operation's name such as startTurn, and a tool call is tool:read, tool:write, tool:send or tool:delete", strconv.Quote(rule.Action))
+// check refuses a line whose text has no readable shape.
+func (rule Rule) check(field string) *Refusal {
+	if why := badText(rule.Action); why != "" {
+		return refuse(field+".action", "%s", why)
 	}
-	tool := strings.HasPrefix(rule.Action, toolPrefix)
 	if rule.On != "" {
-		if r := checkResource(rule.On, field+".on", names); r != nil {
+		if r := checkObject(rule.On, field+".on"); r != nil {
 			return r
 		}
-		if tool && !strings.HasPrefix(rule.On, "Tool::") {
-			return refuse(field+".on", "%s is no tool: a tool's call takes a resource Tool::name", strconv.Quote(rule.On))
-		}
 	}
-	_, isLevel := LevelOf(rule.Action)
 	for j, x := range rule.Except {
 		f := field + ".except[" + strconv.Itoa(j) + "]"
-		if strings.Contains(x, "::") {
-			if r := checkResource(x, f, names); r != nil {
+		if why := badText(x); why != "" {
+			return refuse(f, "%s", why)
+		}
+		if isObject(x) {
+			if r := checkObject(x, f); r != nil {
 				return r
 			}
-			if tool && !strings.HasPrefix(x, "Tool::") {
-				return refuse(f, "%s is no tool: a tool's call skips only resources Tool::name", strconv.Quote(x))
-			}
-			continue
-		}
-		l, ok := actions[x]
-		switch {
-		case !ok:
-			return refuse(f, "%s is no resource (Type::name) and no action's name", strconv.Quote(x))
-		case !isLevel:
-			return refuse(f, "%s is an action's name, and only a rule on a level skips actions; this rule's action is %s", strconv.Quote(x), rule.Action)
-		case l != level:
-			return refuse(f, "%s is under %s, not under this rule's level, %s", strconv.Quote(x), l, level)
 		}
 	}
 	return nil
 }
 
-// checkResource refuses s unless it is Type::name of a known type, whose
-// name is no pattern but a trailing *, and fits the type's own names: a whole
-// name by names, a prefix before * by text alone.
-func checkResource(s, field string, names NameCheck) *Refusal {
-	typ, name, ok := strings.Cut(s, "::")
-	if !ok {
-		return refuse(field, "%s is no resource: a resource is Type::name, such as Tool::github_*", strconv.Quote(s))
-	}
-	if !contains(ResourceTypes, typ) {
-		return refuse(field, "%s names no known type of resource: the types are %s", strconv.Quote(typ), strings.Join(ResourceTypes, ", "))
-	}
-	prefix, pattern := strings.CutSuffix(name, "*")
+func badText(s string) string {
 	switch {
-	case name == "":
-		return refuse(field, "names no %s: the name after %s:: is empty", strings.ToLower(typ), typ)
-	case strings.Contains(prefix, "*"):
-		return refuse(field, "%s holds * other than as its last character: only a trailing * matches, a prefix", strconv.Quote(name))
-	case !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl):
-		return refuse(field, "%s holds a control character", strconv.Quote(name))
-	case strings.TrimLeftFunc(name, unicode.IsSpace) != name:
-		return refuse(field, "%s starts with a space", strconv.Quote(name))
-	case pattern:
-		return nil
-	case strings.TrimRightFunc(name, unicode.IsSpace) != name:
-		return refuse(field, "%s ends with a space", strconv.Quote(name))
+	case s == "":
+		return "is empty"
+	case !utf8.ValidString(s) || strings.ContainsFunc(s, unicode.IsControl):
+		return "holds a character that cannot be read"
 	}
-	if names != nil {
-		if why := names(typ, name); why != "" {
-			return refuse(field, "%s is no %s's name: %s", strconv.Quote(name), strings.ToLower(typ), why)
+	return ""
+}
+
+// checkObject refuses s unless it is written Type::name.
+func checkObject(s, field string) *Refusal {
+	if why := badText(s); why != "" {
+		return refuse(field, "%s", why)
+	}
+	if !isObject(s) {
+		return refuse(field, "%s names no type: an object is Type::name, such as Agent::Reviewer", strconv.Quote(s))
+	}
+	if typ, name := split(s); typ == "" || name == "" {
+		return refuse(field, "%s needs a type and a name, Type::name", strconv.Quote(s))
+	}
+	return nil
+}
+
+// Exists says whether the object of type typ named name exists. sure is
+// false when it cannot tell; then nothing is said of it.
+type Exists func(typ, name string) (exists, sure bool)
+
+// Warnings says, in fixed words and by field, what of s matches nothing now:
+// an action, a type or an object AgentBus does not know, and what this
+// release keeps but does not apply yet. exists may be nil: then no object is
+// looked up.
+func (s Spec) Warnings(exists Exists) []string {
+	var out []string
+	warn := func(field, why string) { out = append(out, field+": "+why) }
+	object := func(action, field, x string) {
+		typ, name := split(x)
+		switch {
+		case !slices.Contains(ResourceTypes, typ):
+			warn(field, strconv.Quote(typ)+" is no type AgentBus knows ("+strings.Join(ResourceTypes, ", ")+"); it matches nothing")
+		case typ == Integration && !onIntegration(action):
+			warn(field, action+" is decided on no Integration: use, a level, createIntegration, refreshIntegration and removeIntegration are; the line is kept and not applied")
+		case typ == Integration && (action == "createIntegration" || action == Permissions.String()): // for one not added yet too
+		case typ == Box:
+			if !matches(x, Named(Box, BoxNone)) {
+				warn(field, "the only box a line names is "+Named(Box, BoxNone)+"; it matches nothing")
+			}
+		case typ == Model || typ == Folder:
+			warn(field, "this release decides nothing on "+typ+" yet; it is kept and not applied")
+		case hasStar(parts(name, true)) || exists == nil:
+		default:
+			if is, sure := exists(typ, name); sure && !is {
+				warn(field, "no "+strings.ToLower(typ)+" is named "+strconv.Quote(name)+" yet; it matches nothing until there is one")
+			}
+		}
+	}
+	for _, list := range s.lists() {
+		for i, r := range list.rules {
+			f := list.name + "[" + strconv.Itoa(i) + "]"
+			if !knownAction(r.Action) {
+				warn(f+".action", strconv.Quote(r.Action)+" is no action AgentBus knows; the line matches nothing")
+			}
+			if r.On != "" {
+				object(r.Action, f+".on", r.On)
+			}
+			level, isLevel := LevelOf(r.Action)
+			for j, x := range r.Except {
+				fx := f + ".except[" + strconv.Itoa(j) + "]"
+				if isObject(x) {
+					object(r.Action, fx, x)
+					continue
+				}
+				l, known := actions[x]
+				switch {
+				case x == Use && isLevel && level != Permissions:
+				case !known:
+					warn(fx, strconv.Quote(x)+" is no action AgentBus knows; it skips nothing")
+				case !isLevel || l != level:
+					warn(fx, x+" is not an action under "+r.Action+"; it skips nothing")
+				}
+			}
+		}
+	}
+	return out
+}
+
+// onIntegration says some call asks action, or an action filed under it, on an
+// integration.
+func onIntegration(action string) bool {
+	_, level := LevelOf(action)
+	return level || action == Use || action == "createIntegration" || action == "refreshIntegration" || action == "removeIntegration"
+}
+
+// Naming are the lines of s, as text (forbid startTurn on Agent::X), that
+// name the object of type typ named name itself, not by a pattern.
+func (s Spec) Naming(typ, name string) []string {
+	is := func(x string) bool {
+		t, n := split(x)
+		return isObject(x) && t == typ && n == name
+	}
+	var out []string
+	for _, list := range s.lists() {
+		for _, r := range list.rules {
+			if is(r.On) || slices.ContainsFunc(r.Except, is) {
+				out = append(out, list.name+" "+r.String())
+			}
+		}
+	}
+	return out
+}
+
+// onlyFields refuses a key of m that is none of fields.
+func onlyFields(m map[string]any, prefix string, fields []string, of string) *Refusal {
+	for _, k := range sortedKeys(m) {
+		if !slices.Contains(fields, k) {
+			return refuse(prefix+k, "is not a field of "+of+" ("+strings.Join(fields, ", ")+")")
 		}
 	}
 	return nil
@@ -266,48 +352,13 @@ func checkResource(s, field string, names NameCheck) *Refusal {
 
 // noNulls refuses each of keys that m holds as null (YAML's "on:" with
 // nothing after it): a key that is present must hold a value. Read as
-// absent, a null on would match any resource. prefix starts each field.
+// absent, a null on would match any object, and a null allow would keep
+// every line. prefix starts each field.
 func noNulls(m map[string]any, prefix string, keys []string) *Refusal {
 	for _, k := range keys {
 		if v, present := m[k]; present && v == nil {
 			return refuse(prefix+k, "is present with no value: leave the field out, or give it one")
 		}
-	}
-	return nil
-}
-
-func budgetOf(v any) (*Budget, *Refusal) {
-	if v == nil {
-		return nil, nil
-	}
-	m, ok := v.(map[string]any)
-	if !ok {
-		return nil, refuse("budget", "must be an object with limit_usd and per")
-	}
-	for _, k := range sortedKeys(m) {
-		if !contains([]string{"limit_usd", "per"}, k) {
-			return nil, refuse("budget."+k, "is not a field of a budget (limit_usd, per)")
-		}
-	}
-	b := &Budget{}
-	switch n := m["limit_usd"].(type) {
-	case int:
-		b.LimitUSD = float64(n)
-	case float64:
-		b.LimitUSD = n
-	default:
-		return nil, refuse("budget.limit_usd", "is required: a number of US dollars, more than 0")
-	}
-	b.Per, _ = m["per"].(string)
-	return b, b.check()
-}
-
-func (b Budget) check() *Refusal {
-	if !(b.LimitUSD > 0) || math.IsInf(b.LimitUSD, 0) {
-		return refuse("budget.limit_usd", "must be a number of US dollars, more than 0")
-	}
-	if b.Per != PerTree && b.Per != PerMonth {
-		return refuse("budget.per", "must be tree or month")
 	}
 	return nil
 }
@@ -319,13 +370,4 @@ func sortedKeys(m map[string]any) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func contains(list []string, s string) bool {
-	for _, e := range list {
-		if e == s {
-			return true
-		}
-	}
-	return false
 }

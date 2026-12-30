@@ -40,7 +40,9 @@ func (s *Store) identify(x execer, e *event.Event) error {
 		// its start from the job (jobs/record.go): every event of the turn
 		// names them, a call control's relay stored too, and none keeps a
 		// sender's own.
-		e.KeyID, e.KeyName, e.Policy = seed.KeyID, seed.KeyName, seed.Policy
+		// The cockpit sign-in it was asked through is named beside its key.
+		e.KeyID, e.KeyName, e.AgentKeyID, e.Policy = seed.KeyID, seed.KeyName, seed.AgentKeyID, seed.Policy
+		e.SignIn = seed.SignIn
 		e.Message = seed.Message
 		e.From, err = s.messageCaller(x, seed.Origin, map[string]bool{e.Session + "/" + turn: true})
 		// The person, through the API key control bound to the turn's job
@@ -109,7 +111,9 @@ const identitySeedAnySQL = `SELECT data FROM events WHERE turn = ?
 	AND kind IN ('turn.started', 'run.started', 'turn.ended')` + identitySeedOrder
 
 func (s *Store) messageCaller(x execer, origin *event.Origin, seen map[string]bool) (*event.Caller, error) {
-	if origin == nil {
+	// A timer's turn is asked for with the person's key, as a turn they send is.
+	// So is a step's, of a run a key started.
+	if origin == nil || origin.Kind == event.OriginOn || origin.Kind == event.OriginAutomation && origin.Turn == "" {
 		return &event.Caller{Kind: event.CallerPerson, ID: ids.CallerID(s.owner)}, nil
 	}
 	key := origin.Session + "/" + origin.Turn

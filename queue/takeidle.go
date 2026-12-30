@@ -14,8 +14,8 @@ package queue
 //
 // So a take first asks the read connections, which never wait for the
 // writer (WAL), whether its transaction would do anything; only then does it
-// take the write connection. It would when a job may be chosen, a put-away is
-// due, the runner's seen is old or its protocol refusal is kept, or nothing
+// take the write connection. It would when a job may be chosen,
+// the runner's seen is old or its protocol refusal is kept, or nothing
 // swept the queue for a second. That last keeps the sweep a take did on every
 // answer, once a second for the queue rather than for each take.
 
@@ -71,12 +71,6 @@ func (q *Queue) takeIdle(runnerID string, lane Lane) bool {
 		}
 		if busy >= places {
 			return true
-		}
-	}
-	if lane != LaneFolders {
-		var due int
-		if err := q.readRow(boundNow(`SELECT COUNT(*) `+putAwaysDue()), team, runnerID, nanos(now)).Scan(&due); err != nil || due > 0 {
-			return false
 		}
 	}
 	var id string

@@ -16,7 +16,7 @@ import (
 // was committed before it, not what the open one wrote.
 func TestListReadsDoNotWaitForAWrite(t *testing.T) {
 	q, _ := open(t)
-	j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Session: "lists", Prompt: "hi"}, Links{})
+	j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: "lists", Prompt: "hi"}, Links{})
 	if err != nil {
 		t.Fatal(err)
 	}

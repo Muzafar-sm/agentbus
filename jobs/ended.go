@@ -66,9 +66,17 @@ func recordTurnEnded(rec appender, j queue.Job, result []byte, state, reason str
 				reason = r.Error
 			}
 		}
+		// One refused because a key ended says so, and one whose key does not
+		// let it run with no box names the line (queue/box.go).
+		if reason == queue.ReasonRevoked || reason == queue.ReasonNoBox {
+			if r, _ := queue.ReadResult(result); r.Refused != "" {
+				reason += ": " + r.Refused
+			}
+		}
+		ws, mode := placeOf(j)
 		return rec.AppendOnce(event.Event{ID: endedID(j.ID), Kind: event.TurnEnded, Time: now,
-			Turn: j.Turn, JobSession: j.Session, JobWorkspace: string(j.Spec.Workspace), State: state, Error: reason, AgentID: j.Spec.AgentID, Origin: jobOrigin(j),
-			Message: j.Links.Message, EndSeq: j.EndSeq, KeyID: j.Links.KeyID, KeyName: j.Links.KeyName, Policy: PolicyOf(j).Mode})
+			Turn: j.Turn, JobSession: j.Session, JobWorkspace: ws, State: state, Error: reason, AgentID: j.Spec.AgentID, Origin: jobOrigin(j),
+			Message: j.Links.Message, EndSeq: j.EndSeq, KeyID: j.Links.KeyID, KeyName: j.Links.KeyName, SignIn: signInOf(j), AgentKeyID: j.Spec.AgentKey, Policy: mode})
 	case queue.KindExec:
 		return rec.AppendOnce(commandEnded(j, result, state, reason, now))
 	}
@@ -136,4 +144,13 @@ func RecordTurnEnds(q *queue.Queue, rec appender, after *queue.Job, atOrBefore t
 		last = &list[i]
 	}
 	return n, last, nil
+}
+
+// placeOf is the workspace and the mode an event of turn job j names: neither
+// for a session with no folder, whose job names its scratch there.
+func placeOf(j queue.Job) (ws, mode string) {
+	if j.Spec.Scratch != "" {
+		return "", ""
+	}
+	return string(j.Spec.Workspace), modeOf(j)
 }

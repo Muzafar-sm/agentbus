@@ -51,11 +51,13 @@ func foldEvents() []event.Event {
 	// no run.ended carries a resume_id. e: first seen from a terminal, its
 	// run ended with no resume_id.
 	add(event.Event{Kind: event.WorkspaceCreated, Workspace: "ws_d", Sandbox: &no})
-	add(event.Event{Kind: event.SessionCreated, Session: "d", Workspace: "ws_d"})
+	add(event.Event{Kind: event.SessionCreated, Session: "d", Workspace: "ws_d", Owners: []string{"key_0000000000000001"}})
 	add(event.Event{Kind: event.SessionAgent, Session: "d", AgentID: "shell", Harness: "shell"})
 	add(event.Event{Kind: event.RunStarted, Session: "d", Turn: "t6", Hold: "h3", Harness: "shell", Folder: "/d", Continuity: "none"})
 	add(event.Event{Kind: event.TurnStarted, Session: "d", Turn: "t6", Harness: "shell", Folder: "/d", Workspace: "ws_d", Text: "ls", Continuity: "none"})
 	add(event.Event{Kind: event.RunEnded, Session: "d", Turn: "t6", Hold: "h3"})
+	// A second session.created names other keys: the first one's stay.
+	add(event.Event{Kind: event.SessionCreated, Session: "d", Workspace: "ws_d", Owners: []string{"key_0000000000000002"}})
 	add(event.Event{Kind: event.RunStarted, Session: "e", Hold: "h4", Harness: "claude", Folder: "/e"})
 	add(event.Event{Kind: event.RunEnded, Session: "e", Hold: "h4"})
 	add(event.Event{Kind: event.EventsDropped, AllSessions: true})
@@ -120,7 +122,7 @@ func TestSnapshotFoldMatchesAFoldFromTheStart(t *testing.T) {
 	}
 	a := session(t, snap, "a")
 	if a.Title != "renamed" || a.Harness != "claude" || a.AgentID != "agt_1" || a.FirstAgent != "claude" || a.FirstAgentID != "agt_1" || a.Origin == nil ||
-		a.Usage == nil || a.Usage.CacheWrite5mTokens != 2 || a.Turns != 2 || !a.Resumable || a.Workspace != "ws_a" || !a.Sandbox ||
+		a.Usage == nil || a.Usage.CacheWrite5mTokens != 2 || a.Turns != 2 || !a.Resumable || a.Workspace != "ws_a" || a.Mode != ModeCopy ||
 		a.Client != "claude-cli/2.1" || a.CostComplete || !a.EventsDropped {
 		t.Errorf("session a = %+v", a)
 	}
@@ -128,11 +130,12 @@ func TestSnapshotFoldMatchesAFoldFromTheStart(t *testing.T) {
 	if b.Archived != nil || !b.Open || b.Resumable || b.Title != "real words" || b.Usage == nil || !b.Usage.OutputIncomplete || b.Client != "codex/1" {
 		t.Errorf("session b = %+v", b)
 	}
-	if c := session(t, snap, "c"); c.Workspace != "c" || c.Sandbox || c.Started.After(t0) || c.Resumable {
+	if c := session(t, snap, "c"); c.Workspace != "c" || c.Mode != ModeDirect || c.Started.After(t0) || c.Resumable {
 		t.Errorf("session c = %+v", c)
 	}
 	// Made by AgentBus, its only turn a shell line: it takes the next turn.
-	if d := session(t, snap, "d"); !d.Resumable || d.Open || d.Harness != "shell" || d.AgentID != "shell" {
+	if d := session(t, snap, "d"); !d.Resumable || d.Open || d.Harness != "shell" || d.AgentID != "shell" ||
+		!reflect.DeepEqual(d.OwnerKeys, []string{"key_0000000000000001"}) {
 		t.Errorf("session d, whose only turn ran no model = %+v", d)
 	}
 	// From a terminal with no resume id: as before, it does not.

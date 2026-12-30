@@ -6,10 +6,9 @@ package run
 // made empty at the agent's first turn here and kept for every later turn of
 // every session of it. Only the harness's switch moves (Info.ConfigEnv at
 // <home>/<ConfigDir>); a harness with no such variable gets HOME there. The
-// tool's login is the home's own when control says so (Request.HomeLogin),
-// from the runner's probe of the home (harness.ProbeHome); otherwise it comes from the
-// local login (inAgentHome): the person's login at its default place on this
-// machine, reached, never copied. An agent's home goes only when the person
+// own login is the home's own or none: the person signs the home in
+// (harness.HomeLoginLine), and until then its turns do not start
+// (setUpAgentHome). An agent's home goes only when the person
 // removes the agent (RemoveAgentHome, his 2026-12-22, which replaced answer 6
 // of 2026-12-17), and the runner never uses a folder there it did not
 // make (ownAgentHome).
@@ -130,8 +129,7 @@ func (a AgentHomes) signInRecord(agent ids.AgentID, harnessName string) string {
 // of the login, only that the home had one of its own: on macOS claude keeps
 // that login in the Keychain, which no file in the home shows, and this
 // record is how a later "no" there is told from a home never signed in
-// (HoldsOwnLogin). Nothing removes it but the home's own removal: a home
-// once signed in is never put back on the person's login by the runner.
+// (HoldsOwnLogin). Nothing removes it but the home's own removal.
 func (a AgentHomes) MarkSignedIn(agent ids.AgentID, harnessName string) error {
 	p := a.signInRecord(agent, harnessName)
 	if _, err := os.Lstat(p); err == nil {
@@ -148,8 +146,7 @@ func (a AgentHomes) MarkSignedIn(agent ids.AgentID, harnessName string) error {
 // file is at one of the tool's login files in the home
 // (harness.HomeLogin.Files), which a sign-in another way left. Whether such a
 // file exists is all it asks; it never reads one. A link there is not
-// counted: it is no login of the home's own, and AgentBus never makes one
-// (borrowsLogin).
+// counted: it is no login of the home's own (UnlinkPerson).
 func (a AgentHomes) HoldsOwnLogin(agent ids.AgentID, info harness.Info) bool {
 	if info.HomeLogin == nil {
 		return false
@@ -170,17 +167,18 @@ func (a AgentHomes) HoldsOwnLogin(agent ids.AgentID, info harness.Info) bool {
 }
 
 // keychainsLink is the login Keychain's folder, relative to a home: on
-// macOS a turn on the local login with HOME moved links it (machineHomeLinks).
+// macOS a session's own home links it (machineHomeLinks).
 const keychainsLink = "Library/Keychains"
 
-// UnlinkPerson removes from agent's home every link to the person's login
-// that a turn on the local login once made for info's tool there: its
-// HomeLinks and the Keychains folder link, on every OS. The invariant, held
+// UnlinkPerson removes from agent's home every link at a place info's tool
+// takes a login from there: its HomeLinks, the Keychains folder and its own
+// login files (harness.HomeLogin.Files), on every OS. The invariant, held
 // on every turn and every probe of a home of a tool that keeps a login
 // there (harness.HomeLogin): such a home holds no link to the person's
 // login, or the probe would read the person's login as the home's, and a
 // sign-in there would write through it (finding 1, 2026-12-22: agy homes
-// made before agy kept a login of its own hold them). Only a symbolic link
+// made before agy kept a login of its own hold them; a codex home a main
+// build made before 2026-12-21 holds one at auth.json). Only a symbolic link
 // is removed, by its name in the home, through an os.Root at it: never a
 // regular file, a folder, or the link's target. It returns the names it
 // removed, relative to the home.
@@ -198,7 +196,7 @@ func (a AgentHomes) UnlinkPerson(agent ids.AgentID, info harness.Info) ([]string
 	}
 	defer r.Close()
 	var removed []string
-	for _, l := range append(slices.Clone(info.HomeLinks), keychainsLink) {
+	for _, l := range slices.Concat(info.HomeLinks, []string{keychainsLink}, info.HomeLogin.Files) {
 		fi, err := r.Lstat(l)
 		if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
 			continue
@@ -240,15 +238,6 @@ func (e *Engine) HoldsOwnLogin(agent ids.AgentID, info harness.Info) bool {
 func (e *Engine) MarkSignedIn(agent ids.AgentID, harnessName string) error {
 	return e.homes().MarkSignedIn(agent, harnessName)
 }
-
-// homeLoginUnheard is why a turn did not start that control sent on the
-// person's login while its agent's home holds a login of its own here
-// (AgentHomes.HoldsOwnLogin): control decided before this runner's report
-// of that login reached it, as right after the person signed it in. The runner
-// cannot run it on the person's login without moving the agent off the
-// account it was signed in to, and does not decide the login itself
-// (run.Request.HomeLogin). Fixed wording.
-const homeLoginUnheard = "this agent's own home holds its own login on this runner, which control had not heard of when it started the turn, so the turn did not start. Run it again: this runner reports that login within a minute"
 
 // homes is the engine's AgentHomes.
 func (e *Engine) homes() AgentHomes { return AgentHomes{Dir: e.cfg.AgentHomes, Made: e.cfg.HomesMade} }
@@ -293,81 +282,13 @@ func (l *agentHomeLocks) lock(agent ids.AgentID) func() {
 func (e *Engine) makeAgentHome(agent ids.AgentID) (dir, why string) { return e.homes().Make(agent) }
 
 // agentHomeSet is what setUpAgentHome made: the home, the turn's env,
-// whether HOME moved there and whether the turn runs on the home's own
-// login (homeLogin); or why the turn did not start: why for the home
-// (fixed wording), loginWhy for its login, grantsWhy for its home_files.
+// and whether HOME moved there; or why the turn did not start: why for the
+// home (fixed wording), signInWhy for its login, with the line that signs it
+// in (NotSignedInHome), grantsWhy for its home_files.
 type agentHomeSet struct {
-	dir, why, grantsWhy, loginWhy string
-	// signInWhy: the turn was sent on the home's login, of a tool whose
-	// home is the only login it can use (harness.LocalLoginInHome false),
-	// and the home holds none: the sentence names the line that signs it in.
-	signInWhy        string
-	env              []string
-	moved, homeLogin bool
-	// login, for a turn on the person's login whose tool reaches it by a
-	// file (borrowsLogin), is the turn's own folder that stands in for the
-	// tool's config folder (newLoginFolder). The turn removes it when it
-	// ends; empty for every other turn.
-	login toolsFolder
-}
-
-// borrowsLogin says a turn of info in its agent's own home (agentHome), on
-// its tool's own login (own) but not the home's (home), reaches the
-// person's login by a file (Info.LocalLoginLinks, codex's auth.json). Such
-// a turn runs with its tool's config folder in a folder of its own for the
-// turn (newLoginFolder), never in the agent's home: the agent's home holds
-// nothing of the person's login, ever, so the line that signs it in and the
-// runner's probe of it only ever see the home's own (review round 4,
-// 2026-12-21). What it costs: the tool's own files of that turn (codex's
-// sessions, history, logs) go with the folder, and the agent's own config
-// in its home is not read on that turn. Its conversation goes on from
-// AgentBus's record (own replay, or the earlier turns as text), never the
-// vendor's resume, which went with the folder.
-func borrowsLogin(info harness.Info, agentHome, own, home bool) bool {
-	return agentHome && own && !home && len(info.LocalLoginLinks) > 0 && info.ConfigEnv != ""
-}
-
-// newLoginFolder makes a turn's own login folder at at (the place its tool
-// files go: its walled session's temp folder, which every other turn's
-// wall hides, or the runner's ToolsFiles): info's config folder in it, and
-// each of info's LocalLoginLinks there as a link to the person's file at
-// its default place under realHome. Nothing else of the person's.
-func newLoginFolder(at toolsPlace, realHome string, info harness.Info) (toolsFolder, error) {
-	if !filepath.IsAbs(realHome) {
-		return toolsFolder{}, errors.New("run: no home to link from")
-	}
-	if at.base == "" {
-		return toolsFolder{}, errors.New("run: no folder for the turn's own files")
-	}
-	if at.held == nil { // a folder of the runner's, by its path
-		if err := os.MkdirAll(at.base, 0o700); err != nil {
-			return toolsFolder{}, err
-		}
-	}
-	f, err := newToolsFolder(at)
-	if err != nil {
-		return toolsFolder{}, err
-	}
-	// The folder is in the session's temp folder, which the turn writes: it
-	// is opened through openSub, as the one opener of such a folder, then by
-	// its name inside that root, never by its whole path (f.path), which a
-	// link the turn put on the way would lead out of.
-	sub, err := openUnder(f.base, f.held, f.sub, false)
-	if err == nil {
-		var r *os.Root
-		if r, err = sub.OpenRoot(f.name); err == nil {
-			if err = r.MkdirAll(info.ConfigDir, 0o700); err == nil {
-				err = linkIn(r, ".", realHome, info.LocalLoginLinks)
-			}
-			r.Close()
-		}
-		sub.Close()
-	}
-	if err != nil {
-		f.remove()
-		return toolsFolder{}, err
-	}
-	return f, nil
+	dir, why, grantsWhy, signInWhy string
+	env                            []string
+	moved                          bool
 }
 
 // setUpAgentHome makes agent's home when it has none, points a turn of h at
@@ -378,16 +299,12 @@ func newLoginFolder(at toolsPlace, realHome string, info harness.Info) (toolsFol
 // once. A turn that starts while the person signs the home in with the
 // tool's own line may fail; it is run again.
 //
-// On the tool's own login, which login the turn runs on is control's
-// decision, homeLogin (run.Request.HomeLogin), applied here and never made
-// again: the home's own, with every credential source pinned
-// (harness.HomeLoginEnv), or the person's. A tool that reaches the person's
-// login by a file gets it in a folder of the turn's own at loginAt
-// (borrowsLogin), never through the agent's home. The one thing the runner
-// refuses on its own is a turn control sent on the person's login while
-// the home holds a login of its own, which control had not heard of yet
-// (homeLoginUnheard).
-func (e *Engine) setUpAgentHome(agent ids.AgentID, realHome string, h harness.Harness, env []string, ownLogin, homeLogin bool, homeFiles []string, loginAt toolsPlace) agentHomeSet {
+// A turn on the tool's own login (ownLogin) runs on the home's own, with
+// every credential source pinned (harness.HomeLoginEnv), or does not start:
+// it never reaches the person's login. The home is made all the same, with
+// the tool's config folder, so the runner's probe reports it with the line
+// that signs it in (runner/homelogins.go).
+func (e *Engine) setUpAgentHome(agent ids.AgentID, h harness.Harness, env []string, ownLogin bool, homeFiles []string) agentHomeSet {
 	defer e.agentHomes.lock(agent)()
 	dir, why := e.makeAgentHome(agent)
 	if why != "" {
@@ -399,130 +316,60 @@ func (e *Engine) setUpAgentHome(agent ids.AgentID, realHome string, h harness.Ha
 	if err := e.UnlinkPerson(agent, i); err != nil {
 		return agentHomeSet{why: agentHomeLink}
 	}
-	homeLogin = homeLogin && ownLogin && i.HomeLogin != nil
-	if ownLogin && !homeLogin && e.homes().HoldsOwnLogin(agent, i) {
-		return agentHomeSet{loginWhy: homeLoginUnheard}
-	}
-	// Finding 4 (2026-12-22): a home that is the only login its tool can
-	// use, with no login of its own yet (a new home), never starts the
-	// tool: it would run signed out (agy prints a sign-in link and waits).
-	// The tool's config folder is made, so the runner's probe reports the
-	// home with its line (runner/homelogins.go), and control refuses the
-	// next turn from that row.
-	if homeLogin && !harness.LocalLoginInHome(i) && !e.homes().HoldsOwnLogin(agent, i) {
-		if r, err := os.OpenRoot(dir); err == nil {
-			r.MkdirAll(i.ConfigDir, 0o700)
-			r.Close()
-		}
-		return agentHomeSet{signInWhy: NotSignedInHome(i, harness.HomeLoginLine(i, dir))}
-	}
-	out, moved, err := inAgentHome(dir, realHome, h, env, ownLogin && !homeLogin)
+	out, moved, err := inAgentHome(dir, h, env)
 	if err != nil {
 		return agentHomeSet{why: agentHomeLink}
 	}
-	var login toolsFolder
-	switch {
-	case homeLogin:
-		out = harness.HomeLoginEnv(i, dir, out)
-	case borrowsLogin(i, true, ownLogin, homeLogin):
-		if login, err = newLoginFolder(loginAt, realHome, i); err != nil {
-			return agentHomeSet{why: agentHomeLink}
+	if ownLogin {
+		// Finding 4 (2026-12-22): a home with no login of its own never
+		// starts the tool, which would run signed out (agy prints a sign-in
+		// link and waits).
+		if !e.homes().HoldsOwnLogin(agent, i) {
+			if r, err := os.OpenRoot(dir); err == nil {
+				r.MkdirAll(i.ConfigDir, 0o700)
+				r.Close()
+			}
+			machine := e.runnerName()
+			if machine == "" {
+				machine = unnamedMachine
+			}
+			return agentHomeSet{signInWhy: NotSignedInHome(i, machine, harness.HomeLoginLine(i, dir))}
 		}
-		out = setEnv(out, []string{i.ConfigEnv + "=" + filepath.Join(login.path(), i.ConfigDir)})
+		out = harness.HomeLoginEnv(i, dir, out)
 	}
 	if moved {
 		if err := homefiles.CopyGrantsOutside(dir, e.agentHomeRecord(agent), e.UserHome(), homeFiles, settings.SignInFile, harness.InConfig); err != nil {
-			if login.name != "" {
-				login.remove()
-			}
 			return agentHomeSet{grantsWhy: err.Error()}
 		}
 	}
-	return agentHomeSet{dir: dir, env: out, moved: moved, homeLogin: homeLogin, login: login}
-}
-
-// NotSignedInHome is why a turn on its agent home's login did not start
-// when the home holds no login of its own and its tool can use no other
-// there: it ends with the line that signs it in.
-func NotSignedInHome(info harness.Info, line string) string {
-	return info.Label + " uses a login of this agent's own home on this machine, and it isn't signed in there, so the turn did not start." +
-		" Sign it in, give this agent a key, or, to use your own login, create another agent with home person and start a new session with it. To sign it in, run this on this machine as you: " + line
+	return agentHomeSet{dir: dir, env: out, moved: moved}
 }
 
 // inAgentHome returns env with a turn of h pointed at home, its agent's own:
 // h's ConfigEnv at its config folder there, or, for a harness with no
-// ConfigEnv, HOME at home. With localLogin the turn gets the local login:
-// the person's login at its default place under realHome, reached by h's
-// LocalLoginEnv (and, when HOME moves, by its HomeLinks and the machine's
-// links, machineHomeLinks). h's LocalLoginLinks are never made here: they go
-// in a folder of the turn's own (borrowsLogin). A link goes only where no
-// file of the home's own is: a login the agent was signed in to there is
-// never replaced (linkFree). Without it, nothing of the person's login is
-// reached: the turn runs on the home's own login, or on a key. movedHome
-// says HOME is the agent's home. Every step in the home goes through an
-// os.Root opened at it, so a link the agent left there never leads the
-// runner out of it.
-func inAgentHome(home, realHome string, h harness.Harness, env []string, localLogin bool) (out []string, movedHome bool, err error) {
+// ConfigEnv, HOME at home. Nothing of the
+// person's login is reached: the turn runs on the home's own login, or on a
+// key. movedHome says HOME is the agent's home. Every step in the home goes
+// through an os.Root opened at it, so a link the agent left there never
+// leads the runner out of it.
+func inAgentHome(home string, h harness.Harness, env []string) (out []string, movedHome bool, err error) {
 	i := h.Info()
 	r, err := os.OpenRoot(home)
 	if err != nil {
 		return nil, false, err
 	}
 	defer r.Close()
-	var set []string
 	if i.ConfigEnv != "" {
 		if err := r.MkdirAll(i.ConfigDir, 0o700); err != nil {
 			return nil, false, err
 		}
-		set = append(set, i.ConfigEnv+"="+filepath.Join(home, i.ConfigDir))
-		out = slices.Clone(env)
-	} else {
-		movedHome = true
-		set = append(set, "HOME="+home)
-		out = slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
-			k, _, _ := strings.Cut(kv, "=")
-			return slices.Contains(homeVars, k)
-		})
+		return setEnv(slices.Clone(env), []string{i.ConfigEnv + "=" + filepath.Join(home, i.ConfigDir)}), false, nil
 	}
-	if localLogin {
-		// Only a harness whose HOME moves to the agent's home and that keeps
-		// no login of the home's own (harness.Info.HomeLogin nil) gets links
-		// to the person's files in the home: in a home that may keep its
-		// own, a link would let the probe read the person's login as the
-		// home's, and a sign-in there write through it (agy, 2026-12-22).
-		// Control sends no such turn (harness.LocalLoginInHome).
-		// LocalLoginLinks never go there (borrowsLogin).
-		var links []string
-		if movedHome && i.HomeLogin == nil {
-			links = append(slices.Clone(i.HomeLinks), machineHomeLinks...)
-		}
-		if len(links) > 0 {
-			if !filepath.IsAbs(realHome) {
-				return nil, movedHome, errors.New("run: no home to link from")
-			}
-			if err := linkFree(r, realHome, links); err != nil {
-				return nil, movedHome, err
-			}
-		}
-		set = append(set, i.LocalLoginEnv...)
-	}
-	return setEnv(out, set), movedHome, nil
-}
-
-// linkFree is linkIn at the root of r, but a name in the home that is there
-// and is not a link is kept as it is: an agent signed in to its own home
-// holds its login in a file there, which a turn on the
-// local login must never remove (found 2026-12-21: linkIn's RemoveAll took
-// codex's own auth.json).
-func linkFree(r *os.Root, realHome string, links []string) error {
-	var free []string
-	for _, l := range links {
-		if fi, err := r.Lstat(l); err == nil && fi.Mode()&fs.ModeSymlink == 0 {
-			continue
-		}
-		free = append(free, l)
-	}
-	return linkIn(r, ".", realHome, free)
+	out = slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(homeVars, k)
+	})
+	return setEnv(out, []string{"HOME=" + home}), true, nil
 }
 
 // agentHomeID is agent when the turn ran in its home (home set), for

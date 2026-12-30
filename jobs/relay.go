@@ -177,17 +177,20 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	name, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, RelayPrefix), "/")
 	up, ok := s.cfg.Relay[name]
 	if !ok || !strings.HasPrefix(rest, up.Under) {
+		w.Header().Set(ReplyHeader, ReplyControl)
 		fail(w, http.StatusNotFound, noRelay)
 		return
 	}
 	j, ok := s.standInJob(callToken(r))
 	if !ok {
+		w.Header().Set(ReplyHeader, ReplyControl)
 		fail(w, http.StatusUnauthorized, noTurn)
 		return
 	}
 	session := assignedSession(j)
 	rl := gateway.Relayed{Session: session, Turn: j.Turn, Path: "/" + rest,
-		Edited: gateway.EditedOf(r.Header.Get(gateway.EditedHeader)), OffLine: gateway.OffLineOf(r.Header.Get(gateway.LineHeader))}
+		Edited: gateway.EditedOf(r.Header.Get(gateway.EditedHeader)), Changed: gateway.ChangedOf(r.Header.Get(gateway.EditedHeader)), OffLine: gateway.OffLineOf(r.Header.Get(gateway.LineHeader)),
+		Live: func() *gateway.Refusal { return s.mayStillSend(j) }}
 	g := gatewayFor(up.Gateways, r.Method, rl.Path)
 	// Read once the call holds its turn open: the record and a renewal can
 	// take a while. A call that goes with no credential reads none.
@@ -204,6 +207,20 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	g.ServeRelayed(w, r, rl)
 }
 
+// mayStillSend refuses a model call of j's turn once the turn was stopped, or a key it
+// belongs to has ended (queue.Live), or is nil. The runner may not have ended the agent yet.
+func (s *Server) mayStillSend(j queue.Job) *gateway.Refusal {
+	switch err := s.cfg.Queue.Live(j.Team, j.Turn); {
+	case err == nil:
+		return nil
+	case errors.Is(err, queue.ErrTurnStopped):
+		return refusal(http.StatusForbidden, turnStopped)
+	case errors.Is(err, queue.ErrTreeRevoked):
+		return refusal(http.StatusForbidden, turnKeyEnded)
+	}
+	return refusal(http.StatusInternalServerError, "control could not read whether this turn goes on, so the call was not sent")
+}
+
 // callToken is the stand-in a model call carries as its credential: as
 // "Authorization: Bearer", or, for agy on the Gemini API, which sends its
 // key only there, in X-Goog-Api-Key (harness/agy.go WireAPI).
@@ -218,6 +235,10 @@ func callToken(r *http.Request) string {
 const (
 	noRelay = "control relays no model calls on this path"
 	noTurn  = "the call carries no stand-in of a turn running now; control adds credentials only to a running turn's calls"
+	// turnStopped: the vendor got nothing.
+	turnStopped = "this turn was stopped, so its model call was not sent"
+	// turnKeyEnded: the same, and it names no key.
+	turnKeyEnded = "a key this needs has ended, so its model call was not sent"
 	// otherTurn: a gateway of agentbus up took a call on another turn's
 	// path than its stand-in's.
 	otherTurn = "the call's stand-in is another turn's than its path names; control adds a credential only to a turn's own calls"
@@ -231,12 +252,6 @@ const (
 // agentbus up in this process (Local).
 func (s *Server) turnCredential(j queue.Job, up Upstream) (gateway.Send, credentials.Name, *gateway.Refusal) {
 	key, status, why := s.credential(j, up)
-	// Read again after the key's status: the call's stand-in was checked
-	// when it arrived, and the record since can take a while. A revoke that
-	// committed in between gets no key handed out.
-	if why == "" && !s.treeLive(j) {
-		status, why = http.StatusUnauthorized, noTurn
-	}
 	if why != "" {
 		return nil, credentials.Name{}, refusal(status, why)
 	}

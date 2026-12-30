@@ -168,7 +168,7 @@ func (u *upRun) lsofCalls(t *testing.T) string {
 // agenttest.py up and agents -with-codex on 0.6.16: up waited for a
 // permissions.toml no new data folder has, and both creates sent no mode,
 // which the API refuses (CodeRabbit on #381, 2026-12-10).
-func TestAgenttestUpSavesCopyAgents(t *testing.T) {
+func TestAgenttestUpSavesItsAgents(t *testing.T) {
 	api := &fakeAPI{}
 	u := startUp(t, fakeAgentbus, 1, api)
 	if err := testwait.Recv(t, "up to end", u.done); err != nil {
@@ -183,8 +183,8 @@ func TestAgenttestUpSavesCopyAgents(t *testing.T) {
 	api.mu.Lock()
 	defer api.mu.Unlock()
 	want := []map[string]any{
-		{"mode": settings.ModeCopy, "name": "Claude Haiku", "harness": "claude", "access": "subscription", "model": "haiku"},
-		{"mode": settings.ModeCopy, "name": "Codex", "harness": "codex", "access": "subscription"},
+		{"mode": settings.ModeDirect, "name": "Claude Haiku", "harness": "claude", "access": "subscription", "model": "haiku"},
+		{"mode": settings.ModeDirect, "name": "Codex", "harness": "codex", "access": "subscription"},
 	}
 	if !reflect.DeepEqual(api.made, want) {
 		t.Errorf("saved %v, want %v", api.made, want)

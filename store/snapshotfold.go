@@ -11,6 +11,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
 )
 
 // The session list is a fold of the record, kept as it goes. Every fact a
@@ -137,12 +138,16 @@ type sessionFold struct {
 	ran                                  map[string]atSeq[string] // by saved agent id: the harness of the latest turn on it
 	turnOrigin                           atSeq[string]            // the first turn.started's
 	createdOrigin                        atSeq[*event.Origin]
+	owners                               atSeq[[]string] // the first session.created's
 	firstText, createdTitle, rename      atSeq[string]
 	archived                             atSeq[[2]int64] // archived flag, time
 	// continues: AgentBus made the session (a session.created that names
 	// a workspace), or a run.ended gave it a resume_id. Either way its
 	// next turn can run (Session.Resumable).
 	continues bool
+	// ownPlace: its session.created names itself as its place. With no
+	// workspace.created of that id, that is a scratch (Store.ScratchAt).
+	ownPlace  bool
 	workspace atSeq[string]
 	holds     map[holdKey]holdCount
 }
@@ -210,11 +215,13 @@ func (f *fold) merge(g *fold) *fold {
 		}
 		x.turnOrigin.earlier(y.turnOrigin)
 		x.createdOrigin.earlier(y.createdOrigin)
+		x.owners.earlier(y.owners)
 		x.firstText.earlier(y.firstText)
 		x.createdTitle.later(y.createdTitle)
 		x.rename.later(y.rename)
 		x.archived.later(y.archived)
 		x.continues = x.continues || y.continues
+		x.ownPlace = x.ownPlace || y.ownPlace
 		x.workspace.later(y.workspace)
 		for k, v := range y.holds {
 			c := x.holds[k]
@@ -354,6 +361,10 @@ func (f *fold) snapshot(store string) Snapshot {
 				x.Origin = &o
 			}
 		}
+		if y.createdOrigin.v != nil {
+			x.OpenedBy = y.createdOrigin.v.Session
+		}
+		x.OwnerKeys = y.owners.v
 		if x.Origin == nil && y.createdOrigin.v != nil {
 			o := *y.createdOrigin.v
 			x.Origin = &o
@@ -383,12 +394,15 @@ func (f *fold) snapshot(store string) Snapshot {
 		if ws == "" {
 			ws = id // a migrated session's workspace is its own id
 		}
-		// A session whose workspace has no workspace.created here is direct.
-		x.Workspace, x.Mode = ws, f.sandbox[ws].v
-		if x.Mode == "" {
-			x.Mode = ModeDirect
+		if at := f.sessions[ws]; at != nil && at.ownPlace && f.sandbox[ws].seq == 0 {
+			x.Scratch = ids.SessionID(ws)
+		} else {
+			// A session whose workspace has no workspace.created here is direct.
+			x.Workspace, x.Mode = ws, f.sandbox[ws].v
+			if x.Mode == "" {
+				x.Mode = ModeDirect
+			}
 		}
-		x.Sandbox = x.Mode != ModeDirect
 		// A call without a complete cost covers no usage, an incomplete
 		// output count and a model without a price: the cost step marks
 		// each of those incomplete.
@@ -636,6 +650,23 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	}); err != nil {
 		return nil, err
 	}
+	// The keys the session belongs to, as its first session.created says
+	// (SessionOpening reads the same one): empty before 0.7.6.
+	if err := each(`SELECT session, COALESCE(json_extract(data, '$.owners'), '[]'), MIN(seq) FROM events
+		WHERE `+inRange+` AND kind = 'session.created' GROUP BY session`, func(rows *sql.Rows) error {
+		var id, keys string
+		var v atSeq[[]string]
+		if err := rows.Scan(&id, &keys, &v.seq); err != nil {
+			return err
+		}
+		if json.Unmarshal([]byte(keys), &v.v) != nil {
+			v.v = nil
+		}
+		f.session(id).owners = v
+		return nil
+	}); err != nil {
+		return nil, err
+	}
 	// Each run's hold: open while it has a run.started and no run.ended.
 	if err := each(`SELECT session, json_extract(data, '$.hold'), SUM(kind = 'run.started'), SUM(kind = 'run.ended') FROM events
 		WHERE `+inRange+` AND kind IN ('run.started', 'run.ended') GROUP BY session, json_extract(data, '$.hold')`, func(rows *sql.Rows) error {
@@ -693,14 +724,16 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	// and a session whose turns so far ran no model (a shell turn)
 	// continues too. A session AgentBus did not make, one first seen from
 	// a terminal, can when a run.ended gave it a resume_id.
-	if err := each(`SELECT DISTINCT session FROM events
+	if err := each(`SELECT session, MAX(kind = 'session.created' AND json_extract(data, '$.workspace') = session) FROM events
 		WHERE `+inRange+` AND ((`+madeHere+`)
-			OR (kind = 'run.ended' AND json_extract(data, '$.resume_id') IS NOT NULL))`, func(rows *sql.Rows) error {
+			OR (kind = 'run.ended' AND json_extract(data, '$.resume_id') IS NOT NULL)) GROUP BY session`, func(rows *sql.Rows) error {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var own bool
+		if err := rows.Scan(&id, &own); err != nil {
 			return err
 		}
-		f.session(id).continues = true
+		y := f.session(id)
+		y.continues, y.ownPlace = true, own
 		return nil
 	}); err != nil {
 		return nil, err
@@ -739,16 +772,16 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	}); err != nil {
 		return nil, err
 	}
-	// A workspace's mode: its latest workspace.created's sandbox and mode.
-	if err := each(`SELECT json_extract(data, '$.workspace'), COALESCE(json_extract(data, '$.sandbox'), 0), MAX(seq), COALESCE(json_extract(data, '$.mode'), '') FROM events
+	// A workspace's mode: its latest workspace.created's sandbox.
+	if err := each(`SELECT json_extract(data, '$.workspace'), COALESCE(json_extract(data, '$.sandbox'), 0), MAX(seq) FROM events
 		WHERE `+inRange+` AND kind = 'workspace.created' GROUP BY json_extract(data, '$.workspace')`, func(rows *sql.Rows) error {
-		var ws, mode string
+		var ws string
 		var sandbox int
 		var seq int64
-		if err := rows.Scan(&ws, &sandbox, &seq, &mode); err != nil {
+		if err := rows.Scan(&ws, &sandbox, &seq); err != nil {
 			return err
 		}
-		f.sandbox[ws] = atSeq[string]{seq, modeOf(sandbox != 0, mode)}
+		f.sandbox[ws] = atSeq[string]{seq, modeOf(sandbox != 0)}
 		return nil
 	}); err != nil {
 		return nil, err

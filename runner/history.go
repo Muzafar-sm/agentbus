@@ -120,12 +120,35 @@ func (h *History) at(session, turn string) *attempt {
 	return at
 }
 
-// read asks control one read through at.
+// read asks control one read through at. While the attempt runs here, a
+// read control does not answer waits for control by the runner's one rule
+// (await, forSetup): until control answers, the attempt is no longer
+// control's, the person stops the job or the runner stops; a reply that will
+// not get better, or a read that does not get through while control answers
+// the runner's other calls, ends it after recordTries. A turn set up, or a call made, while
+// control restarts reads its history once control is back.
 func (h *History) read(at *attempt, q jobs.HistoryRead) (jobs.HistoryAnswer, error) {
 	q.Number, q.Protocol = at.a.Number, jobs.ProtocolVersion
 	var a jobs.HistoryAnswer
 	r := at.r
-	status, err := callLimit(context.Background(), r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/attempts/"+at.a.ID+"/read", r.token, q, &a, nil, readLimit)
+	var status int
+	var err error
+	said := false
+	try := func(ctx context.Context) verdict {
+		a = jobs.HistoryAnswer{}
+		status, err = callLimit(ctx, r.client(), r.cfg.Queue+"/api/v0/runner/attempts/"+at.a.ID+"/read", r.token, q, &a, nil, readLimit)
+		v := verdictOf(status, err)
+		if v == noAnswer && !said {
+			said = true
+			r.cfg.Logf("history.read_waits op=%s session=%s status=%d", q.Op, q.Session, status)
+		}
+		return v
+	}
+	if at.run != nil {
+		at.await(at.run, forSetup, try)
+	} else {
+		try(context.Background())
+	}
 	if err != nil || status != http.StatusOK {
 		r.cfg.Logf("history.read_failed op=%s session=%s status=%d", q.Op, q.Session, status)
 		return a, ErrControlRead

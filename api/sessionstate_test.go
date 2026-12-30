@@ -5,18 +5,15 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/staysup/agentbus/event"
 )
 
 // A session's state is its latest turn's, read when the session is read, on
-// the list and on the single session alike: a session stores none. A held
-// call shows as waiting-for-approval only while its turn works, and a stop
+// the list and on the single session alike: a session stores none. A stop
 // shows as canceled at once.
 func TestSessionShowsItsLatestTurnsState(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
-	sess := e.newSession(t, "/tmp", true)
+	sess := e.newSession(t, "/tmp", false)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"hi"}`)))
 	var st Started
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil {
@@ -36,14 +33,6 @@ func TestSessionShowsItsLatestTurnsState(t *testing.T) {
 	}
 	if l, o := state(); l != "submitted" || o != "submitted" {
 		t.Fatalf("a queued turn's session reads %q and %q, want submitted", l, o)
-	}
-	// A held call of a turn that has not started changes nothing: only a
-	// working turn waits for approval.
-	if _, _, err := e.store.Append(event.Event{ID: "ar_1", Kind: event.ApprovalRequested, Session: sess, Turn: st.Turn, Approval: "ap_1"}); err != nil {
-		t.Fatal(err)
-	}
-	if l, _ := state(); l != "submitted" {
-		t.Fatalf("a queued turn with a held call reads %q, want submitted", l)
 	}
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/turns/"+st.Turn+"/stop", nil)); resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("stop: %d %s", resp.StatusCode, raw)

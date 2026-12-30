@@ -169,10 +169,9 @@ func TestOwnLoginTransportCopiesNotKept(t *testing.T) {
 	}
 }
 
-// A runner of protocol 13 is still taken: its manifest names the whole top
-// as one piece, and control keeps the call as before, its top split in the
-// row now.
-func TestOwnLoginProtocol13ManifestKept(t *testing.T) {
+// A manifest that names the whole top as one piece is kept, its top split in the
+// row. And control takes a runner of MinProtocol to ProtocolVersion, no other.
+func TestOwnLoginWholeTopKeptAndProtocolsTaken(t *testing.T) {
 	w := newOwnWorld(t, true)
 	top := []byte(`{"model":"m","list":["` + strings.Repeat("o", 2*body.TopInline) + `"]}`)
 	ht, pt := partsOf(top)
@@ -180,7 +179,7 @@ func TestOwnLoginProtocol13ManifestKept(t *testing.T) {
 	code, ack := w.record(t, RecordBatch{Events: []json.RawMessage{w.requested("evt_1", "x-1")}, Parts: slices.Concat(pt, pc),
 		Bodies: []RecordBody{{Exchange: "x-1", Kind: BodyCall, Hash: hc}}})
 	if code != 200 || len(ack.Missing) != 0 || len(ack.Refused) != 0 {
-		t.Fatalf("a protocol-13 body: %d %+v", code, ack)
+		t.Fatalf("a body with its whole top: %d %+v", code, ack)
 	}
 	if c, found, err := w.st.CallContext("x-1", true); err != nil || !found || string(c.Request) != string(top) {
 		t.Fatalf("the call on control: %s %v %v", c.Request, found, err)
@@ -198,6 +197,12 @@ func TestOwnLoginProtocol13ManifestKept(t *testing.T) {
 	}
 	if code := send(t, w.srv, w.token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: MinProtocol - 1, Lane: queue.LaneInteractive}, nil); code != 400 {
 		t.Fatalf("take of protocol %d: %d", MinProtocol-1, code)
+	}
+	// 23 ran a boxed scratch's command with no box, and 24 still made new copies.
+	for _, old := range []int{23, 24} {
+		if code := send(t, w.srv, w.token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: old, Lane: queue.LaneInteractive}, nil); code != 400 {
+			t.Fatalf("take of protocol %d: %d", old, code)
+		}
 	}
 	if code := send(t, w.srv, w.token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion + 1, Lane: queue.LaneInteractive}, nil); code != 400 {
 		t.Fatalf("take of protocol %d: %d", ProtocolVersion+1, code)

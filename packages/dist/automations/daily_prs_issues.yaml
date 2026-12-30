@@ -1,0 +1,65 @@
+package: daily_prs_issues
+kind: automation
+version: 1
+title: Daily PRs and issues
+description: |
+  Goes over a repository's open pull requests and new issues, and reports.
+
+  Each day at 07:30 UTC the Steward reads the open pull requests and the
+  issues that are new, and comments where it helps, with nobody asked first.
+  Nothing is merged, closed or pushed. One report comes to you.
+
+  To have it only report, add the line forbid send to the key of the agent
+  Steward (its package says how). The report then holds the comments it would
+  have written. Take the line off to let it comment.
+
+  Before you add it: add the agent Steward (package steward) and the
+  integration github. Open a session for the Steward, with POST
+  /api/v0/sessions, its agent and report none, and give its id as
+  steward_session: every run goes on there, so the Steward knows what it has
+  seen. For another time of day, add a copy of this file with its own schedule.
+inputs:
+  type: object
+  properties:
+    steward_session:
+      type: string
+      description: The Steward's own session, opened once before you add this. It remembers what was seen.
+    owner:
+      type: string
+      description: The owner of the GitHub repository.
+    repo:
+      type: string
+      description: The name of the repository, without its owner.
+  required: [steward_session, owner, repo]
+needs:
+  agents: [Steward]
+  integrations: [github]
+on:
+  schedule: {cron: "30 7 * * *", timezone: UTC}
+  call: {}
+steps:
+  - id: open
+    uses: github/list_pull_requests
+    with:
+      owner: "{inputs.owner}"
+      repo: "{inputs.repo}"
+      state: open
+      sort: updated
+      direction: desc
+      perPage: 50
+      fields: [number, title, user, draft, labels, created_at, updated_at]
+  - id: pass
+    uses: ask_agent
+    with:
+      agent: Steward
+      session: "{inputs.steward_session}"
+      prompt: |
+        Do the daily pass over the GitHub repository
+        {inputs.owner}/{inputs.repo}: its open pull requests, and the issues
+        that are new since this session's last pass. On the first pass, take
+        the issues of the last day.
+
+        Its open pull requests, at most 50, the last changed first:
+        {steps.open.result}
+
+        Report what is new, what you did to each, and what needs me.

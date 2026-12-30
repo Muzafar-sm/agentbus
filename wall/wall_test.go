@@ -14,12 +14,12 @@ import (
 	"testing"
 )
 
-// This build builds the Copy and Sandbox walls and no other.
+// This build builds the Copy wall and no other.
 func TestBuildsCopyOnly(t *testing.T) {
-	if !Builds(Copy) || !Builds(Sandbox) {
-		t.Fatal("Builds(copy) or Builds(sandbox) is false")
+	if !Builds(Copy) {
+		t.Fatal("Builds(copy) is false")
 	}
-	for _, l := range []string{"read_only", ""} {
+	for _, l := range []string{"read_only", "sandbox", ""} {
 		if Builds(l) {
 			t.Fatalf("Builds(%q)", l)
 		}
@@ -380,11 +380,13 @@ func TestStartIsExecveAlone(t *testing.T) {
 	}
 	took := 0
 	take := func() error { took++; return nil }
+	// With no folder named, the starter changes into none.
+	stay := func(dir string) bool { t.Errorf("the starter changed into %q, with none named", dir); return false }
 	env := []string{"PATH=/usr/bin:/bin", "AGENTBUS_WALL_ENV_A=1", "AGENTBUS_WALL_ENV_NODE_OPTIONS=--require x.cjs"}
-	if code := start([]string{"/somewhere/harness", "hi"}, env, take, refuse(syscall.ENOEXEC)); code != 126 {
+	if code := start([]string{"/somewhere/harness", "hi"}, env, take, stay, refuse(syscall.ENOEXEC)); code != 126 {
 		t.Errorf("a file execve refuses: exit %d, want 126", code)
 	}
-	if code := start([]string{"/somewhere/gone"}, env, take, refuse(syscall.ENOENT)); code != 127 {
+	if code := start([]string{"/somewhere/gone"}, env, take, stay, refuse(syscall.ENOENT)); code != 127 {
 		t.Errorf("a file that is not there: exit %d, want 127", code)
 	}
 	want := [][]string{{"/somewhere/harness", "/somewhere/harness", "hi"}, {"/somewhere/gone", "/somewhere/gone"}}
@@ -395,11 +397,11 @@ func TestStartIsExecveAlone(t *testing.T) {
 		t.Errorf("the command's environment %q", gotEnv)
 	}
 	calls = nil
-	if code := start([]string{"no-such-agentbus-test-program"}, env, take, refuse(nil)); code != 127 || len(calls) != 0 {
+	if code := start([]string{"no-such-agentbus-test-program"}, env, take, stay, refuse(nil)); code != 127 || len(calls) != 0 {
 		t.Errorf("a name not on PATH: exit %d, execve calls %q", code, calls)
 	}
 	// Not handed the runner's output: nothing runs.
-	if code := start([]string{"/bin/sh"}, env, func() error { return syscall.EBADF }, refuse(nil)); code != 126 || len(calls) != 0 {
+	if code := start([]string{"/bin/sh"}, env, func() error { return syscall.EBADF }, stay, refuse(nil)); code != 126 || len(calls) != 0 {
 		t.Errorf("no output to take: exit %d, execve calls %q", code, calls)
 	}
 }
@@ -562,6 +564,33 @@ func TestEnvironKeepsTheRunnersTempForSrt(t *testing.T) {
 		}
 		if n != 1 {
 			t.Errorf("%s: the command has %d TMPDIRs: %q", srt.name, n, got)
+		}
+	}
+}
+
+// A turn in the person's folder as it is gets no wall when AgentBus's own
+// folders are inside that folder: the wall hides them, but the turn could
+// still write there.
+func TestNoWallOverAgentBussOwnFolders(t *testing.T) {
+	home := t.TempDir()
+	data, work := filepath.Join(home, "share", "agentbus"), filepath.Join(home, "work")
+	for _, d := range []string{data, work, filepath.Join(work, "copy"), filepath.Join(home, "code")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		dir       string
+		data, own []string
+		want      error
+	}{
+		{home, []string{data}, nil, ErrOverOwn},
+		{home, nil, []string{work}, ErrOverOwn},
+		{filepath.Join(home, "code"), []string{data}, []string{work}, nil},
+		{filepath.Join(work, "copy"), []string{data}, []string{work}, nil},
+	} {
+		if _, err := (Spec{Level: Copy, Dir: c.dir, Data: c.data, Own: c.own}).Settings(); !errors.Is(err, c.want) {
+			t.Errorf("a turn in %s with data %q, own %q: %v, want %v", c.dir, c.data, c.own, err, c.want)
 		}
 	}
 }

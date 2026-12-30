@@ -75,3 +75,15 @@ func TestBuildFields(t *testing.T) {
 	}
 	version, commit = "dev", ""
 }
+
+// A release serves the packages it carries, whatever its environment names.
+func TestAReleaseTakesNoTestPackages(t *testing.T) {
+	defer func(v string) { version = v }(version)
+	env := func(string) string { return "/elsewhere" }
+	for v, want := range map[string]string{"0.7.3": "", "dev": "/elsewhere"} {
+		version = v
+		if got := testPackages(env); got != want {
+			t.Errorf("version %s takes %q, want %q", v, got, want)
+		}
+	}
+}

@@ -21,7 +21,8 @@ var searchIndexMode string
 var indexModes = []string{"empty", "half", "full"}
 
 // withIndex puts s's search index in mode: empty (made, nothing in it),
-// half (every call and reply up to half the highest rowid of each) or full.
+// half (every call and reply up to half the highest rowid of each, and the
+// places one batch of those) or full.
 func withIndex(t testing.TB, s *Store, mode string) {
 	t.Helper()
 	if mode == "" {
@@ -50,6 +51,7 @@ func withIndex(t testing.TB, s *Store, mode string) {
 	if err := s.fillSearchIndex(calls, replies); err != nil {
 		t.Fatal(err)
 	}
+	fillPlaces(t, s, mode == "full")
 }
 
 // Every case of search_test.go passes with the index empty, half filled and
@@ -266,7 +268,7 @@ func TestSearchFilterSkipsOnlyWhatTheIndexRead(t *testing.T) {
 	withIndex(t, s, "full")
 	manyPieces(t, s, 12, map[int]bool{2: true, 10: true})
 	all := allHashes(t, s)
-	f := s.searchFilter("needle", all)
+	f := s.searchFilter(s.r, "needle", all)
 	if f == nil {
 		t.Fatal("a full index gave no filter")
 	}
@@ -281,7 +283,7 @@ func TestSearchFilterSkipsOnlyWhatTheIndexRead(t *testing.T) {
 			t.Errorf("a piece kept past the mark is skipped")
 		}
 	}
-	some := s.searchFilter("needle", all[4:7])
+	some := s.searchFilter(s.r, "needle", all[4:7])
 	if len(some.cannot) != 3 {
 		t.Errorf("asked of 3 indexed pieces without the query, the filter names %d", len(some.cannot))
 	}
@@ -302,7 +304,7 @@ func TestSearchFilterReadsMatchesOnlyInTheSessionsSpan(t *testing.T) {
 	reads := 0
 	s.indexMatchRead = func() { reads++ }
 	all := allHashes(t, s)
-	f := s.searchFilter("needle", all[30:34])
+	f := s.searchFilter(s.r, "needle", all[30:34])
 	if f == nil {
 		t.Fatal("a full index gave no filter")
 	}
@@ -313,7 +315,7 @@ func TestSearchFilterReadsMatchesOnlyInTheSessionsSpan(t *testing.T) {
 		t.Errorf("in the span: a piece without the query is read, or one with it is skipped")
 	}
 	reads = 0
-	if g := s.searchFilter("needle", nil); g == nil || g.skips(all[0]) || reads != 0 {
+	if g := s.searchFilter(s.r, "needle", nil); g == nil || g.skips(all[0]) || reads != 0 {
 		t.Errorf("a session with no pieces: filter %v, %d matches read", g, reads)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +20,7 @@ import (
 
 type rewriteFunc func(session, turn string, body []byte) Rewrite
 
-func (f rewriteFunc) Rewrite(session, turn string, body []byte) Rewrite {
+func (f rewriteFunc) Rewrite(session, turn string, body []byte, _ Betas) Rewrite {
 	return f(session, turn, body)
 }
 
@@ -425,6 +426,88 @@ func TestRewriteRepliedHearsTheStatus(t *testing.T) {
 			}
 			if n != 1 {
 				t.Fatalf("%d of Replied's events emitted, want 1", n)
+			}
+		})
+	}
+}
+
+// betaAsked is a Rewriter that keeps what it was told of the betas.
+type betaAsked struct{ got chan Betas }
+
+func (b betaAsked) Rewrite(_, _ string, _ []byte, betas Betas) Rewrite {
+	b.got <- betas
+	return Rewrite{}
+}
+
+// The Rewriter learns whether the request carries the inline-tools beta
+// (#372) and the per-turn-control one (#763), and nothing else of its
+// headers. Each is matched by its name without its date, among the comma-separated values of every anthropic-beta line, as
+// Claude Code sends it (2.1.355, 2026-12-24). The lines reach the vendor
+// unchanged, and no event and no kept call holds any of them.
+func TestRewriterLearnsOfTwoBetasAlone(t *testing.T) {
+	const mark = "2026-09-15"
+	for name, tc := range map[string]struct {
+		lines []string
+		want  Betas
+	}{
+		"no header":           {nil, Betas{}},
+		"per-turn control":    {[]string{"effort-" + mark + ",per-turn-control-" + mark}, Betas{TurnControl: true}},
+		"both":                {[]string{"per-turn-control-" + mark + ",inline-tools-" + mark}, Betas{InlineTools: true, TurnControl: true}},
+		"alone":               {[]string{"inline-tools-" + mark}, Betas{InlineTools: true}},
+		"among others":        {[]string{"oauth-" + mark + ",inline-tools-" + mark + ",effort-" + mark}, Betas{InlineTools: true}},
+		"after a space":       {[]string{"oauth-" + mark + ", inline-tools-" + mark}, Betas{InlineTools: true}},
+		"on the second line":  {[]string{"oauth-" + mark, "inline-tools-" + mark}, Betas{InlineTools: true}},
+		"with another date":   {[]string{"inline-tools-2027-01-01," + mark}, Betas{InlineTools: true}},
+		"others only":         {[]string{"oauth-" + mark + ",effort-" + mark}, Betas{}},
+		"inside another name": {[]string{"no-inline-tools-" + mark + ",inline-toolset-" + mark + ",no-per-turn-control-" + mark}, Betas{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sent := make(chan []string, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sent <- r.Header.Values("anthropic-beta")
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, okReply)
+			}))
+			t.Cleanup(upstream.Close)
+			u, _ := url.Parse(upstream.URL)
+			mem, k, asked := &event.Memory{}, &keepAll{}, betaAsked{make(chan Betas, 1)}
+			g := New(u, anthropic.Adapter{}, mem)
+			g.KeepBodies(k)
+			g.SetRewriter(asked)
+			srv := httptest.NewServer(g)
+			t.Cleanup(func() { srv.Close(); g.Close() })
+
+			req, err := http.NewRequest("POST", srv.URL+"/s/s1/t/t_1/v1/messages", strings.NewReader(runBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, l := range tc.lines {
+				req.Header.Add("anthropic-beta", l)
+			}
+			resp, err := rawClient().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if got := testwait.Recv(t, "the rewriter asked", asked.got); got != tc.want {
+				t.Errorf("the rewriter was told %v, want %v", got, tc.want)
+			}
+			if got := testwait.Recv(t, "the vendor's request", sent); !slices.Equal(got, tc.lines) {
+				t.Errorf("the vendor got %q, want %q", got, tc.lines)
+			}
+			settled(t, g, "s1", "t_1")
+			evs := waitFor(t, mem, 3)
+			k.mu.Lock()
+			defer k.mu.Unlock()
+			record, err := json.Marshal([]any{evs, k.calls, k.replies})
+			if err != nil || len(k.calls) != 1 {
+				t.Fatalf("%d calls kept (%v)", len(k.calls), err)
+			}
+			for _, s := range []string{mark, "inline-tools", "per-turn-control", "anthropic-beta"} {
+				if strings.Contains(strings.ToLower(string(record)), s) {
+					t.Errorf("the record holds %q: %s", s, record)
+				}
 			}
 		})
 	}

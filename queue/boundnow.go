@@ -8,7 +8,7 @@ import (
 )
 
 // nowParam stands for the time of the call, in nanoseconds, in the text of a
-// query (due, laneTake, barriersBefore, putAwaysDue, givenSQL). The time is
+// query (due, laneTake, barriersBefore, givenSQL). The time is
 // bound, never written into the text: a runner's take, run every second by
 // every runner polling, was a new statement for SQLite to parse at every call
 // (2026-12-22: SQLite's parser was 59% of the api tests' CPU, and the take 37%).

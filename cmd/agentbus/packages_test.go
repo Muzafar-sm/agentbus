@@ -44,7 +44,26 @@ func TestPackagesCheckCommand(t *testing.T) {
 		!strings.Contains(errb.String(), `inputs.properties.harness.enum[1]: "agy" as spec.access: harness agy cannot use access openrouter yet`) {
 		t.Fatalf("a choice no create takes: %d %q", code, errb.String())
 	}
-	for _, args := range [][]string{nil, {"check"}, {"list", good}} {
+	// A line that names something unknown is ok, with a warning that names it.
+	warn := filepath.Join(dir, "test_warn.yaml")
+	doc := `{"package":"test_warn","kind":"agent","version":1,"title":"W","description":"W.","needs":{"policy":{"allow":[{"action":"launchRocket"}]}},"spec":{"name":"W","harness":"claude","access":"subscription","mode":"copy"}}`
+	if err := os.WriteFile(warn, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := runPackages([]string{"check", warn}, &out, &errb); code != 0 || !strings.Contains(out.String(), "ok (agent test_warn") ||
+		!strings.Contains(errb.String(), `warning: needs.policy.allow[0].action: "launchRocket" is no action`) {
+		t.Fatalf("an unknown action: %d %q %q", code, out.String(), errb.String())
+	}
+	// A release's pack refuses it: the line would be shown and never applied.
+	out.Reset()
+	errb.Reset()
+	if code := runPackages([]string{"check", "--strict", good, warn}, &out, &errb); code != 1 || strings.Contains(out.String(), "test_warn") ||
+		!strings.Contains(errb.String(), "1 of 2 package files refused") {
+		t.Fatalf("an unknown action, strict: %d %q %q", code, out.String(), errb.String())
+	}
+	for _, args := range [][]string{nil, {"check"}, {"check", "--strict"}, {"list", good}} {
 		if code := runPackages(args, &out, &errb); code != 2 {
 			t.Errorf("%v: %d", args, code)
 		}

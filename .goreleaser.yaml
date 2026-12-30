@@ -12,13 +12,13 @@ before:
     # cockpit tag of the same name, so cockpit and control always match.
     # Tag the cockpit first. COCKPIT_REPO may name a local checkout.
     - sh tools/pack-cockpit.sh {{ .Tag }}
-    # The registry's packages, packed into the binary (package packages):
-    # StaysUp/agentbus-registry at the tag of the same name, each file
-    # checked first. Tag the registry first too. REGISTRY_REPO may name a
-    # local checkout.
-    - sh tools/pack-registry.sh {{ .Tag }}
-    # AgentBus's tools bundle per platform (Node.js and srt, git, and on
-    # Linux bwrap, socat and ripgrep, pinned by wall/tools.lock), checked
+    # The registry's packages are committed in packages/dist. This stops the
+    # release when they are not StaysUp/agentbus-registry at the tag of the
+    # same name. Tag the registry first too. REGISTRY_REPO may name a local
+    # checkout.
+    - sh tools/pack-registry.sh --check {{ .Tag }}
+    # AgentBus's tools bundle per platform (Node.js and srt, and on Linux
+    # bwrap, socat and ripgrep, pinned by wall/tools.lock), checked
     # against the lock agentbus is built with. The Linux bundles need docker.
     - sh tools/pack-tools.sh
 
@@ -73,8 +73,8 @@ checksum:
     - glob: build/tools-source/agentbus-tools-build.tar.gz
       name_template: "agentbus_{{ .Version }}_tools-build.tar.gz"
 
-# The corresponding source of the GPL and LGPL tools in the bundles (git,
-# socat, bubblewrap), and our scripts that build them, as assets beside the
+# The corresponding source of the GPL and LGPL tools in the bundles
+# (socat, bubblewrap), and our scripts that build them, as assets beside the
 # archives. tools/pack-tools.sh gathers them; THIRD_PARTY.md says what each is.
 release:
   # The formula's download addresses are built from this, not from the

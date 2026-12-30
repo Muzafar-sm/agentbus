@@ -27,7 +27,7 @@ func TestRunRefusedWhenStoreCannotWrite(t *testing.T) {
 	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", `touch "$0"`, mark}}, nil
 	})
-	sess := e.newSession(t, t.TempDir(), true)
+	sess := e.newSession(t, t.TempDir(), false)
 	e.store.Close() // every Append now fails
 	resp, body := do(t, e.req(t, "POST", "/api/v0/turns",
 		strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"hi"}`)))

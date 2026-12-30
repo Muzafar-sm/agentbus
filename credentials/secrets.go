@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -113,6 +114,9 @@ func NewValue(b []byte) (Value, error) {
 	if err != nil || !redact.Rememberable(s) {
 		return Value{}, ErrBadValue
 	}
+	// Hidden from here on in all this process writes, whatever becomes of the
+	// request that carried it.
+	known(s)
 	return Value{s: s}, nil
 }
 
@@ -291,7 +295,10 @@ func (valueless) Value(any) any                 { return nil }
 // Sender sends a Call's copy: an http.Transport of this package's own, made
 // by NewSender. It has no method, so nothing outside this package sends
 // through it or sees what it sends.
-type Sender struct{ t *http.Transport }
+type Sender struct {
+	t   *http.Transport
+	own bool // SenderOptions.OwnConn
+}
 
 // A Sender's limits and pooling: Go's own, from http.DefaultTransport and
 // its dialer in net/http/transport.go of Go 1.27.5. Constants, so nothing
@@ -323,27 +330,86 @@ type SenderOptions struct {
 	// DisableCompression asks the vendor for no compressed reply, so it
 	// reaches the agent as the vendor sent it.
 	DisableCompression bool
+	// OwnConn gives each call a connection of its own, closed after it and
+	// never used again. Once that connection has closed, the call's body is
+	// closed too (ownConn).
+	OwnConn bool
 }
 
 // NewSender is a Sender of this package's own transport, built field by
-// field: Go's dialer, TLS and HTTP/2 with the limits above, and o.
+// field: Go's dialer and TLS, HTTP/1.1 only, with the limits above, and o.
+// HTTP/1.1 is what every harness speaks, and a call goes on as it was sent
+// (gateway/wire_test.go). Each call then has a connection to itself while it
+// runs, so as many idle ones to a host are kept as in all: Go's own two would
+// make a busy relay shake hands again for most calls.
 func NewSender(o SenderOptions) *Sender {
 	dialer := &net.Dialer{Timeout: senderDialTimeout, KeepAlive: senderDialKeepAlive}
 	t := &http.Transport{
 		Proxy:               http.ProxyFromEnvironment,
 		DialContext:         dialer.DialContext,
-		ForceAttemptHTTP2:   true,
+		Protocols:           new(http.Protocols),
 		MaxIdleConns:        senderMaxIdleConns,
+		MaxIdleConnsPerHost: senderMaxIdleConns,
 		IdleConnTimeout:     senderIdleConnTimeout,
 		TLSHandshakeTimeout: handshakeLimit,
 		DisableCompression:  o.DisableCompression,
+	}
+	t.Protocols.SetHTTP1(true)
+	if o.OwnConn {
+		t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := dialer.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &ownConn{Conn: c, gone: make(chan struct{})}, nil
+		}
+		t.DisableKeepAlives = true
 	}
 	if len(o.RootsPEM) > 0 {
 		roots := x509.NewCertPool()
 		roots.AppendCertsFromPEM(o.RootsPEM)
 		t.TLSClientConfig = &tls.Config{RootCAs: roots}
 	}
-	return &Sender{t: t}
+	return &Sender{t: t, own: o.OwnConn}
+}
+
+// ownConn is the connection of one call of an OwnConn Sender. net/http
+// closes it when the vendor's side ends it, but tells the caller only after
+// its own read of the call's body returned (transport.go, mapRoundTripError,
+// Go 1.27.5). A body whose source waits would hold the call for as long, so
+// the body is closed as the connection is, which ends that read.
+type ownConn struct {
+	net.Conn
+	once sync.Once
+	gone chan struct{} // closed as the connection is
+}
+
+func (c *ownConn) Close() error {
+	c.once.Do(func() { close(c.gone) })
+	return c.Conn.Close()
+}
+
+// closesBody is r, whose body is closed once the connection it is given has
+// closed. The trace is this package's own, on a context with none of the
+// caller's values (valueless), and is handed the connection only.
+func closesBody(r *http.Request) *http.Request {
+	if r.Body == nil || r.Body == http.NoBody {
+		return r
+	}
+	body := r.Body
+	return r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
+		conn := i.Conn
+		// TLS to the vendor, and under it TLS to an https proxy.
+		for t, ok := conn.(*tls.Conn); ok; t, ok = conn.(*tls.Conn) {
+			conn = t.NetConn()
+		}
+		if c, ok := conn.(*ownConn); ok {
+			go func() {
+				<-c.gone
+				_ = body.Close()
+			}()
+		}
+	}}))
 }
 
 // Home puts a login into a turn's agent home at its start: links in Dir,
@@ -464,7 +530,6 @@ func (f *Files) Set(n Name, v Value, w Write) (Status, error) {
 	if f.Record == nil {
 		return Status{}, ErrNotRecorded
 	}
-	known(v.s)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_ = f.tidy(false)
@@ -777,6 +842,20 @@ func (f *Files) List() ([]Status, error) {
 	return out, nil
 }
 
+// callOf is the call a sink is, the one sink control's stores put a secret in.
+func callOf(into Sink) (Call, error) {
+	switch s := into.(type) {
+	case Call:
+		if why := s.refused(); why != "" {
+			return Call{}, notSent(&Missing{Why: why})
+		}
+		return s, nil
+	case Home:
+		return Call{}, notSent(&Missing{Why: "control's store puts a secret on a call only, never into a home"})
+	}
+	return Call{}, notSent(&Missing{Why: "control's store puts a secret on a call only"})
+}
+
 // Use puts name's secret into the sink: a Call only. Its error is a
 // *Missing, in fixed words, or Via's own error, which quotes no header.
 // Every error returned before the round trip starts wraps ErrNotSent; an
@@ -785,17 +864,9 @@ func (f *Files) Use(n Name, into Sink) error {
 	if !n.ok() {
 		return notSent(ErrBadName)
 	}
-	var c Call
-	switch s := into.(type) {
-	case Call:
-		c = s
-	case Home:
-		return notSent(&Missing{Why: "control's store puts a secret on a call only, never into a home"})
-	default:
-		return notSent(&Missing{Why: "control's store puts a secret on a call only"})
-	}
-	if why := c.refused(); why != "" {
-		return notSent(&Missing{Why: why})
+	c, err := callOf(into)
+	if err != nil {
+		return err
 	}
 	f.mu.RLock()
 	k, _, has, err := f.read(n)
@@ -864,6 +935,9 @@ func (c Call) send(v string) error {
 		return notSent(&Missing{Why: ErrAgentBusToken})
 	}
 	out.Header.Set(name, sent)
+	if c.Via.own {
+		out = closesBody(out)
+	}
 	resp, err := c.Via.t.RoundTrip(out)
 	if resp != nil {
 		resp.Request = c.Req

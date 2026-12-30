@@ -185,7 +185,92 @@ func (r *Runner) endOutbox(ctx context.Context, at *attempt) {
 	if !on {
 		return
 	}
-	r.drainOne(ctx, at, session, false)
+	l := r.entryLock(at.a.ID)
+	l.Lock()
+	defer l.Unlock()
+	r.drainOne(ctx, at, session, true, false)
+}
+
+// entryLock is the lock of the outbox entry of attemptID: whoever works the
+// entry (the drain, a turn's flush, the attempt's own end) holds it for the
+// whole pass, reading the entry from disk under it, so the entry has one
+// owner at a time, and none drops it while another writes it back (Fable
+// 2026-12-23: the flush and the drain each worked it with an attempt, a
+// cursor and a count of their own). One lock per attempt this runner has
+// seen in the outbox, for its life: a lock removed while another waits on
+// it would let two in.
+func (r *Runner) entryLock(attemptID string) *sync.Mutex { return &r.entryOf(attemptID).mu }
+
+// outEntry is what the runner keeps in memory of one outbox entry: its lock
+// (entryLock), and the drain's pace for it, read and written under the lock.
+type outEntry struct {
+	mu sync.Mutex
+	// lost counts the drain's passes in a row whose batch got no answer while
+	// control answered other calls (await.go): a pass while control answered
+	// nothing puts it back. At recordTries the entry is passed
+	// over for skip passes, twice as many each time up to outboxSkipMax, and
+	// tried again: control is here and this batch does not get through (a
+	// proxy's 413 to a big body), so it is not sent every pass for the
+	// outbox's whole age, and no other entry waits on it. Any answer to it
+	// puts the pace back. In memory only: a runner that starts tries every
+	// entry at once.
+	lost          lostCount
+	skip, backoff int
+}
+
+// outboxSkipMax bounds how many drain passes an entry whose batch does not
+// get through is passed over: an hour of passes.
+const outboxSkipMax = int(time.Hour / OutboxEvery)
+
+// outboxRoomSkip is how many drain passes an entry waits between two asks
+// for room on control for a large event: 10 seconds, always. Its place in
+// control's line is kept for 30 seconds without an ask (jobs/eventjoin.go,
+// waitKeep), so it is not passed over for longer and longer, as an entry
+// whose batch does not get through is, or it would start at the line's end
+// each time (Fable, 2026-12-23).
+const outboxRoomSkip = int(10 * time.Second / OutboxEvery)
+
+func (r *Runner) entryOf(attemptID string) *outEntry {
+	r.entriesMu.Lock()
+	defer r.entriesMu.Unlock()
+	if r.entries == nil {
+		r.entries = map[string]*outEntry{}
+	}
+	e := r.entries[attemptID]
+	if e == nil {
+		e = &outEntry{lost: r.newLost()}
+		r.entries[attemptID] = e
+	}
+	return e
+}
+
+// paced says whether the drain passes over the entry this pass; called
+// under its lock.
+func (e *outEntry) paced() bool {
+	if e.skip > 0 {
+		e.skip--
+		return true
+	}
+	return false
+}
+
+// drained notes how the drain's pass of the entry went, noRoom that it ended
+// on control having no room for a large event; called under its lock.
+func (e *outEntry) drained(took bool, v verdict, noRoom bool) {
+	if took || v == heard {
+		e.lost.n, e.backoff = 0, 0
+		e.lost.mark = e.lost.r.answers.Load()
+		return
+	}
+	if noRoom {
+		e.skip = outboxRoomSkip
+		return
+	}
+	e.lost.note(v)
+	if e.lost.over() {
+		e.backoff = min(max(2*e.backoff, 1), outboxSkipMax)
+		e.skip, e.lost.n = e.backoff, 0
+	}
 }
 
 // historyDone tells the runner's History that the attempt's turn ended
@@ -202,18 +287,36 @@ func (r *Runner) historyDone(at *attempt) {
 // 5xx recordTries passes in a row, or, when aged is set, it is older than
 // OutboxMaxAge. Anything else, control away or the runner's own store
 // unreadable, keeps it for the next pass.
-func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, aged bool) (took bool) {
+//
+// v is the pass as a wait for control reads it (await.go, flushSession):
+// heard when control took the record or refused it, else its last batch's
+// verdict; the runner's own store unreadable is unusable.
+//
+// own says the pass is the outbox's own: its drain, at its own pace
+// (drainOutbox), or the attempt's end (endOutbox). Only such a pass counts
+// a 5xx towards giving the record up, or gives it up for its age. A pass on
+// behalf of another turn's wait for control (flushSession) never decides
+// that this record is given up, and leaves its count as it was (review
+// 2026-12-23: a flush's three tries, a few seconds of control's own 500s
+// just after a restart, gave up an earlier turn's record control never got).
+func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, own, aged bool) (took bool, v verdict) {
 	// Settled first: what was recorded before is then all in the store, and
 	// the forward below sends it. A runner before this one that stopped
 	// took its gateways' calls with it, so its turns read as settled here.
 	settled := r.cfg.Settled == nil || r.cfg.Settled(session, at.job.Turn)
 	at.mu.Lock()
-	at.refused, at.fived = false, false
+	at.refused, at.fived, at.heard = false, false, unusable
 	at.mu.Unlock()
 	took, _ = at.forward(ctx, session, false)
 	at.mu.Lock()
 	refused, fived := at.refused, at.fived
-	if fived {
+	switch {
+	case took || refused:
+		v = heard
+	default:
+		v = at.heard // unusable when no batch was sent: the store failed
+	}
+	if fived && own {
 		at.fives++
 	}
 	fives := at.fives
@@ -227,6 +330,8 @@ func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, aged
 		// Control holds the turn: this store's copy of it goes, once
 		// control says it lacks nothing of it.
 		r.removeHeld(ctx, session, at.job.Turn)
+	case !own:
+		// Another turn's wait: the drain decides the rest at its pace.
 	case fives >= recordTries:
 		r.cfg.Logf("job %s: control failed the turn's record %d times; it leaves the outbox, and its events stay in this runner's store", at.job.ID, fives)
 		r.dropOutbox(at.a.ID)
@@ -242,7 +347,7 @@ func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, aged
 		r.saveOutbox(at, session, at.sent.after)
 		at.fwdMu.Unlock()
 	}
-	return took
+	return took, v
 }
 
 func (r *Runner) dropOutbox(attemptID string) {
@@ -259,10 +364,10 @@ func (r *Runner) sendOutbox(ctx context.Context, wg *sync.WaitGroup) {
 	if r.cfg.Outbox == "" {
 		return
 	}
-	// A retiring runner stops sending with its take loops, in the middle of
-	// a pass too: what it did not send stays on disk for the runner that
-	// starts next.
-	ctx, stop := context.WithCancel(ctx)
+	// No job's own work: a retiring runner stops sending with its take
+	// loops, in the middle of a pass too, a call under way cut (untilRetired):
+	// what it did not send stays on disk for the runner that starts next.
+	ctx, stop := r.untilRetired(ctx)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -272,17 +377,8 @@ func (r *Runner) sendOutbox(ctx context.Context, wg *sync.WaitGroup) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-r.cfg.Retire:
-				return
 			case <-time.After(OutboxEvery):
 			}
-		}
-	}()
-	go func() {
-		select {
-		case <-ctx.Done():
-		case <-r.cfg.Retire:
-			stop()
 		}
 	}()
 }
@@ -314,11 +410,21 @@ func (r *Runner) drainOutbox(ctx context.Context) {
 		if _, err := os.Stat(r.keptPath(id)); r.cfg.Finishes != "" && err == nil {
 			continue
 		}
-		e, ok := r.readEntry(d)
-		if !ok {
+		// An entry a turn's flush works now is the flush's: the drain
+		// comes back to it on its next pass.
+		oe := r.entryOf(id)
+		if !oe.mu.TryLock() {
 			continue
 		}
-		r.drainOne(ctx, r.entryAttempt(e), e.Session, time.Since(e.Opened) > OutboxMaxAge)
+		if e, ok := r.readEntry(d); ok && !oe.paced() {
+			at := r.entryAttempt(e)
+			took, v := r.drainOne(ctx, at, e.Session, true, time.Since(e.Opened) > OutboxMaxAge)
+			at.mu.Lock()
+			noRoom := at.noRoom
+			at.mu.Unlock()
+			oe.drained(took, v, noRoom && !took)
+		}
+		oe.mu.Unlock()
 	}
 	r.reclaim()
 }
@@ -361,10 +467,15 @@ func (r *Runner) entryAttempt(e outboxEntry) *attempt {
 
 // flushSession sends control what it lacks of session's earlier turns, before
 // a turn of the session reads them from control (history.go): every outbox
-// entry of the session but the attempt's own, self. It says whether control
+// entry of the session but the attempt's own, self's. It says whether control
 // took all of them; a turn that reads its history from control does not
-// start when it did not (FlushFailed).
-func (r *Runner) flushSession(ctx context.Context, session, self string) bool {
+// start when it did not (FlushFailed). Each entry waits for control by the
+// runner's one rule (await), as self's history reads do: a turn set
+// up while control restarts starts once control is back, and one stopped
+// meanwhile ends as its stop asks (the caller's setupStopped). Its passes
+// are not the outbox's own (drainOne): however its wait ends, an entry
+// control did not take stays for the drain, with the count it had.
+func (r *Runner) flushSession(ctx context.Context, session string, self *attempt) bool {
 	if r.cfg.Outbox == "" || session == "" {
 		return true
 	}
@@ -376,7 +487,7 @@ func (r *Runner) flushSession(ctx context.Context, session, self string) bool {
 	all := true
 	for _, d := range entries {
 		id, ok := strings.CutSuffix(d.Name(), ".json")
-		if !ok || id == self {
+		if !ok || id == self.a.ID {
 			continue
 		}
 		e, ok := r.readEntry(d)
@@ -385,12 +496,56 @@ func (r *Runner) flushSession(ctx context.Context, session, self string) bool {
 			// nothing a turn could be read from.
 			continue
 		}
-		at := r.liveAttempt(id)
-		if at == nil {
-			at = r.entryAttempt(e)
-		}
-		if !r.drainOne(ctx, at, e.Session, false) {
+		took, said := false, false
+		end := self.await(ctx, forSetup, func(call context.Context) verdict {
+			// Each try owns the entry for its pass, and reads it afresh: the
+			// drain may have sent some of it, or taken it out, meanwhile.
+			l := r.entryLock(id)
+			l.Lock()
+			defer l.Unlock()
+			at := r.liveAttempt(id)
+			if at == nil {
+				if _, err := os.Stat(r.outboxPath(id)); errors.Is(err, fs.ErrNotExist) {
+					// Gone: control holds it, or the drain gave it up on
+					// control's own answer. Nothing more of it to send.
+					took = true
+					return heard
+				}
+				e, ok := r.readEntry(d)
+				if !ok {
+					return unusable
+				}
+				at = r.entryAttempt(e)
+			}
+			var v verdict
+			at.mu.Lock()
+			at.tooLarge, at.noRoom = false, false
+			at.mu.Unlock()
+			took, v = r.drainOne(call, at, e.Session, false, false)
+			at.mu.Lock()
+			tooLarge, noRoom := at.tooLarge, at.noRoom
+			at.mu.Unlock()
+			self.mu.Lock()
+			// The last try's reason stands: the one the flush ended on.
+			self.flushTooLarge, self.flushNoRoom = tooLarge, noRoom && !took
+			self.mu.Unlock()
+			if v == noAnswer && !said {
+				said = true
+				r.cfg.Logf("outbox.flush_waits job=%s session=%s", self.job.ID, session)
+			}
+			return v
+		})
+		if !took {
 			all = false
+		}
+		switch end {
+		case awaitUnreached:
+			// Control is here and this entry does not get through: the turn
+			// fails (FlushFailed), and the entry stays for the drain.
+			r.cfg.Logf("outbox.flush_unreached job=%s session=%s", self.job.ID, session)
+		case awaitHeard, awaitUnusable:
+		default:
+			return false // stopped: the caller ends the turn as the stop asks
 		}
 	}
 	return all
@@ -399,6 +554,16 @@ func (r *Runner) flushSession(ctx context.Context, session, self string) bool {
 // FlushFailed is why a turn did not start when control did not take what
 // this runner held of the session's earlier turns.
 const FlushFailed = "control does not hold all of this session's earlier turns yet, and this runner could not send them, so the turn did not start; check that the runner reaches control, then send it again"
+
+// FlushNoRoom is why a turn did not start when control had no room for an
+// event of the session's earlier turns sent in parts (jobs/eventjoin.go):
+// other turns' large events held it.
+const FlushNoRoom = "control is taking other large events now and had no room for one of this session's earlier turns, so the turn did not start; send it again in a few minutes"
+
+// FlushTooLarge is why a turn did not start when a proxy before control
+// refused what this runner held of the session's earlier turns as larger
+// than its body limit, even one part alone (send).
+const FlushTooLarge = "this session's earlier turns could not be sent to control: a proxy before control refused them as larger than its body limit, so the turn did not start; raise that proxy's limit (nginx: client_max_body_size), then send it again"
 
 // liveAttempt is the attempt id this runner works on now, or nil.
 func (r *Runner) liveAttempt(attemptID string) *attempt {
@@ -432,4 +597,24 @@ func (r *Runner) retiring() bool {
 	default:
 		return false
 	}
+}
+
+// untilRetired is ctx, ended also once the runner retires (Config.Retire):
+// the context of what is no job's, the housekeeping (the trim, the outbox's
+// drain), so a call of theirs under way is cut at once and an idle runner
+// that retires leaves at once, and the take loops' pause between takes. A
+// take itself is never cut by it (loop). A job's own work never
+// runs in it: a job taken goes on as on a runner that is not retiring.
+func (r *Runner) untilRetired(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	if r.cfg.Retire != nil {
+		go func() {
+			select {
+			case <-r.cfg.Retire:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	return ctx, cancel
 }

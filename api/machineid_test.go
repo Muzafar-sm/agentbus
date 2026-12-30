@@ -30,7 +30,7 @@ func TestNoReplyNamesARunnersSignInID(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	const machine = "con_0123456789abcdef"
-	register := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(`{"name":"mac","protocol":13,"capabilities":{"machine":"`+machine+`"}}`))
+	register := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(`{"name":"mac","protocol":26,"capabilities":{"machine":"`+machine+`"}}`))
 	register.Header.Set("Authorization", "Bearer "+enrollTok)
 	resp, raw := do(t, register)
 	var run jobs.Enrolled
@@ -38,7 +38,7 @@ func TestNoReplyNamesARunnersSignInID(t *testing.T) {
 		t.Fatalf("register: %d %s", resp.StatusCode, raw)
 	}
 	report := jobs.RunnerBeat{Protocol: jobs.ProtocolVersion, Generation: 1, Probed: true, Capabilities: &queue.Capabilities{
-		Machine: machine, Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}},
+		Machine: machine, Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true},
 		Inventory: &queue.Inventory{Turns: queue.Class{Total: 2}, FolderJobs: queue.Class{Total: 2}, CPUs: 4},
 		CLIs:      []harness.Report{{Name: "claude", Installed: true, Version: "2.1.319", Login: harness.LoginYes}},
 		Folders:   []queue.FolderInfo{{Ref: "fld_0123456789abcdef", Name: "repo"}}}}
@@ -49,11 +49,11 @@ func TestNoReplyNamesARunnersSignInID(t *testing.T) {
 		t.Fatalf("report: %d %s", resp.StatusCode, raw)
 	}
 	// A session whose copy this runner holds.
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "p",
-		FolderRef: "fld_0123456789abcdef", Machine: machine, Isolate: true}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "p",
+		FolderRef: "fld_0123456789abcdef", Machine: machine}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
-	j, a, ok, _, err := e.q.Take(run.Runner.ID, time.Minute, queue.LaneInteractive)
+	j, a, ok, err := e.q.Take(run.Runner.ID, time.Minute, queue.LaneInteractive)
 	if err != nil || !ok {
 		t.Fatalf("take: %v %v", ok, err)
 	}
@@ -61,10 +61,10 @@ func TestNoReplyNamesARunnersSignInID(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := e.q.End(run.Runner.ID, a.ID, 1, queue.Finish{Status: queue.Finished, Session: j.Session,
-		Result: []byte(`{"changeset":"` + strings.Repeat("1", 64) + `"}`), Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: j.ID}}); err != nil {
+		Result: []byte(`{"changeset":"` + strings.Repeat("1", 64) + `"}`), Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder}}); err != nil {
 		t.Fatal(err)
 	}
-	seedWorkspaceOn(t, e.store, j.Session, "", "fld_0123456789abcdef", machine, true)
+	seedWorkspaceOn(t, e.store, j.Session, "", "fld_0123456789abcdef", machine, false)
 
 	// By its machine id it answers; by its sign-in id, 404 on every route.
 	resp, raw = do(t, e.req(t, "GET", "/api/v0/runners/"+machine, nil))
@@ -114,8 +114,8 @@ func TestNoReplyNamesARunnersSignInID(t *testing.T) {
 	}
 	resp, raw = do(t, e.req(t, "GET", "/api/v0/sessions/"+j.Session, nil))
 	var s OneSession
-	if resp.StatusCode != 200 || json.Unmarshal([]byte(raw), &s) != nil || s.Session.Copy == nil || s.Session.Copy.Runner != machine {
-		t.Errorf("the session's copy, want on %s: %d %s", machine, resp.StatusCode, raw)
+	if resp.StatusCode != 200 || json.Unmarshal([]byte(raw), &s) != nil || s.Session.ID != j.Session || strings.Contains(raw, `"copy"`) {
+		t.Errorf("the session, which names no copy: %d %s", resp.StatusCode, raw)
 	}
 }
 
@@ -131,7 +131,7 @@ func TestMachineSignedInAgainKeepsItsRow(t *testing.T) {
 	beat := func(tok string, gen int64) {
 		t.Helper()
 		body, _ := json.Marshal(jobs.RunnerBeat{Protocol: jobs.ProtocolVersion, Generation: gen, Probed: true, Capabilities: &queue.Capabilities{
-			Machine: machine, Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}},
+			Machine: machine, Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true},
 			Inventory: &queue.Inventory{Turns: queue.Class{Total: 2}, FolderJobs: queue.Class{Total: 2}, CPUs: 4},
 			Folders:   []queue.FolderInfo{{Ref: "fld_00000000000000dd", Name: "repo"}}}})
 		r := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(string(body)))
@@ -142,7 +142,7 @@ func TestMachineSignedInAgainKeepsItsRow(t *testing.T) {
 	}
 	join := func() (jobs.LoginStarted, string) {
 		t.Helper()
-		r := e.req(t, "POST", "/api/v0/runner/login", strings.NewReader(`{"name":"vm","protocol":13,"capabilities":{"os":"linux","machine":"`+machine+`"}}`))
+		r := e.req(t, "POST", "/api/v0/runner/login", strings.NewReader(`{"name":"vm","protocol":26,"capabilities":{"os":"linux","machine":"`+machine+`"}}`))
 		r.Header.Del("Authorization")
 		r.Header.Set("Content-Type", "application/json") // as agentbus join sends it
 		resp, raw := do(t, r)
@@ -176,11 +176,11 @@ func TestMachineSignedInAgainKeepsItsRow(t *testing.T) {
 		t.Fatalf("turns at once: %d %s", resp.StatusCode, raw)
 	}
 	// A session on the machine, its copy held by the first sign-in.
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "p",
-		FolderRef: "fld_00000000000000dd", Machine: machine, Isolate: true}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "p",
+		FolderRef: "fld_00000000000000dd", Machine: machine}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
-	j, a, ok, _, err := e.q.Take(firstID, time.Minute, queue.LaneInteractive)
+	j, a, ok, err := e.q.Take(firstID, time.Minute, queue.LaneInteractive)
 	if err != nil || !ok {
 		t.Fatalf("take: %v %v", ok, err)
 	}
@@ -188,13 +188,13 @@ func TestMachineSignedInAgainKeepsItsRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := e.q.End(firstID, a.ID, 1, queue.Finish{Status: queue.Finished, Session: j.Session,
-		Result: []byte(`{"changeset":"` + strings.Repeat("1", 64) + `"}`), Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: j.ID}}); err != nil {
+		Result: []byte(`{"changeset":"` + strings.Repeat("1", 64) + `"}`), Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder}}); err != nil {
 		t.Fatal(err)
 	}
 
 	second, secondID := join()
 	// Approved, the machine is the new sign-in's at once.
-	r := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"protocol":13,"generation":2}`))
+	r := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"protocol":26,"generation":2}`))
 	r.Header.Set("Authorization", "Bearer "+first.Token)
 	if resp, raw := do(t, r); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("the old sign-in beats: %d %s, want 401", resp.StatusCode, raw)
@@ -208,11 +208,11 @@ func TestMachineSignedInAgainKeepsItsRow(t *testing.T) {
 		t.Fatalf("the machine's row: %+v, want %s with its turns at once 5 and its folder", r, machine)
 	}
 	// The session's next turn goes to the new sign-in.
-	next, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: ids.SessionID(j.Session), Harness: "claude", Prompt: "again"}, queue.Links{})
+	next, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: ids.SessionID(j.Session), Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "again"}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, _, ok, _, err := e.q.Take(secondID, time.Minute, queue.LaneInteractive)
+	got, _, ok, err := e.q.Take(secondID, time.Minute, queue.LaneInteractive)
 	if err != nil || !ok || got.ID != next.ID {
 		t.Fatalf("the new sign-in takes the session's next turn: %v %v", ok, err)
 	}

@@ -29,7 +29,7 @@ func TestXProcSavedTreeStopsAShellAfterARestart(t *testing.T) {
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
 	loginFake(t)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
-		append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome, "AGENTBUS_TEST_CLOCK_SKEW_FILE="+clock), reListening)
+		append(ownEnv(t).Environ(), usedHome(t, x.serverHome), "AGENTBUS_TEST_CLOCK_SKEW_FILE="+clock), reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	// The shell reads a fifo only this test process writes to: it ends when
 	// this process does, however it ends.
@@ -50,7 +50,7 @@ func TestXProcSavedTreeStopsAShellAfterARestart(t *testing.T) {
 	rn := x.startSweepRunner(t, home, folder)
 	x.waitFolders(1)
 	f := x.folders()[0]
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": f.Ref, "machine": f.Machine, "prompt": "work", "isolate": true})
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": f.Ref, "machine": f.Machine, "prompt": "work"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("turn: %d %+v", code, st)
 	}

@@ -10,26 +10,24 @@ import (
 	"strings"
 )
 
-// The registry's packages, packed at release time (tools/pack-registry.sh,
-// run by .goreleaser.yaml) in the registry's own layout: dist/agents/*.yaml.
-// Git keeps only dist/.keep, so a source build carries none of the
-// registry's packages: only the framework's policy presets (presets/).
+// The registry's packages, in the registry's own layout: dist/agents/*.yaml.
+// They are committed, with the registry commit they came from (dist/COMMIT),
+// so every build carries them; tools/pack-registry.sh writes them, and stops
+// a release when they are not the registry's at its tag.
 //
 //go:embed all:dist
 var embedded embed.FS
 
 // Set is the packages control serves: today the built-ins this binary
-// carries, and the policy presets every build carries. Its methods are the
-// store's three reads: list, get, and (in Parse) check. A Set is never changed once loaded.
+// carries. Its methods are the store's three reads: list, get, and (in Parse)
+// check. A Set is never changed once loaded.
 type Set struct {
 	list []Package // by kind, then name
 }
 
 // Builtin is the packages packed into this binary, each checked as the
-// registry's CI checks it. A source build that was not packed has none. An
-// error means a packed file fails the check: the release was packed from a
-// registry this build cannot read. The policy presets are in it, packed or
-// not (Load).
+// registry's CI checks it. An error means a packed file fails the check: it
+// was packed from a registry this build cannot read.
 func Builtin() (*Set, error) {
 	sub, err := fs.Sub(embedded, "dist")
 	if err != nil {
@@ -43,16 +41,8 @@ func Builtin() (*Set, error) {
 // with source. A file other than a .yaml in a kind's folder is refused, as
 // a file in no kind's folder is skipped: the README and the licence. Files
 // whose names start with a dot (.keep, .gitkeep) are skipped.
-//
-// The framework's policy presets (Presets) are in every set, read first
-// through the same check, with source framework. A policy in fsys named as
-// a preset replaces it, whole and never merged, with fsys's source: a
-// company may ship its own default (DESIGN_policy_on_keys.md, section 1).
 func Load(fsys fs.FS, source string) (*Set, error) {
 	s := &Set{}
-	if err := s.load(presets(), SourceFramework); err != nil {
-		return nil, err
-	}
 	if err := s.load(fsys, source); err != nil {
 		return nil, err
 	}
@@ -66,9 +56,7 @@ func Load(fsys fs.FS, source string) (*Set, error) {
 	return s, nil
 }
 
-// load adds every package in fsys to s, marked with source. A policy of the
-// same name as a framework preset replaces it; any other package of the
-// same kind and name as one already in s is refused.
+// load adds every package in fsys to s, marked with source.
 func (s *Set) load(fsys fs.FS, source string) error {
 	folders := make([]string, 0, len(Folders))
 	for f := range Folders {
@@ -100,27 +88,10 @@ func (s *Set) load(fsys fs.FS, source string) error {
 				return fmt.Errorf("packages: %w", err)
 			}
 			p.Source = source
-			if i := s.index(p.Kind, p.Package); i >= 0 {
-				if s.list[i].Source != SourceFramework || p.Kind != KindPolicy {
-					return fmt.Errorf("packages: %s: a %s package named %s is already served", name, p.Kind, p.Package)
-				}
-				s.list[i] = p
-				continue
-			}
 			s.list = append(s.list, p)
 		}
 	}
 	return nil
-}
-
-// index is where the package of kind named name is in s, or -1.
-func (s *Set) index(kind, name string) int {
-	for i, p := range s.list {
-		if p.Kind == kind && p.Package == name {
-			return i
-		}
-	}
-	return -1
 }
 
 func kindOrder(k string) int {

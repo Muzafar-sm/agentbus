@@ -6,15 +6,14 @@ package runner
 // walk first reads the disk against the runner's marks, and makes room when
 // it is tight (disk.go).
 //
-// Keeping it cheap. A copy can hold hundreds of thousands of files, so a
-// walk of every copy on every report would cost seconds a minute on a busy
-// machine. So:
+// Keeping it cheap. A home or a scratch can hold hundreds of thousands of
+// files, so a walk of each on every report would cost seconds a minute on a
+// busy machine. So:
 //
 //   - The walk runs on a loop of its own, never in a beat: a beat sends the
 //     last walk's figures (caps), whatever the walk costs.
-//   - Each top-level part (a copy, its record, cache and temps, a home, the
-//     blob cache, the logs) keeps the size its last walk found. A walk
-//     measures a part again only when a job that names it (its workspace,
+//   - Each top-level part (a home, a cache, the logs) keeps the size its last walk found. A walk
+//     measures a part again only when a job that names it (its
 //     session or agent) ran since, when it is new, or when its size is
 //     older than storageMaxAge. A part whose job is still running is
 //     measured on every walk. An idle machine's walk reads a few folders
@@ -42,35 +41,24 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/staysup/agentbus/clock"
-	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/workspace"
+	"github.com/staysup/agentbus/runner/owndirs"
 )
 
 // Storage is the runner's own folder, which the runner sizes and reports.
-// Its copies are in Config.Workdir and its homes where the engine keeps
+// Its homes are where the engine keeps
 // them (run.Engine.HomeFolders), all inside Work.
 type Storage struct {
 	// State is the runner's state folder, and Work its work folder.
 	State, Work string
 	// Store is the runner's record, a file in State; its -wal and -shm
-	// files beside it count with it. BlobCache and Logs are folders in
-	// State.
-	Store, BlobCache, Logs string
+	// files beside it count with it. Logs is a folder in State.
+	Store, Logs string
 	// TestFree, when set, is the free space reported for the disk, in
 	// bytes, in place of the disk's own (AGENTBUS_TEST_DISK_FREE), read at
 	// each reading: a test of the marks needs no full disk. Tests only.
 	TestFree func() (int64, error)
-	// TempRoots are folders outside the runner's folder, of its own, where
-	// its turns' temp folders are kept, one per copy: <root>/<copy key>
-	// (isolation.OutsideTemps). They are measured and cleared with the
-	// copy's temps, and a close removes its copy's (isolation.Close);
-	// nothing else under a root is touched.
-	TempRoots []string
-	// SweepBlobCache, when set, removes from the blob cache what is past
-	// its grace, as its hourly sweep does: a tight disk sweeps it at once.
-	SweepBlobCache func(context.Context) error
 }
 
 // storageMaxAge is how old a part's size may grow before a walk measures it
@@ -88,12 +76,10 @@ type meter struct {
 	mu sync.Mutex
 	// busy and dirty are, by name (the state folder, a session, an agent),
 	// what a running job holds and what one that ended held since the last
-	// walk; copies and dirtyCopies the same of copies, by key.
-	busy        map[string]int
-	dirty       map[string]bool
-	copies      map[workspace.CopyKey]int
-	dirtyCopies map[workspace.CopyKey]bool
-	kick        chan struct{}
+	// walk.
+	busy  map[string]int
+	dirty map[string]bool
+	kick  chan struct{}
 
 	sizes map[string]sized // by path, the walk loop's own
 }
@@ -104,20 +90,18 @@ type sized struct {
 	at           time.Time
 }
 
-// touch is what a job may change: by name, the state folder, its session's
-// home and its agent's home; by key, its copy (its copy, record, cache and
-// temps).
+// touch is what a job may change, by name: the state folder, its session's
+// home, its agent's home and its agent's cache (by the key it acts with).
 type touch struct {
 	names []string
-	copy  workspace.CopyKey
 }
 
 // touchOf is what job may change.
 func touchOf(job queue.Job) touch {
-	t := touch{names: []string{stateName}, copy: copyKeyOf(job)}
-	own := []string{job.Session, string(job.Spec.AgentID)}
+	t := touch{names: []string{stateName}}
+	own := []string{job.Session, string(job.Spec.AgentID), job.Spec.AgentKey, string(job.Spec.Scratch)}
 	if d := job.Spec.Remove; d != nil {
-		own = append(own, d.Session, string(d.Agent))
+		own = append(own, d.Session, string(d.Agent), string(d.Scratch))
 	}
 	for _, n := range own {
 		if n != "" {
@@ -136,13 +120,10 @@ func (m *meter) jobBegan(t touch) {
 	for _, n := range t.names {
 		m.busy[n]++
 	}
-	if !t.copy.IsZero() {
-		m.copies[t.copy]++
-	}
 }
 
 // jobEnded lets go of what t names, marks it for the next walk, and asks
-// for a walk now, so a close or a turn shows in the report without waiting
+// for a walk now, so a removal or a turn shows in the report without waiting
 // for the next interval.
 func (m *meter) jobEnded(t touch) {
 	m.mu.Lock()
@@ -152,12 +133,6 @@ func (m *meter) jobEnded(t touch) {
 			delete(m.busy, n)
 		}
 		m.dirty[n] = true
-	}
-	if !t.copy.IsZero() {
-		if m.copies[t.copy]--; m.copies[t.copy] <= 0 {
-			delete(m.copies, t.copy)
-		}
-		m.dirtyCopies[t.copy] = true
 	}
 	m.mu.Unlock()
 	m.walkNow()
@@ -172,12 +147,6 @@ func (m *meter) made() {
 	}
 	if m.dirty == nil {
 		m.dirty = map[string]bool{}
-	}
-	if m.copies == nil {
-		m.copies = map[workspace.CopyKey]int{}
-	}
-	if m.dirtyCopies == nil {
-		m.dirtyCopies = map[workspace.CopyKey]bool{}
 	}
 }
 
@@ -263,8 +232,7 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 	began := clock.Now()
 	m.mu.Lock()
 	dirty, busy := m.dirty, maps.Clone(m.busy)
-	dirtyCopies, busyCopies := m.dirtyCopies, maps.Clone(m.copies)
-	m.dirty, m.dirtyCopies = nil, nil
+	m.dirty = nil
 	m.mu.Unlock()
 	if m.sizes == nil {
 		m.sizes = map[string]sized{}
@@ -273,13 +241,11 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 	var walked, files int64
 	seen := map[string]bool{}
 	// size is the bytes of the part at path, which names touch: kept, or
-	// measured again. copySize is size of a part of copy key.
-	var size func(path string, names ...string) int64
-	sizeOf := func(path string, key workspace.CopyKey, names ...string) int64 {
+	// measured again.
+	size := func(path string, names ...string) int64 {
 		seen[path] = true
 		c, ok := m.sizes[path]
 		again := !ok || now.Sub(c.at) >= storageMaxAge
-		again = again || (!key.IsZero() && (dirtyCopies[key] || busyCopies[key] > 0))
 		for _, n := range names {
 			again = again || dirty[n] || busy[n] > 0
 		}
@@ -292,8 +258,6 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 		}
 		return c.bytes
 	}
-	size = func(path string, names ...string) int64 { return sizeOf(path, workspace.CopyKey{}, names...) }
-	copySize := func(path string, key workspace.CopyKey) int64 { return sizeOf(path, key) }
 	rows := map[string]*queue.StorageKind{}
 	for _, k := range queue.StorageKinds {
 		rows[k] = &queue.StorageKind{Kind: k}
@@ -302,9 +266,9 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 		n := 0
 		rows[k].Count = &n
 	}
-	counted(queue.StorageCopies)
 	counted(queue.StorageAgentHomes)
 	counted(queue.StorageSessionHomes)
+	counted(queue.StorageScratch)
 	counted(queue.StorageUnrecorded)
 	add := func(k string, b int64, count bool) {
 		rows[k].Bytes += b
@@ -314,8 +278,7 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 	}
 	var total int64
 
-	// The state folder: the store by its files, the blob cache and the
-	// logs, and the rest of it in the whole only.
+	// The state folder: the store by its files, the logs, and the rest of it in the whole only.
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if fi, err := os.Lstat(s.Store + suffix); err == nil {
 			add(queue.StorageStore, blocksOf(fi), false)
@@ -327,10 +290,6 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 			p := filepath.Join(s.State, e.Name())
 			switch {
 			case p == s.Store || p == s.Store+"-wal" || p == s.Store+"-shm":
-			case p == s.BlobCache:
-				b := size(p, stateName)
-				add(queue.StorageBlobCache, b, false)
-				total += b
 			case p == s.Logs:
 				b := size(p, stateName)
 				add(queue.StorageLogs, b, false)
@@ -341,7 +300,7 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 		}
 	}
 
-	// The work folder: the copies, the homes, and what nobody made.
+	// The work folder: the homes, the caches, and what nobody made.
 	unrecorded := func(path string, names ...string) {
 		b := size(path, names...)
 		add(queue.StorageUnrecorded, b, true)
@@ -373,7 +332,29 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 		p := filepath.Join(s.Work, e.Name())
 		switch {
 		case p == r.cfg.Workdir && e.IsDir():
-			total += r.measureCopies(rows, copySize, unrecorded)
+			// No kind of the runner's: in the whole only, as the rest of the
+			// state folder is.
+			total += size(p)
+		case p == r.cfg.Caches && e.IsDir():
+			keys := owndirs.AgentCaches(p)
+			subs, _ := os.ReadDir(p)
+			for _, sub := range subs {
+				sp := filepath.Join(p, sub.Name())
+				if !slices.Contains(keys, sub.Name()) {
+					unrecorded(sp)
+					continue
+				}
+				b := size(sp, sub.Name())
+				add(queue.StorageCaches, b, false)
+				total += b
+			}
+		case p == r.cfg.Scratch && e.IsDir():
+			subs, _ := os.ReadDir(p)
+			for _, sub := range subs {
+				b := size(filepath.Join(p, sub.Name()), sub.Name())
+				add(queue.StorageScratch, b, true)
+				total += b
+			}
 		case e.IsDir() && (p == filepath.Dir(sessions) || p == filepath.Dir(agents)):
 			subs, _ := os.ReadDir(p)
 			for _, sub := range subs {
@@ -416,33 +397,6 @@ func (r *Runner) measureStorage(now time.Time) *queue.StorageReport {
 		r.cfg.Logf("runner.storage walked=%d files=%d took=%s bytes=%d", walked, files, clock.Since(began).Round(time.Millisecond), total)
 	}
 	return rep
-}
-
-// measureCopies adds what the copies folder holds to rows, and answers its
-// bytes. A copy counts by its record: a part of a space with no record is
-// unrecorded, as is any name the isolation package did not make.
-func (r *Runner) measureCopies(rows map[string]*queue.StorageKind, size func(string, workspace.CopyKey) int64, unrecorded func(string, ...string)) int64 {
-	var total int64
-	for _, p := range append(isolation.Parts(r.cfg.Workdir), r.outsideTemps(r.cfg.Workdir)...) {
-		if !p.Recorded {
-			unrecorded(p.Path)
-			continue
-		}
-		b := size(p.Path, p.Key)
-		total += b
-		switch p.Kind {
-		case isolation.PartCache:
-			rows[queue.StorageCaches].Bytes += b
-		case isolation.PartTemp:
-			rows[queue.StorageTemps].Bytes += b
-		case isolation.PartRecord:
-			rows[queue.StorageCopies].Bytes += b
-			*rows[queue.StorageCopies].Count++
-		default:
-			rows[queue.StorageCopies].Bytes += b
-		}
-	}
-	return total
 }
 
 // workDisk is the runner's work folder and the filesystem it is on, for

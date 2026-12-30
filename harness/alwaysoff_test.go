@@ -37,9 +37,8 @@ func offSwitches(t *testing.T, h Harness, turn Turn) []string {
 	return out
 }
 
-// A Direct, a Copy and a Sandbox turn of each harness carry the same deny
-// list, its own subagents among it, whatever the rules say of tool:subagent:
-// in Allow, in Ask, in Forbid, or absent. A harness turns something off on
+// A turn of each harness carries the same deny list in the wall and out of it,
+// its own subagents among it. A harness turns something off on
 // its command line exactly when its registry entry says it keeps it, and
 // one it cannot keep is what its turns record (Unkept).
 func TestAlwaysOffEveryMode(t *testing.T) {
@@ -49,15 +48,8 @@ func TestAlwaysOffEveryMode(t *testing.T) {
 		"opencode": {"task=deny"},
 	}
 	modes := map[string]Turn{
-		"direct":  {},
-		"copy":    {InWall: true, NoChecks: true},
-		"sandbox": {InWall: true},
-	}
-	rules := map[string]func(*Turn){
-		"absent": func(*Turn) {},
-		"allow":  func(t *Turn) { t.Allow = []string{"*", "tool:*", "tool:subagent"} },
-		"ask":    func(t *Turn) { t.Allow, t.Ask = []string{"*", "tool:*"}, []string{"tool:subagent"} },
-		"forbid": func(t *Turn) { t.Allow, t.Forbid = []string{"*", "tool:*"}, []string{"tool:subagent"} },
+		"no wall": {},
+		"wall":    {InWall: true},
 	}
 	for _, h := range All() {
 		info := h.Info()
@@ -79,14 +71,10 @@ func TestAlwaysOffEveryMode(t *testing.T) {
 			t.Errorf("%s: unkept %q, want %d sentences", info.Name, Unkept(h), unkept)
 		}
 		for mode, base := range modes {
-			for rule, set := range rules {
-				turn := base
-				turn.Prompt = "hi"
-				set(&turn)
-				got := offSwitches(t, h, turn)
-				if !slices.Equal(got, want[info.Name]) {
-					t.Errorf("%s %s, tool:subagent %s: off %q, want %q", info.Name, mode, rule, got, want[info.Name])
-				}
+			turn := base
+			turn.Prompt = "hi"
+			if got := offSwitches(t, h, turn); !slices.Equal(got, want[info.Name]) {
+				t.Errorf("%s, %s: off %q, want %q", info.Name, mode, got, want[info.Name])
 			}
 		}
 	}

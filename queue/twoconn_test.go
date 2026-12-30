@@ -15,7 +15,7 @@ import (
 // begin.
 func TestTwoHandlesWriteWithoutLocked(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
-	a, err := Open(path, nil, "own_0123456789abcdef")
+	a, err := openRooted(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestTwoHandlesWriteWithoutLocked(t *testing.T) {
 	if _, _, err := a.Start(r.ID, at.ID, at.Number, lease); err != nil {
 		t.Fatal(err)
 	}
-	b, err := Open(path, nil, "own_0123456789abcdef")
+	b, err := openRooted(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestTwoHandlesWriteWithoutLocked(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 100 {
-				n, err := q.AddNote(DefaultTeam, j.Turn, "a note")
+				n, err := plainNote(q, j, "a note")
 				if err != nil {
 					errs <- err
 					return

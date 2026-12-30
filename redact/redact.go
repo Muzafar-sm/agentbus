@@ -7,10 +7,12 @@
 // gateway sent or got, a token or key a turn was given -- is remembered, in
 // memory only, and hidden in the vendor and tool text it records: events and
 // kept request and reply bodies, and its run logs and what a runner sends
-// control. A file a turn writes is the person's own and is not changed. JSON is matched on its decoded strings. An
-// exact value never matches ordinary text, so this is safe in the
-// conversation too. In String, exact values and the guesses by look are
-// matched on the same text and replaced together.
+// control. A file a turn writes is the person's own and is not changed. JSON is
+// matched on its decoded strings, and any text also with its JSON escapes
+// decoded (escapes.go), as it may be JSON or hold some. An exact value never
+// matches ordinary text, so this is safe in the conversation too. In String,
+// exact values and the guesses by look are matched on the same text and
+// replaced together.
 //
 // By its look (String): a table of the prefixes vendors and AgentBus give
 // their keys and tokens (Shapes), and the places a secret sits -- after a name
@@ -58,6 +60,22 @@ type Shape struct {
 // review, 2026-12-09).
 var ownShape = regexp.MustCompile(`\bab[eoqrstmp]_[A-Za-z0-9._-]{16,}`)
 
+// mayHoldOwn says s may hold an ownShape: the start of one's prefix is in it.
+// Every text passes here and few hold one, and this look costs far less than
+// the expression.
+func mayHoldOwn(s string) bool {
+	for {
+		i := strings.Index(s, "ab")
+		if i < 0 || i+4 > len(s) {
+			return false
+		}
+		if s[i+3] == '_' {
+			return true
+		}
+		s = s[i+1:]
+	}
+}
+
 // Shapes are the kinds of credential known by their look. Per-vendor facts
 // live here as data, one row each; nothing else in the module branches on a
 // vendor to hide a key. A row's minimum length is short enough to catch a key
@@ -92,7 +110,10 @@ var Shapes = []Shape{
 	// hf_hub_download and npm_config_cache have an _ inside the run.
 	{"a Hugging Face token", regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}`), false},
 	{"an npm token", regexp.MustCompile(`\bnpm_[A-Za-z0-9]{30,}`), false},
-	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}`), false},
+	// Bot, user and other xox?- tokens, and app-level tokens in the form
+	// Slack issues them, with a version digit (xapp-1-...): xapp- alone is
+	// also Linux Mint's XApp (xapp-sn-watcher, xapp-gtk3-module).
+	{"a Slack token", regexp.MustCompile(`\b(?:xox[abeoprs]-|xapp-[0-9]-)[A-Za-z0-9-]{10,}`), false},
 	// Secret (sk_) and restricted (rk_) keys, live and test.
 	{"a Stripe key", regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`), false},
 	// These four rows have no \b at either end (found in review, 2026-12-14):
@@ -254,24 +275,34 @@ func readings(s string) (texts [2]string, n int) {
 // hides less because another went first. known are values the caller knows
 // are secret; one shorter than 6 bytes is not looked for, as it would hide
 // ordinary words. String of its own result is that result.
-func String(s string, known ...string) string {
+func String(s string, known ...string) string { return hide(s, rest, nil, known...) }
+
+// hide is String, where rest is the place of what follows a name that says a secret
+// comes. values are the parts that are a whole value of JSON.
+func hide(s string, rest func(text string, i int) (int, int), values map[[2]int]bool, known ...string) string {
 	if s == "" {
 		return s
 	}
 	var sp spans
-	Known.find(s, sp.add)
-	for _, k := range known {
-		if len(k) < 6 {
-			continue
-		}
-		for off := 0; ; {
-			i := strings.Index(s[off:], k)
-			if i < 0 {
-				break
+	Known.replacer().find(s, sp.add)
+	if len(known) > 0 {
+		nested(s, true, func(text string, add func(i, j int)) {
+			for _, k := range known {
+				if len(k) < 6 {
+					continue
+				}
+				// Every place, those that overlap too: one JSON's own quote
+				// cuts is left out later (placed).
+				for off := 0; ; off++ {
+					i := strings.Index(text[off:], k)
+					if i < 0 {
+						break
+					}
+					off += i
+					add(off, off+len(k))
+				}
 			}
-			sp.add(off+i, off+i+len(k))
-			off += i + len(k)
-		}
+		}, sp.add)
 	}
 	for _, m := range inURL.FindAllStringSubmatchIndex(s, -1) {
 		sp.add(m[3], m[1]-1) // after "://user:", before the "@"
@@ -303,17 +334,17 @@ func String(s string, known ...string) string {
 				sp.add(m[0], m[1])
 			}
 		}
-		// What follows a label, a flag or a header name is hidden to the end
-		// of the text: a value may run on over any number of lines.
-		namedSpans(named, text, sp.add)
+		// What follows a label, a flag or a header name is hidden as far as
+		// rest says: a value may run on over any number of lines.
+		namedSpans(named, text, rest, sp.add)
 		for _, m := range headerLine.FindAllStringSubmatchIndex(text, -1) {
 			if SecretName(text[m[2]:m[3]]) {
 				sp.add(rest(text, m[4]))
 			}
 		}
-		namedSpans(flag, text, sp.add)
+		namedSpans(flag, text, rest, sp.add)
 	}
-	return sp.apply(s)
+	return sp.apply(s, values)
 }
 
 // allStarts is every place re matches in s, one match per start position,
@@ -344,12 +375,39 @@ func allStarts(re *regexp.Regexp, s string) [][2]int {
 }
 
 // rest is the place of the text from i to its end, or nothing when that is
-// exactly Marker: hidden already.
+// exactly Marker: hidden already, or when a JSON name's value starts at i and is
+// empty (emptyValue).
 func rest(s string, i int) (int, int) {
-	if i >= len(s) || s[i:] == Marker {
+	if i >= len(s) || s[i:] == Marker || emptyValue(s, i) {
 		return 0, 0
 	}
 	return i, len(s)
+}
+
+// emptyValue says the text from i is an empty string of compact JSON, the value of
+// the quoted name before it, and that the value ends there: {"NAME":"" or ,"NAME":""
+// and then a comma or a brace, with no white space. Any other text hides the rest. Such a name gives no secret, so what follows it is told by the other
+// names and shapes. A text with a \u escape after it hides the rest all the same: a
+// name may be spelled with one, and no name is read through it. AgentBus's own line that signs an agent's home in to claude
+// holds such names, and is copied and run (harness.HomeLoginLine).
+func emptyValue(s string, i int) bool {
+	v, ok := strings.CutPrefix(s[i:], `""`)
+	return ok && jsonNameEnd(s[:i]) && (strings.HasPrefix(v, ",") || strings.HasPrefix(v, "}")) && !strings.Contains(v, `\u`)
+}
+
+// jsonNameEnd says s ends with a whole name of compact JSON and its colon: a brace
+// or a comma, then the name in quotes, of letters, digits, _ and - alone.
+func jsonNameEnd(s string) bool {
+	s, ok := strings.CutSuffix(s, `":`)
+	if !ok {
+		return false
+	}
+	q := strings.LastIndexByte(s, '"')
+	if q < 1 || s[q-1] != '{' && s[q-1] != ',' {
+		return false
+	}
+	name := s[q+1:]
+	return name != "" && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == ""
 }
 
 var pemLine = regexp.MustCompile(`-----(BEGIN|END) ([A-Z0-9 ]+)-----`)
@@ -386,10 +444,10 @@ func isWord(w string) bool {
 }
 
 // namedSpans calls add with the place of what follows each match of re, a
-// secret's name and separator or its flag (group 1): everything to the end of
-// the text, whatever its shape. No reading of the value decides where a
+// secret's name and separator or its flag (group 1): the rest of the text (rest),
+// whatever its shape. No reading of the value decides where a
 // secret ends: it only hides more, and only in error text.
-func namedSpans(re *regexp.Regexp, s string, add func(i, j int)) {
+func namedSpans(re *regexp.Regexp, s string, rest func(string, int) (int, int), add func(i, j int)) {
 	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
 		add(rest(s, m[3]))
 	}

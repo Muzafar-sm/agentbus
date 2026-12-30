@@ -15,12 +15,12 @@ import (
 // it ended.
 func TestAnOldInputRequiredMarkIsNotRead(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "queue.db")
-	q, err := Open(path, nil, "own_0123456789abcdef")
+	q, err := openRooted(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	mk := func(session string) Job {
-		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID("s-" + session), Prompt: "hi"}, Links{})
+		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: ids.SessionID("s-" + session), Prompt: "hi"}, Links{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,7 +38,7 @@ func TestAnOldInputRequiredMarkIsNotRead(t *testing.T) {
 		}
 	}
 	q.Close()
-	q, err = Open(path, nil, "own_0123456789abcdef")
+	q, err = openRooted(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

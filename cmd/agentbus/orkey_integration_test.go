@@ -56,7 +56,7 @@ func TestRunnerUsesKeySetInSettings(t *testing.T) {
 		t.Fatalf("after: %d %s", code, raw)
 	}
 	// An agent whose variable is not set anywhere has its key.
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_UNSET_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -76,7 +76,7 @@ func TestRunnerUsesKeySetInSettings(t *testing.T) {
 
 	// The agent that names AB_TEST_OR_KEY, which holds a key where control
 	// runs, gets the store's key too: the variable is never read.
-	code, envAg := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek env", "harness": "claude",
+	code, envAg := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek env", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, envAg)

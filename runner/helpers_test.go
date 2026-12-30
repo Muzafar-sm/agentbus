@@ -1,12 +1,14 @@
 package runner
 
 import (
+	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
-	"github.com/staysup/agentbus/workspace"
+	"github.com/staysup/agentbus/jobs"
 )
 
 func write(t *testing.T, path, body string) {
@@ -28,10 +30,17 @@ func mustGit(t *testing.T, dir string, args ...string) {
 	}
 }
 
-func byPath(c workspace.Changes) map[string]workspace.Change {
-	m := map[string]workspace.Change{}
-	for _, f := range c.Files {
-		m[f.Path] = f
-	}
-	return m
+// markControl marks a fake control's reply as control's own
+// (jobs.ReplyHeader): a status without the mark is no answer from control
+// (callLimit), as a proxy's.
+func markControl(w http.ResponseWriter) { w.Header().Set(jobs.ReplyHeader, jobs.ReplyControl) }
+
+// controlFails answers as control does when it fails (jobs.fail): status,
+// with its error body and its mark (jobs.ReplyHeader), which tells control's
+// own failure from a proxy's (await.go).
+func controlFails(w http.ResponseWriter, status int) {
+	w.Header().Set(jobs.ReplyHeader, jobs.ReplyControl)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(jobs.JobError{Error: "the queue could not be read or written"})
 }

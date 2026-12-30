@@ -14,8 +14,8 @@ package store
 //   - pieces: only those a call, a call's top, a reply or an alias names.
 //     The rest are transport copies (runner manifests, protocol-13 whole
 //     tops) that ad1d959 stopped keeping;
-//   - the search index: left out. The feeder finds no table and fills it
-//     again (ensureSearchIndex);
+//   - the search index and its places: left out. The feeder finds no table
+//     and fills them again (ensureSearchIndex, ensureSearchPlaces);
 //   - a runner's file, given a Confirmer: the turns control holds whole are
 //     left out, as RemoveTurn removes them, by the same check.
 //
@@ -136,8 +136,8 @@ func CheckpointFile(path string) error {
 	return nil
 }
 
-// leftOut says a table of the old file is not copied: the search index and
-// its FTS5 tables, and SQLite's own (sqlite_sequence is copied apart).
+// leftOut says a table of the old file is not copied: the search index,
+// its FTS5 tables and its places (searchplaces.go), and SQLite's own (sqlite_sequence is copied apart).
 func leftOut(name string) bool {
 	return name == "search_index" || name == "search_indexed" || strings.HasPrefix(name, "search_index_") ||
 		strings.HasPrefix(name, "sqlite_")

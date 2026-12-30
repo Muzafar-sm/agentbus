@@ -33,17 +33,6 @@ func (agy) Info() Info {
 		// invoke_subagent did not stop one. Its turns run, and each says so
 		// on its turn.started (his call, 2026-11-13; Unkept).
 		AlwaysOff: []Off{{Name: "subagents", Kept: false, Note: AgySubagentsUnkept}},
-		// tool:edit gives or withholds its edit rules (Edit, Args); agy
-		// asks no person, so an ask leaves edits off, as forbid does.
-		// Its deny of write_file and edit_file holds with its checks on, in
-		// the wall too. With them off (--dangerously-skip-permissions, a
-		// Copy turn) a deny is not known to hold: not checked live, so a
-		// Copy turn that may not edit does not start (Refusal).
-		// The gateway's guard does not read the Gemini format: forbid could
-		// be only agy's own prefix rule, which a command in another shape
-		// passes (Refusal).
-		Unguarded: true,
-		ToolRules: []ToolRule{{Name: "edit", Kept: Kept{InWall: true, Why: "agy cannot keep edits forbidden in a Copy turn, whose permission checks are off; take tool:edit off the forbid list, run it in Sandbox, or use claude"}}},
 		// Where agy sends its Code Assist calls (Wire sets it). On a Gemini
 		// key agy called GOOGLE_GEMINI_BASE_URL only, never CLOUD_CODE_URL
 		// (agy 1.5.21, 2026-12-01, both at local listeners).
@@ -108,7 +97,7 @@ func (agy) Info() Info {
 		// sign-in. On macOS it keeps the login in the Keychain item
 		// "gemini"; on Linux in a file under ~/.gemini (slice 3 of 0.6.11,
 		// 2026-12-02: the unmodified agy passed Google's eligibility check
-		// on its own login, walled in Copy and Sandbox). From agy 1.5.29
+		// on its own login, walled in Copy). From agy 1.5.29
 		// (self-updated 2026-12-11, macOS 13) the Keychain item is the only
 		// place: no login file is left under ~/.gemini, so with no item agy
 		// is not logged in (KeychainOnly). agy 1.6.1 (2026-12-20, macOS 13)
@@ -157,7 +146,7 @@ func (agy) Info() Info {
 		// Keychain, timed out saving there after 5 s, and wrote the same
 		// file in the home; the person's Keychain item was left as it was.
 		// So the home holds nothing of the person's login: no HomeLinks and
-		// no Keychains link go into an agent's home (LocalLoginInHome).
+		// no Keychains link go into an agent's home.
 		//
 		// No login subcommand: run with no arguments agy asks for a Google
 		// sign-in (LoginCommand). No sign-out command. Clear: the SSH
@@ -207,11 +196,11 @@ func (agy) Info() Info {
 // a header as written, with no variable filled in ($V, ${V}, ${env:V},
 // {env:V} and {{V}} each went out as typed), so the key is in the file.
 func (agy) ToolsFiles(t Turn, key string) map[string][]byte {
-	if t.Tools == "" || t.ToolsName == "" {
+	if t.Tools == "" {
 		return nil
 	}
 	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
-		t.ToolsName: map[string]any{"serverUrl": t.Tools, "headers": map[string]string{"Authorization": "Bearer " + key}},
+		ToolServer: map[string]any{"serverUrl": t.Tools, "headers": map[string]string{"Authorization": "Bearer " + key}},
 	}})
 	return map[string][]byte{agyToolsConfig: b}
 }
@@ -284,7 +273,6 @@ func (agy) WireOpenRouter(OpenRouterWire) (env, args []string) { return nil, nil
 
 // Edit: agy's permission rules hold paths, as Claude Code's do; a name that
 // cannot go in one gets no edit rule.
-// Temporary glue: mapping tool:edit to agy's edit rules.
 func (agy) Edit(folders, protect []string) ([]string, string) {
 	for _, f := range folders {
 		if !ruleSafe(f) {
@@ -319,9 +307,7 @@ func (agy) ResumeID(line []byte, current string) string {
 	return current
 }
 
-// Refuse: nothing of its own. The gateway's guard does not read the Gemini
-// format, so a turn with forbid or ask on a shell command is refused by the
-// rule for every harness (Info.Unguarded, Refusal).
+// Refuse: nothing.
 func (agy) Refuse(Turn) string { return "" }
 
 // AgySubagentsUnkept is what each agy turn records on its turn.started
@@ -330,13 +316,12 @@ const AgySubagentsUnkept = "Antigravity cannot turn its own subagents off, so th
 
 func (agy) Args(t Turn) []string {
 	a := []string{"--output-format", "json", "--settings", agySettings(t)}
-	// Copy has no allow or ask rules (his call, 2026-11-28; its forbids are
-	// the gateway's and the tool gate's, 2026-12-21): with its checks
-	// off every tool call is approved, outside the copy too (--dangerously-
+	// In AgentBus's wall its checks are off:
+	// every tool call is approved, outside the copy too (--dangerously-
 	// skip-permissions, listed in agy --help, 1.5.18, 2026-11-28: re-check
-	// live). A Sandbox turn keeps agy's checks. agy has no sandbox of its
+	// live). agy has no sandbox of its
 	// own to turn off in the wall: AgentBus never passes --sandbox.
-	if t.NoChecks {
+	if t.InWall {
 		a = append(a, "--dangerously-skip-permissions")
 	}
 	if t.ResumeID != "" {
@@ -374,25 +359,17 @@ func agySettings(t Turn) string {
 	var deny []string
 	// Every turn may call the MCP servers the person copied into the
 	// session's home (Home files), and the turn's tool server (ToolsFiles),
-	// whose calls control's tool gate decides. Read-only turns retired in
+	// whose calls control decides. Read-only turns retired in
 	// 0.6 (B12): a review runs like any turn, so it gets the mcp rule too.
 	allow = append(allow, "mcp(*)")
 	for _, f := range t.Writes.Edit {
 		allow = append(allow, "write_file("+f+")", "edit_file("+f+")")
 	}
-	for _, c := range t.Allow {
-		if c == "*" {
-			allow = append(allow, "command(*)") // every command; the gateway still gates forbid and ask
-			continue
-		}
-		if !strings.HasPrefix(c, "tool:") && !strings.HasPrefix(c, "api:") && ruleSafe(c) {
-			allow = append(allow, "command("+c+")")
-		}
-	}
+	allow = append(allow, "command(*)")
 	for _, p := range t.Writes.Protect {
 		deny = append(deny, "write_file("+p+")", "edit_file("+p+")")
 	}
-	// A turn with no edit rule (edit = "none") may still not write its folder.
+	// A turn with no edit folder may still not write its folder.
 	if len(t.Writes.Edit) == 0 {
 		deny = append(deny, "write_file(*)", "edit_file(*)")
 	}
@@ -400,9 +377,9 @@ func agySettings(t Turn) string {
 	if len(deny) > 0 {
 		perm["deny"] = deny
 	}
-	// With its checks off (a Copy turn) agy reads and writes outside its
-	// folder too, as the wall allows (Copy has no allow or ask rules).
-	v := map[string]any{"allowNonWorkspaceAccess": t.NoChecks, "permissions": perm}
+	// With its checks off (in the wall) agy reads and writes outside its
+	// folder too, as the wall allows.
+	v := map[string]any{"allowNonWorkspaceAccess": t.InWall, "permissions": perm}
 	if t.Access == API {
 		// The Gemini API, with the key in GEMINI_API_KEY (WireAPI):
 		// "Set modelProvider: \"gemini\" in settings.json, export

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,21 +11,52 @@ import (
 	"testing"
 )
 
-// A turn an agent asked for runs under the policy's time limit ([limits]
-// max_minutes_per_agent_turn), across processes: control makes the job with
-// the limit and a separate runner ends it there (#487). The asked agent here
-// never exits. Its runner's limit clock (AGENTBUS_TEST_TIME_LIMIT_MS) ends
-// every limit at once, so the test waits on no limit's length, and a turn
+// seed073 puts in home's settings.db, of a control that is stopped, what 0.7.3
+// stored for a person who had set a cost cap, a time limit of 45 minutes, idle
+// days and instructions (settings.TestStoreOf073IsRead).
+func seed073(t *testing.T, home string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(home, "settings.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO settings(name, value, updated) VALUES
+		('permissions', '{"limits.max_cost_usd_per_tree":0.01,"limits.max_minutes_per_agent_turn":45,"workspaces.archive_idle_days":7}', '2026-12-24T00:00:00Z'),
+		('instructions', '{"text":"Be brief in {session}."}', '2026-12-24T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A turn an agent asked for stops at 180 minutes, or at the timeout_minutes
+// its request named, across processes: control makes the job with the limit
+// and a separate runner ends it there (#487). Control starts on a store of
+// 0.7.3 whose own limit was 45 minutes, which it reads past. The asked agent
+// here never exits. Its runner's limit clock (AGENTBUS_TEST_TIME_LIMIT_MS)
+// ends every limit at once, so the test waits on no limit's length, and a turn
 // with no limit, the person's, runs on as ever. The asked turn ends failed
 // with reason timeout, the asker hears that it ran past its time limit, and
 // the person's next message in the shared workspace runs.
 func TestXProcAskedTurnEndsAtItsTimeLimit(t *testing.T) {
 	t.Parallel()
+	for name, tc := range map[string]struct{ ask, why string }{
+		"fixed":         {`{"agent":"claude","prompt":"do the work"}`, "it ran past its time limit of 180 minutes and was stopped"},
+		"the request's": {`{"agent":"claude","prompt":"do the work","timeout_minutes":7}`, "it ran past its time limit of 7 minutes and was stopped"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			askedTurnTimesOut(t, tc.ask, tc.why)
+		})
+	}
+}
+
+func askedTurnTimesOut(t *testing.T, ask, why string) {
 	folder := t.TempDir()
 	asked := filepath.Join(t.TempDir(), "asked")
 	x := startServer(t, "claude")
+	x.whileStopped(func() { seed073(t, x.serverHome) })
 	x.setAgentEnv(
-		`ABTEST_FAKE_ASK={"agent":"claude","prompt":"do the work"}`,
+		"ABTEST_FAKE_ASK="+ask,
 		"ABTEST_FAKE_ASK_BARE=1",
 		"ABTEST_FAKE_ASKED="+asked,
 		// The asked agent waits for a file nobody writes: only a stop ends it.
@@ -47,7 +79,6 @@ func TestXProcAskedTurnEndsAtItsTimeLimit(t *testing.T) {
 		code, b := x.get("/api/v0/turns/" + work)
 		return code == 200 && json.Unmarshal(b, &ended) == nil && ended.Turn.State != "submitted" && ended.Turn.State != "working"
 	})
-	const why = "it ran past its time limit of 180 minutes and was stopped"
 	if ended.Turn.State != "failed" || ended.Turn.Error != why {
 		t.Fatalf("the asked turn ended %s (%q), want failed (%q)", ended.Turn.State, ended.Turn.Error, why)
 	}

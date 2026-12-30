@@ -1,9 +1,10 @@
 package queue
 
 import (
-	"database/sql"
 	"encoding/json"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/ids"
 )
@@ -40,7 +41,7 @@ func isDelegated(t *testing.T, q *Queue, j Job) bool {
 
 func takeLane(t *testing.T, q *Queue, r Runner, l Lane) (Job, bool) {
 	t.Helper()
-	j, _, ok, _, err := q.Take(r.ID, lease, l)
+	j, _, ok, err := q.Take(r.ID, lease, l)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,7 @@ func TestWhichTurnsAreDelegated(t *testing.T) {
 	if !isDelegated(t, q, a) {
 		t.Fatalf("an asked turn is not delegated: tree %q session %q", a.Tree, a.Session)
 	}
-	m, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Session: ids.SessionID(a.Session), Prompt: "and this"}, Links{})
+	m, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(a.Session), Prompt: "and this"}, Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +116,7 @@ func TestWhichTurnsAreDelegated(t *testing.T) {
 	}
 	// The SQL rule and Job.Delegated agree: the queue counts what the job says.
 	r := runner(t, q, 64)
-	got, _, ok, _, err := q.Take(r.ID, lease, LaneDelegated)
+	got, _, ok, err := q.Take(r.ID, lease, LaneDelegated)
 	if err != nil || !ok || got.ID != a.ID {
 		t.Fatalf("delegated lane: %v %v %s, want the asked turn", ok, err, got.ID)
 	}
@@ -128,7 +129,7 @@ func TestWhichTurnsAreDelegated(t *testing.T) {
 func TestUnknownLane(t *testing.T) {
 	q, _ := open(t)
 	r := runner(t, q, 1)
-	if _, _, _, _, err := q.Take(r.ID, lease, "turns"); err == nil {
+	if _, _, _, err := q.Take(r.ID, lease, "turns"); err == nil {
 		t.Fatal("a take for lane turns was accepted")
 	}
 }
@@ -138,13 +139,13 @@ func TestUnknownLane(t *testing.T) {
 // opens a new session.
 func wsTurn(t *testing.T, q *Queue, ws, session, root string, asker bool) Job {
 	t.Helper()
-	sp := Spec{Harness: "claude", Workspace: ids.WorkspaceID(ws), Session: ids.SessionID(session), Prompt: "hi"}
+	sp := Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Workspace: ids.WorkspaceID(ws), Session: ids.SessionID(session), Prompt: "hi"}
 	var j Job
 	var err error
 	if asker {
-		j, _, err = q.CreateTurnLinked(DefaultTeam, "", sp, asked(root, NewID("t_"), root, 1), testLimits, nil)
+		j, _, err = q.CreateTurnLinked(DefaultTeam, "", sp, asked(root, NewID("t_"), root, 1), nil)
 	} else {
-		j, _, err = q.Create(DefaultTeam, KindTurn, "", sp, Links{})
+		j, err = oldJob(q, sp, Links{})
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +174,7 @@ func TestPersonsMessageGoesAheadOfQueuedDelegatedWork(t *testing.T) {
 	q, _ := open(t)
 	r := runner(t, q, 64)
 	first := wsTurn(t, q, "ws_coord", "s_coord", "", false)
-	_, fa, ok, _, err := q.Take(r.ID, lease, LaneInteractive)
+	_, fa, ok, err := q.Take(r.ID, lease, LaneInteractive)
 	if err != nil || !ok {
 		t.Fatalf("the person's first turn: %v %v", ok, err)
 	}
@@ -189,7 +190,7 @@ func TestPersonsMessageGoesAheadOfQueuedDelegatedWork(t *testing.T) {
 	if j, ok := takeLane(t, q, r, LaneDelegated); ok {
 		t.Fatalf("the delegated lane took %s before the person's message", j.ID)
 	}
-	got, ma, ok, _, err := q.Take(r.ID, lease, LaneInteractive)
+	got, ma, ok, err := q.Take(r.ID, lease, LaneInteractive)
 	if err != nil || !ok || got.ID != msg.ID {
 		t.Fatalf("the person's message: %v %v %s", ok, err, got.ID)
 	}
@@ -199,11 +200,11 @@ func TestPersonsMessageGoesAheadOfQueuedDelegatedWork(t *testing.T) {
 	}
 	endJobOf(t, q, r, ma)
 	// A builder now runs; a reply into the person's session waits for it only.
-	b1, ba, ok, _, err := q.Take(r.ID, lease, LaneDelegated)
+	b1, ba, ok, err := q.Take(r.ID, lease, LaneDelegated)
 	if err != nil || !ok || b1.ID != builders[0].ID {
 		t.Fatalf("the first builder: %v %v %s", ok, err, b1.ID)
 	}
-	reply, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Workspace: "ws_coord", Session: ids.SessionID(first.Session), Prompt: "[AgentBus] reply"},
+	reply, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Workspace: "ws_coord", Session: ids.SessionID(first.Session), Prompt: "[AgentBus] reply"},
 		Links{ResultOf: &ResultOf{Job: b1.ID, Kind: KindTurn}})
 	if err != nil {
 		t.Fatal(err)
@@ -223,12 +224,12 @@ func TestPersonsMessageGoesAheadOfQueuedDelegatedWork(t *testing.T) {
 // What the lane order keeps: a session's own turns run in the order they were
 // made, so the person's message into an asked session waits for that
 // session's earlier turn (and both go ahead of other queued delegated work);
-// and no job passes a discard, update, close or put-away either way.
+// and no job passes a removal either way.
 func TestLaneOrderKeepsSessionsAndBarriers(t *testing.T) {
 	q, _ := open(t)
 	r := runner(t, q, 64)
 	first := wsTurn(t, q, "ws_w", "s_w", "", false)
-	_, fa, _, _, _ := q.Take(r.ID, lease, LaneInteractive)
+	_, fa, _, _ := q.Take(r.ID, lease, LaneInteractive)
 	other := wsTurn(t, q, "ws_w", "", first.Session, true)
 	asked := wsTurn(t, q, "ws_w", "", first.Session, true)
 	msg := wsTurn(t, q, "ws_w", asked.Session, "", false)
@@ -243,24 +244,21 @@ func TestLaneOrderKeepsSessionsAndBarriers(t *testing.T) {
 		t.Fatalf("first taken: %v %s, want the asked session's turn", ok, got.ID)
 	}
 
-	// A close made after a queued builder runs after it, and the person's
-	// turn made after the close runs after the close.
+	// A removal made after a queued builder runs after it, and the person's
+	// turn made after the removal runs after it.
 	q2, _ := open(t)
-	r2 := runner(t, q2, 64)
+	r2 := capsRunner(t, q2, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	p := wsTurn(t, q2, "ws_c", "s_c", "", false)
-	_, pa, _, _, _ := q2.Take(r2.ID, lease, LaneInteractive)
+	_, pa, _, _ := q2.Take(r2.ID, lease, LaneInteractive)
 	b := wsTurn(t, q2, "ws_c", "", p.Session, true)
-	cl, _, err := q2.create(DefaultTeam, KindClose, "", Spec{Workspace: "ws_c"}, Links{}, nil, "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cl := barrier(t, q2, "ws_c", nil)
 	m := wsTurn(t, q2, "ws_c", p.Session, "", false)
 	endJobOf(t, q2, r2, pa)
 	if ahead, _ := q2.TurnsAhead(DefaultTeam, m.ID); len(ahead) != 2 || ahead[0] != b.ID || ahead[1] != cl.ID {
-		t.Fatalf("ahead of the turn after a close: %v, want the builder and the close", ahead)
+		t.Fatalf("ahead of the turn after a removal: %v, want the builder and the removal", ahead)
 	}
 	if j, ok := takeLane(t, q2, r2, LaneInteractive); ok {
-		t.Fatalf("the interactive lane passed the close: %s", j.ID)
+		t.Fatalf("the interactive lane passed the removal: %s", j.ID)
 	}
 }
 
@@ -280,8 +278,8 @@ func TestWaitingPerRunner(t *testing.T) {
 	a, b = setAtOnce(t, q, a, 1), setAtOnce(t, q, b, 1)
 	mk := func(machine string) {
 		t.Helper()
-		if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", FolderRef: refX, Machine: machine, Prompt: "hi"},
-			asked("p", NewID("t_"), "p", 1), testLimits, nil); err != nil {
+		if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: machine, Prompt: "hi"},
+			asked("p", NewID("t_"), "p", 1), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -315,8 +313,8 @@ func TestAgentTurnInItsRootSessionIsDelegated(t *testing.T) {
 	if _, ok := takeLane(t, q, r, LaneDelegated); !ok {
 		t.Fatal("the first delegated turn was not taken")
 	}
-	own, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Session: "p", Prompt: "again"},
-		asked("p", NewID("t_"), "p", 1), testLimits, nil)
+	own, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: "p", Prompt: "again"},
+		asked("p", NewID("t_"), "p", 1), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +341,7 @@ func TestReplyBetweenPersonsSessionsIsNotDelegated(t *testing.T) {
 	q, _ := open(t)
 	r := runner(t, q, 1)
 	for _, s := range []ids.SessionID{"s_a", "s_b"} {
-		if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Session: s, Prompt: "mine"}, Links{}); err != nil {
+		if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: s, Prompt: "mine"}, Links{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -356,7 +354,7 @@ func TestReplyBetweenPersonsSessionsIsNotDelegated(t *testing.T) {
 	if _, ok := takeLane(t, q, r, LaneDelegated); !ok {
 		t.Fatal("the delegated turn was not taken")
 	}
-	reply, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Session: "s_b", Prompt: "the result"},
+	reply, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: "s_b", Prompt: "the result"},
 		Links{ResultOf: &ResultOf{Job: NewID("job_"), Kind: KindTurn}, Chain: &Chain{Root: "s_a"}})
 	if err != nil {
 		t.Fatal(err)
@@ -366,7 +364,7 @@ func TestReplyBetweenPersonsSessionsIsNotDelegated(t *testing.T) {
 	}
 	// Into a session an agent started, a reply still waits for a place.
 	asked := delegated(t, q)
-	into, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Session: ids.SessionID(asked.Session), Prompt: "the result"},
+	into, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(asked.Session), Prompt: "the result"},
 		Links{ResultOf: &ResultOf{Job: NewID("job_"), Kind: KindTurn}, Chain: &Chain{Root: "p"}})
 	if err != nil {
 		t.Fatal(err)
@@ -386,7 +384,7 @@ func TestReplyBetweenPersonsSessionsIsNotDelegated(t *testing.T) {
 // ended within seconds. This test keeps both true.
 func TestHousekeepingIsNotCountedAndAStoppedTurnFreesItsLane(t *testing.T) {
 	q, _ := open(t)
-	r := runner(t, q, 1) // one place in all: the delegated turn takes it
+	r := setAtOnce(t, q, capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA}), 1) // one place in all: the delegated turn takes it
 	delegated(t, q)
 	delegated(t, q)
 	if _, ok := takeLane(t, q, r, LaneDelegated); !ok {
@@ -395,62 +393,53 @@ func TestHousekeepingIsNotCountedAndAStoppedTurnFreesItsLane(t *testing.T) {
 	if _, ok := takeLane(t, q, r, LaneDelegated); ok {
 		t.Fatal("a second delegated turn passed the limit")
 	}
-	// A Close and a Discard of other workspaces start at once, though every
-	// delegated place is busy and a delegated turn waits.
-	for _, kind := range []string{KindClose, KindDiscard} {
-		ws := ids.WorkspaceID("ws_" + kind)
-		j, _, err := q.create(DefaultTeam, kind, "", Spec{Workspace: ws}, Links{}, nil, "", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, ok := takeLane(t, q, r, LaneInteractive); !ok || got.ID != j.ID {
-			t.Fatalf("the %s waited for the turn limit: %v %s", kind, ok, got.ID)
-		}
+	// A removal in another workspace starts at once, though every delegated
+	// place is busy and a delegated turn waits.
+	other := barrier(t, q, "ws_other", nil)
+	if got, ok := takeLane(t, q, r, LaneInteractive); !ok || got.ID != other.ID {
+		t.Fatalf("the removal waited for the turn limit: %v %s", ok, got.ID)
 	}
 
-	// A running turn of the person's, stopped. The close made after it waits
+	// A running turn of the person's, stopped. The removal made after it waits
 	// while it runs, the stop's ask too, and goes as soon as the turn ends.
 	p := wsTurn(t, q, "ws_s", "s_s", "", false)
-	_, pa, ok, _, err := q.Take(r.ID, lease, LaneInteractive)
+	_, pa, ok, err := q.Take(r.ID, lease, LaneInteractive)
 	if err != nil || !ok {
 		t.Fatalf("take the person's turn: %v %v", ok, err)
 	}
 	if _, _, err := q.Start(r.ID, pa.ID, pa.Number, lease); err != nil {
 		t.Fatal(err)
 	}
-	cl, _, err := q.create(DefaultTeam, KindClose, "", Spec{Workspace: "ws_s"}, Links{}, nil, "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cl := barrier(t, q, "ws_s", nil)
 	if _, err := q.Cancel(DefaultTeam, p.ID); err != nil {
 		t.Fatal(err)
 	}
 	if j, ok := takeLane(t, q, r, LaneInteractive); ok {
 		t.Fatalf("%s passed a turn still running", j.ID)
 	}
-	if busy, err := q.jobsInFlight(DefaultTeam, "ws_s", `'turn'`); err != nil || !busy {
+	if busy, err := q.SessionHasWork(DefaultTeam, "s_s"); err != nil || !busy {
 		t.Fatalf("the running turn: in flight %v %v, want true", busy, err)
 	}
 	if _, err := q.End(r.ID, pa.ID, pa.Number, Finish{Status: Cancelled}); err != nil {
 		t.Fatal(err)
 	}
-	if busy, err := q.jobsInFlight(DefaultTeam, "ws_s", `'turn'`); err != nil || busy {
+	if busy, err := q.SessionHasWork(DefaultTeam, "s_s"); err != nil || busy {
 		t.Fatalf("the stopped turn: in flight %v %v, want false once it ended", busy, err)
 	}
 	if got, ok := takeLane(t, q, r, LaneInteractive); !ok || got.ID != cl.ID {
-		t.Fatalf("after the stopped turn ended: %v %s, want the close %s", ok, got.ID, cl.ID)
+		t.Fatalf("after the stopped turn ended: %v %s, want the removal %s", ok, got.ID, cl.ID)
 	}
 }
 
 // A turn held by a full disk holds no place in its workspace's order: a
-// discard made after it is taken at once, while the turn itself is not
+// removal made after it is taken at once, while the turn itself is not
 // handed out until the runner takes turns again (Codex review of the disk
-// step, P1: the held turn kept the discard behind it).
+// step, P1: the held turn kept the later job behind it).
 func TestHeldTurnYieldsToLaterJobs(t *testing.T) {
 	q, _ := open(t)
 	a := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	runJob(t, q, a, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+	runJob(t, q, a, Result{})
 	ws := ids.WorkspaceID(first.Session)
 	held := wsTurn(t, q, string(ws), first.Session, "", false)
 	beat := func(gen int64, taking bool) {
@@ -461,23 +450,20 @@ func TestHeldTurnYieldsToLaterJobs(t *testing.T) {
 		}
 	}
 	beat(1, false)
-	d, created, err := q.Discard(DefaultTeam, ws, conA, nil)
-	if err != nil || !created {
-		t.Fatalf("discard: created %v err %v", created, err)
-	}
+	d := barrier(t, q, ws, nil)
 	if got := takes(t, q, a); got != d.ID {
-		t.Fatalf("taken %q, want the discard %s ahead of the held turn %s", got, d.ID, held.ID)
+		t.Fatalf("taken %q, want the removal %s ahead of the held turn %s", got, d.ID, held.ID)
 	}
 	if j, ok := takeLane(t, q, a, LaneDelegated); ok {
 		t.Fatalf("the delegated lane took %s while the runner takes no turns", j.ID)
 	}
 }
 
-// A workspace's first turn held by a full disk, which has no copy yet, holds
-// no place either: a close made after it is taken (Codex review of the disk
-// step, P2: the hold read the copy row only). Once the close finished, the
-// held turn ends failed, saying its workspace was closed, never queued on.
-func TestHeldFirstTurnYieldsToClose(t *testing.T) {
+// A workspace's first turn held by a full disk, which has no row yet, holds no
+// place either: its session's removal made after it is taken (Codex review of the
+// disk step, P2: the hold read the copy row only). Once the removal finished, the
+// held turn ends failed, saying its session was archived, never queued on.
+func TestHeldFirstTurnYieldsToTheRemoval(t *testing.T) {
 	q, _ := open(t)
 	a := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	taking := false
@@ -485,19 +471,11 @@ func TestHeldFirstTurnYieldsToClose(t *testing.T) {
 		Storage: &StorageReport{State: DiskFull, Taking: &taking}}}); err != nil {
 		t.Fatal(err)
 	}
-	held := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	ws := CopyKey(held.Spec.Workspace, held.Session)
-	cl, created, err := q.CloseWorkspace(DefaultTeam, ws, conA, nil)
-	if err != nil || !created {
-		t.Fatalf("close: created %v err %v", created, err)
-	}
-	j, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
-	if err != nil || !ok || j.ID != cl.ID {
-		t.Fatalf("taken %v %q %v, want the close %s ahead of the held first turn %s", ok, j.ID, err, cl.ID, held.ID)
-	}
-	endJobOf(t, q, a, att)
-	if st, why := jobState(t, q, held.ID); st != Failed || why != ClosedBeforeStart {
-		t.Fatalf("the held turn after the close: %s %q, want failed with %q", st, why, ClosedBeforeStart)
+	held := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+	rm := queueRemoval(t, q, Removal{Session: held.Session, Workspace: CopyKey(held.Spec.Workspace, held.Session)})
+	endAs(t, q, a, rm.ID, Finished, Result{})
+	if st, why := jobState(t, q, held.ID); st != Failed || why != ArchivedBeforeStart {
+		t.Fatalf("the held turn after the removal: %s %q, want failed with %q", st, why, ArchivedBeforeStart)
 	}
 }
 
@@ -515,15 +493,15 @@ func jobState(t *testing.T, q *Queue, id string) (state, refused string) {
 	return got.State, res.Refused
 }
 
-// heldWorkspace is a runner on a full disk with a workspace whose copy its
-// first turn made, and a turn of that workspace's session held, queued. beat
+// heldWorkspace is a runner on a full disk with a workspace its first
+// turn ran in, and a turn of that workspace's session held, queued. beat
 // reports the disk full (false) or with room (true).
 func heldWorkspace(t *testing.T) (q *Queue, a Runner, ws ids.WorkspaceID, session string, held Job, beat func(bool)) {
 	t.Helper()
 	q, _ = open(t)
 	a = capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	runJob(t, q, a, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+	runJob(t, q, a, Result{})
 	ws = CopyKey(first.Spec.Workspace, first.Session)
 	gen := int64(0)
 	beat = func(taking bool) {
@@ -543,102 +521,86 @@ func heldWorkspace(t *testing.T) (q *Queue, a Runner, ws ids.WorkspaceID, sessio
 	return q, a, ws, first.Session, held, beat
 }
 
-// The close that passed a held turn ends it in the write that ends the close
-// (Agy review, P2: a sweep up to a second later left it queued, so a turn
-// sent again right away became a steer of it, hidden from the turns list).
-// A turn sent right after the close's end is a turn of its own, and runs
-// once space returns.
-func TestCloseEndsHeldTurnInItsOwnEnd(t *testing.T) {
-	q, a, ws, session, held, beat := heldWorkspace(t)
-	if _, _, err := q.CloseWorkspace(DefaultTeam, ws, conA, nil); err != nil {
-		t.Fatal(err)
-	}
-	_, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
-	if err != nil || !ok {
-		t.Fatalf("the close was not taken: %v", err)
-	}
-	endJobOf(t, q, a, att)
-	if st, why := jobState(t, q, held.ID); st != Failed || why != ClosedBeforeStart {
-		t.Fatalf("the held turn right after the close's end: %s %q, want failed with %q", st, why, ClosedBeforeStart)
-	}
-	again, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Workspace: ws, Session: ids.SessionID(session), Prompt: "again"}, Links{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again.Links.Steer != "" {
-		t.Fatalf("the turn sent right after the close's end is a steer of the held one (%s)", again.Links.Steer)
-	}
-	beat(true)
-	if j, ok := takeLane(t, q, a, LaneInteractive); !ok || j.ID != again.ID {
-		t.Fatalf("taken once space returned: %v %q, want %s", ok, j.ID, again.ID)
-	}
-}
-
-// A turn made after the close is not ended by it, and runs once space
-// returns.
-func TestTurnAfterCloseRunsWhenSpaceReturns(t *testing.T) {
-	q, a, ws, session, held, beat := heldWorkspace(t)
-	if _, _, err := q.CloseWorkspace(DefaultTeam, ws, conA, nil); err != nil {
-		t.Fatal(err)
-	}
-	after := wsTurn(t, q, string(ws), session, "", false)
-	_, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
-	if err != nil || !ok {
-		t.Fatalf("the close was not taken: %v", err)
-	}
-	endJobOf(t, q, a, att)
-	if st, _ := jobState(t, q, held.ID); st != Failed {
-		t.Fatalf("the held turn: %s, want failed", st)
-	}
-	if st, _ := jobState(t, q, after.ID); st != Queued {
-		t.Fatalf("the turn made after the close: %s, want queued", st)
-	}
-	if j, ok := takeLane(t, q, a, LaneInteractive); ok {
-		t.Fatalf("taken while the disk is full: %s", j.ID)
-	}
-	beat(true)
-	if j, ok := takeLane(t, q, a, LaneInteractive); !ok || j.ID != after.ID {
-		t.Fatalf("taken once space returned: %v %q, want %s", ok, j.ID, after.ID)
+// The removal that passed a held turn ends it in the write that ends the removal
+// (Agy review, P2: a sweep up to a second later left it queued, so a turn sent
+// again right away became a steer of it, hidden from the turns list). A turn sent
+// right after is a turn of its own; one made after the removal is not ended by it.
+// Both run once space returns, and neither while the disk is full.
+func TestRemovalEndsHeldTurnInItsOwnEnd(t *testing.T) {
+	for _, before := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sent before the removal ended %v", before), func(t *testing.T) {
+			q, a, ws, session, held, beat := heldWorkspace(t)
+			rm := queueRemoval(t, q, Removal{Session: session, Workspace: ws})
+			var after Job
+			if before {
+				after = wsTurn(t, q, string(ws), session, "", false)
+			}
+			endAs(t, q, a, rm.ID, Finished, Result{})
+			if st, why := jobState(t, q, held.ID); st != Failed || why != ArchivedBeforeStart {
+				t.Fatalf("the held turn right after the removal's end: %s %q, want failed with %q", st, why, ArchivedBeforeStart)
+			}
+			if !before {
+				after = wsTurn(t, q, string(ws), session, "", false)
+				if after.Links.Steer != "" {
+					t.Fatalf("the turn sent right after the removal's end is a steer of the held one (%s)", after.Links.Steer)
+				}
+			}
+			if st, _ := jobState(t, q, after.ID); st != Queued {
+				t.Fatalf("the later turn: %s, want queued", st)
+			}
+			if j, ok := takeLane(t, q, a, LaneInteractive); ok {
+				t.Fatalf("taken while the disk is full: %s", j.ID)
+			}
+			beat(true)
+			if j, ok := takeLane(t, q, a, LaneInteractive); !ok || j.ID != after.ID {
+				t.Fatalf("taken once space returned: %v %q, want %s", ok, j.ID, after.ID)
+			}
+		})
 	}
 }
 
-// A close that failed fails no turn: the held turn stays queued.
-func TestFailedCloseFailsNoTurn(t *testing.T) {
-	q, a, ws, _, held, _ := heldWorkspace(t)
-	if _, _, err := q.CloseWorkspace(DefaultTeam, ws, conA, nil); err != nil {
-		t.Fatal(err)
-	}
-	_, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
-	if err != nil || !ok {
-		t.Fatalf("the close was not taken: %v", err)
-	}
-	if _, _, err := q.Start(a.ID, att.ID, att.Number, lease); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := q.End(a.ID, att.ID, att.Number, Finish{Status: Failed, Reason: ReasonSetup}); err != nil {
-		t.Fatal(err)
-	}
-	if st, _ := jobState(t, q, held.ID); st != Queued {
-		t.Fatalf("the held turn after a failed close: %s, want queued", st)
+// The lane runs a workspace's jobs in the order they were made, whatever the
+// clock says: a removal made after a queued turn runs after it even when both are
+// made in one clock tick (ids are random, so the old id tie-break flipped the
+// order about half the time) or after the clock stepped back.
+func TestLaneRunsInTheOrderJobsWereMade(t *testing.T) {
+	for name, step := range map[string]time.Duration{"same tick": 0, "clock stepped back": -time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			for i := range 20 { // fresh random ids each round
+				q, clk := open(t)
+				rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
+				first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+				runJob(t, q, rn, Result{})
+				turn := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(first.Session)})
+				clk.add(step)
+				c := barrier(t, q, ids.WorkspaceID(first.Session), nil)
+				ahead, err := q.TurnsAhead(DefaultTeam, c.ID)
+				if err != nil || len(ahead) != 1 || ahead[0] != turn.ID {
+					t.Fatalf("the removal's blockers = %+v (%v), want %s", ahead, err, turn.ID)
+				}
+				if j, _ := take(t, q, rn); j.ID != turn.ID {
+					t.Fatalf("round %d: took %s (%s) first; want the turn made before the removal", i, j.ID, j.Kind)
+				}
+			}
+		})
 	}
 }
 
-// A put-away that kept the copy fails no turn.
-func TestKeptPutAwayFailsNoTurn(t *testing.T) {
-	q, _, ws, _, held, _ := heldWorkspace(t)
-	pa, _, err := q.create(DefaultTeam, KindPutAway, "", Spec{Workspace: ws}, Links{}, nil, "", nil)
-	if err != nil {
-		t.Fatal(err)
+// A job may wait until a time: before it no runner takes it, after it the next
+// take does, and until then it holds no place in its lane.
+func TestNotBeforeHoldsAJobUntilItsTime(t *testing.T) {
+	q, c := open(t)
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
+	due := c.now().Add(lease)
+	p := barrier(t, q, "ws_1", &due)
+	if p.NotBefore == nil || !p.NotBefore.Equal(due) {
+		t.Fatalf("not before %v, want %v", p.NotBefore, due)
 	}
-	now := q.now()
-	if _, err := q.db.Exec(`UPDATE jobs SET state = ?, result = ?, ended = ? WHERE id = ?`,
-		Finished, `{"kept":"work is still unapplied"}`, nanos(now), pa.ID); err != nil {
-		t.Fatal(err)
+	if got := takes(t, q, rn); got != "" {
+		t.Fatalf("took %s before its time", got)
 	}
-	if err := q.tx(func(tx *sql.Tx) error { return endClosedTx(tx, pa, now) }); err != nil {
-		t.Fatal(err)
-	}
-	if st, _ := jobState(t, q, held.ID); st != Queued {
-		t.Fatalf("the held turn after a kept put-away: %s, want queued", st)
+	c.add(lease)
+	if got := takes(t, q, rn); got != p.ID {
+		t.Fatalf("took %q once its time came, want %s", got, p.ID)
 	}
 }

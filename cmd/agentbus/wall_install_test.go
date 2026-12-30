@@ -69,7 +69,7 @@ func TestCIRunsTheRealWall(t *testing.T) {
 		required int
 		steps    string
 	}{
-		{"ci.yml", 2, "wall's and run's tests"},
+		{"ci.yml", 1, "the Makefile's REAL_BOX, through tools/ci-realbox.sh"},
 		{"macos.yml", 1, "gate-rest"},
 	} {
 		b, err := os.ReadFile(filepath.Join(root(t), ".github", "workflows", f.name))

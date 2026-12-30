@@ -89,7 +89,7 @@ func TestFolderRefWhileTheRunnerReports(t *testing.T) {
 	wire := func(string, string, run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/true"}, nil
 	}
-	e := stackEnv(t, stack{wire: wire, wrap: wrap})
+	e := stackEnv(t, stack{wire: wire, wrap: wrap, holdsReport: true})
 	one, two := t.TempDir(), t.TempDir()
 	r1, machine := e.folderRef(t, one)
 	r2, _ := e.folderRef(t, two)
@@ -102,10 +102,14 @@ func TestFolderRefWhileTheRunnerReports(t *testing.T) {
 			close(asked)
 		}
 	})
-	code, out := as(t, e, token, "POST", "/api/v0/workspaces",
-		`{"folders":[{"folder_ref":"`+r1+`"},{"folder_ref":"`+r2+`"}],"machine":"`+machine+`"}`)
-	close(asked)
-	if code != http.StatusCreated {
-		t.Fatalf("a workspace of both folders: %d %s", code, out)
+	// Each folder is known by its machine's report: a workspace of each, by
+	// reference alone, finds its machine there (a workspace of both was a
+	// copy, and Copy is retired).
+	for _, ref := range []string{r1, r2} {
+		code, out := as(t, e, token, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref+`","mode":"direct"}`)
+		if code != http.StatusCreated || !strings.Contains(out, machine) {
+			t.Fatalf("a workspace of %s: %d %s", ref, code, out)
+		}
 	}
+	close(asked)
 }

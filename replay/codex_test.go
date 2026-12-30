@@ -139,7 +139,7 @@ func eqItems(t *testing.T, what string, got, want []string) {
 func TestCodexSplice(t *testing.T) {
 	_, r := codexTwoTurns(t)
 	fresh := codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)
-	rw := r.Rewrite("s", "t2", []byte(fresh))
+	rw := r.Rewrite("s", "t2", []byte(fresh), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("not spliced: %+v %s", rw.Events, rw.Refuse.Body)
 	}
@@ -165,7 +165,7 @@ func TestCodexThreadRewrite(t *testing.T) {
 	src.turns["t2"] = fakeTurn{prompt: p, from: "t1"}
 	r = NewCodex(src)
 	fresh := codexReq(thread2, append(context("b", "read-only"), prompt("b", p))...)
-	rw := r.Rewrite("s", "t2", []byte(fresh))
+	rw := r.Rewrite("s", "t2", []byte(fresh), allBetas)
 	if rw.Body == nil || rw.Header == nil {
 		t.Fatalf("no rewrite: %+v", rw)
 	}
@@ -204,8 +204,8 @@ func TestCodexThreadRewrite(t *testing.T) {
 // own tool loop, so the prefix stays the same between requests.
 func TestCodexToolLoop(t *testing.T) {
 	_, r := codexTwoTurns(t)
-	first := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)))
-	loop := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2), toolCall2, toolOut2)...)))
+	first := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)), allBetas)
+	loop := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2), toolCall2, toolOut2)...)), allBetas)
 	if first.Body == nil || loop.Body == nil {
 		t.Fatal("not spliced")
 	}
@@ -218,11 +218,11 @@ func TestCodexToolLoop(t *testing.T) {
 // session keeps turn 1's thread id.
 func TestCodexChainedTurns(t *testing.T) {
 	src, r := codexTwoTurns(t)
-	loop := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2), toolCall2, toolOut2)...)))
+	loop := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2), toolCall2, toolOut2)...)), allBetas)
 	src.addCodexCall(t, "t2", "x2", string(loop.Body), completedCall, items(answer2))
 	src.setEnd("t2", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 	src.addTurn("t3", p3, "t2")
-	rw := NewCodex(src).Rewrite("s", "t3", []byte(codexReq(thread3, append(context("c", "read-only"), prompt("c", p3))...)))
+	rw := NewCodex(src).Rewrite("s", "t3", []byte(codexReq(thread3, append(context("c", "read-only"), prompt("c", p3))...)), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -238,7 +238,7 @@ func TestCodexChainedTurns(t *testing.T) {
 func TestCodexChangedContext(t *testing.T) {
 	_, r := codexTwoTurns(t)
 	ctx := context("b", "workspace-write")
-	rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(ctx, prompt("b", p2))...)))
+	rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(ctx, prompt("b", p2))...)), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -268,11 +268,11 @@ func TestCodexLayouts(t *testing.T) {
 	ctx := context("b", "read-only")
 	t.Run("compacted main request", func(t *testing.T) {
 		_, r := codexTwoTurns(t)
-		if rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(ctx, prompt("b", p2))...))); rw.Body == nil {
+		if rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(ctx, prompt("b", p2))...)), allBetas); rw.Body == nil {
 			t.Fatal("first request not spliced")
 		}
 		compacted := codexReq(thread2, append(ctx, prompt("b", p2), `{"type":"compaction","encrypted_content":"Q09NUA=="}`)...)
-		rw := r.Rewrite("s", "t2", []byte(compacted))
+		rw := r.Rewrite("s", "t2", []byte(compacted), allBetas)
 		if rw.Refuse != nil || rw.Replayed != 0 || len(rw.Events) != 1 || rw.Events[0].Kind != event.HistoryCompacted {
 			t.Fatalf("compacted: %+v", rw.Events)
 		}
@@ -289,21 +289,21 @@ func TestCodexLayouts(t *testing.T) {
 	t.Run("model item before the prompt", func(t *testing.T) {
 		_, r := codexTwoTurns(t)
 		odd := codexReq(thread2, append(append([]string{}, ctx...), answer1, prompt("b", p2))...)
-		refusedWith(t, r.Rewrite("s", "t2", []byte(odd)), "in a layout the gateway does not know")
+		refusedWith(t, r.Rewrite("s", "t2", []byte(odd), allBetas), "in a layout the gateway does not know")
 	})
 	t.Run("another thread passes", func(t *testing.T) {
 		_, r := codexTwoTurns(t)
-		if rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(ctx, prompt("b", p2))...))); rw.Body == nil {
+		if rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(ctx, prompt("b", p2))...)), allBetas); rw.Body == nil {
 			t.Fatal("first request not spliced")
 		}
 		sub := codexReq(subThr, append(ctx, prompt("s", p2))...)
-		if rw := r.Rewrite("s", "t2", []byte(sub)); rw.Body != nil || rw.Refuse != nil {
+		if rw := r.Rewrite("s", "t2", []byte(sub), allBetas); rw.Body != nil || rw.Refuse != nil {
 			t.Fatalf("a subagent's request was changed: %+v", rw)
 		}
 	})
 	t.Run("not the codex format", func(t *testing.T) {
 		_, r := codexTwoTurns(t)
-		if rw := r.Rewrite("s", "t2", []byte(t2First(p2))); rw.Body != nil || rw.Refuse != nil {
+		if rw := r.Rewrite("s", "t2", []byte(t2First(p2)), allBetas); rw.Body != nil || rw.Refuse != nil {
 			t.Fatalf("a body with no input was changed: %+v", rw)
 		}
 	})
@@ -314,10 +314,10 @@ func TestCodexLayouts(t *testing.T) {
 // the agent's, so the request is refused, never taken for main or not.
 func TestCodexIdentityNotRecovered(t *testing.T) {
 	src, r := codexTwoTurns(t)
-	first := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)))
+	first := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)), allBetas)
 	src.addCodexCall(t, "t2", "x2", string(first.Body), completedCall, items(toolCall2))
 	loop := codexReq(thread2, append(context("b", "read-only"), prompt("b", p2), toolCall2, toolOut2)...)
-	refusedWith(t, NewCodex(src).Rewrite("s", "t2", []byte(loop)), "cannot be recovered")
+	refusedWith(t, NewCodex(src).Rewrite("s", "t2", []byte(loop), allBetas), "cannot be recovered")
 }
 
 // A session whose turn has no kept reply (as before codex replies were kept)
@@ -347,7 +347,7 @@ func recoverAfter(t *testing.T, src *fakeSource) (Plan, []string) {
 		t.Fatalf("Base: %v", err)
 	}
 	src.addTurn("t2", p2, "t1")
-	rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)))
+	rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}

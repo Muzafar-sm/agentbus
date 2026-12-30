@@ -21,10 +21,10 @@ func TestTurnStartedNamesWhyItsModel(t *testing.T) {
 		links queue.Links
 		want  string
 	}{
-		{"named in the request", queue.Spec{Harness: "claude", Prompt: "x", Model: "claude-opus-5-5", AgentModel: "claude-haiku-5-5"}, queue.Links{}, queue.ModelFromRequest},
-		{"the agent's", queue.Spec{Harness: "claude", Prompt: "x", AgentModel: "claude-haiku-5-5"}, queue.Links{}, queue.ModelFromAgent},
-		{"kept by a retry", queue.Spec{Harness: "claude", Prompt: "x", Model: "claude-opus-5-5"}, queue.Links{Retry: &queue.Retry{Of: "t_failed", First: "t_failed", Try: 1}}, queue.ModelFromSession},
-		{"the harness's default", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}, queue.ModelFromHarness},
+		{"named in the request", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x", Model: "claude-opus-5-5", AgentModel: "claude-haiku-5-5"}, queue.Links{}, queue.ModelFromRequest},
+		{"the agent's", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x", AgentModel: "claude-haiku-5-5"}, queue.Links{}, queue.ModelFromAgent},
+		{"kept by a retry", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x", Model: "claude-opus-5-5"}, queue.Links{Retry: &queue.Retry{Of: "t_failed", First: "t_failed", Try: 1}}, queue.ModelFromSession},
+		{"the harness's default", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{}, queue.ModelFromHarness},
 		{"a command line", queue.Spec{Harness: "shell", Prompt: "ls"}, queue.Links{}, ""},
 	} {
 		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", c.spec, c.links); err != nil {

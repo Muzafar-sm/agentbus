@@ -11,9 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/staysup/agentbus/blobs"
-	"github.com/staysup/agentbus/connector"
-
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
@@ -22,6 +20,7 @@ import (
 	"github.com/staysup/agentbus/runner"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 	"github.com/staysup/agentbus/wall"
 )
 
@@ -47,6 +46,9 @@ type stack struct {
 	// wrap, when set, stands between every caller, the runner among them,
 	// and the API: a test holds a request there to make an order happen.
 	wrap func(http.Handler) http.Handler
+	// holdsReport says wrap holds the runner's first report back, so
+	// stackEnv returns without it.
+	holdsReport bool
 }
 
 // passWall is a stand-in for the wall that runs the harness as it is.
@@ -89,7 +91,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	if s.settings != nil {
 		cfgStore = s.settings
 	}
-	// A Copy turn runs in a wall. These tests are not about the wall, so the
+	// A boxed turn runs in a wall. These tests are not about the wall, so the
 	// stand-in runs the harness as it is (run/wall_integration_test.go and
 	// package wall test the wall itself).
 	runCfg := run.Config{Store: st, BaseURL: base, ToolsFiles: t.TempDir(), TurnTempRoot: t.TempDir() + "/ab", TurnTempOwner: "test", Wire: s.wire, Settings: cfgStore,
@@ -127,14 +129,10 @@ func stackEnv(t *testing.T, s stack) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bs, err := blobs.Open(filepath.Join(dir, "blobs"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	// New work wakes a waiting take and cleanup cancels it. Keep the normal
 	// long poll so idle lanes don't reopen their requests every half second.
 	js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(token), EnrollToken: enrollTok, Heartbeat: 50 * time.Millisecond,
-		Blobs: bs, Record: st, Settings: cfgStore})
+		Record: st, Settings: cfgStore})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,8 +142,9 @@ func stackEnv(t *testing.T, s stack) *env {
 	if turnWait == 0 {
 		turnWait = time.Hour
 	}
-	cfg := Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
-		Settings: cfgStore, RunnerTokens: js.TurnGrant}
+	keys := keysIn(q, token)
+	cfg := Config{Store: st, Keys: keys, Agents: savedIn(t, q, st.Owner()), Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
+		Settings: cfgStore, RunnerTokens: js.TurnGrant, Packages: builtIns(t)}
 	a, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -156,12 +155,9 @@ func stackEnv(t *testing.T, s stack) *env {
 	}
 	srv.Start()
 	ctx, cancel := context.WithCancel(context.Background())
-	// As in agentbus up: one runner holds the folders, sharing the blob
-	// store on disk.
-	conn := &connector.Connector{Folders: fr, Store: bs, State: filepath.Join(dir, "connector")}
+	// As in agentbus up: one runner holds the folders.
 	rn, err := runner.Enroll(ctx, runner.Config{Queue: base, EnrollToken: enrollTok, Name: "test",
-		Engine: eng, Store: st, Workdir: filepath.Join(dir, "sessions"), Settings: cfgStore, Logf: t.Logf, Folders: fr,
-		FolderSide: connector.Jobs{Connector: conn}, Lender: conn, Blobs: bs, BlobSink: bs,
+		Engine: eng, Store: st, Workdir: filepath.Join(dir, "sessions"), Scratch: filepath.Join(dir, "scratch"), Settings: cfgStore, Logf: t.Logf, Folders: fr,
 		Wall: func(context.Context) wall.Result { return wall.Result{Version: wall.Version, Levels: wall.Levels} }})
 	if err != nil {
 		t.Fatal(err)
@@ -189,5 +185,16 @@ func stackEnv(t *testing.T, s stack) *env {
 		q.Close()
 		st.Close()
 	})
-	return &env{srv: srv, api: a, store: st, port: port, q: q, eng: eng, fr: fr, workdir: filepath.Join(dir, "sessions"), runs: true, away: away}
+	e := &env{srv: srv, api: a, store: st, port: port, q: q, eng: eng, fr: fr, jobsDB: filepath.Join(dir, "jobs.db"), workdir: filepath.Join(dir, "sessions"), runs: true, away: away}
+	// The runner's first report is the last event the stack writes of its
+	// own. A test that began before it saw one event more than it made
+	// (TestGetTurn, 2026-12-23).
+	if s.holdsReport {
+		return e
+	}
+	testwait.Until(t, "the runner's first report in the record", func() bool {
+		evs, err := st.EventsOfKind(string(event.RunnerReported), 0, 1)
+		return err == nil && len(evs) == 1 && st.Last() >= evs[0].Seq
+	})
+	return e
 }

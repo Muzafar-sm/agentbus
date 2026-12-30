@@ -34,22 +34,15 @@ func TestRemovedHomeEndsItsResume(t *testing.T) {
 	if text() {
 		t.Fatal("a session whose home is there does not resume")
 	}
-	last := s.Last()
 	add(event.Event{Kind: event.FilesRemoved, Machine: "con_a", Removed: &event.Removed{Why: event.ArchivePerson, Event: "x", Home: true}})
 	if !text() {
 		t.Error("a session whose home was removed still resumes")
-	}
-	if used, err := s.SessionUsedAfter("s1", last); err != nil || used {
-		t.Errorf("a removal counts as activity: %v %v", used, err)
 	}
 	add(event.Event{Kind: event.TurnStarted, Turn: "t2", Harness: "agy", Text: "again", Continuity: "transcript"})
 	add(event.Event{Kind: event.RunStarted, Turn: "t2", Hold: "h2", Harness: "agy", SessionHome: true})
 	add(event.Event{Kind: event.RunEnded, Turn: "t2", Hold: "h2", ResumeID: "r2"})
 	if text() {
 		t.Error("the run since does not resume")
-	}
-	if used, err := s.SessionUsedAfter("s1", last); err != nil || !used {
-		t.Errorf("a turn does not count as activity: %v %v", used, err)
 	}
 }
 

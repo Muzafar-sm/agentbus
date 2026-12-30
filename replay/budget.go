@@ -86,6 +86,7 @@ import (
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -707,7 +708,7 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 				// Points at the entry above it, which ran keeps.
 			case strings.HasPrefix(x, notePrefix):
 				notes = append(notes, logEntryLine{"\nAgentBus noted: " + clip(strings.TrimPrefix(x, notePrefix), noteBytes), noteEntry})
-			case user && strings.HasPrefix(x, event.NoteMark):
+			case user && notice.WhileWorking(x):
 				// A note the turn was given while it worked (notes.go). A
 				// message sent to the session then has no turn of its own,
 				// so this log is where the conversation keeps it. The turn's
@@ -752,15 +753,12 @@ var quotedTurn = regexp.MustCompile(`(?m)\n\nTurn (\S+)\. The person wrote:$`)
 // words, and its text, cut as the person's words are; how it was handed over
 // is left out. A note of AgentBus's own is kept as its other notes are.
 func noteLog(note string) logEntryLine {
-	if who, text, ok := event.MessageOfNote(note); ok {
+	n, _ := notice.Read(note)
+	if who, text, ok := notice.ReadMessage(n); ok {
 		text = quotedTurn.ReplaceAllString(strings.TrimSpace(text), "\n\n Turn ${1}. The person wrote:")
-		return logEntryLine{"\nA message " + who + " came while it worked:\n" + clipLong(text), toldEntry}
+		return logEntryLine{"\nA message from " + who + " came while it worked:\n" + clipLong(text), toldEntry}
 	}
-	own, ok := strings.CutPrefix(note, event.NotePrefix)
-	if !ok {
-		own = strings.TrimSpace(strings.TrimPrefix(note, event.NoteMark)) // a note worded by another build
-	}
-	return logEntryLine{"\nAgentBus noted: " + clip(own, noteBytes), noteEntry}
+	return logEntryLine{"\nAgentBus noted: " + clip(n.Body, noteBytes), noteEntry}
 }
 
 // ranLog is a store.RanText entry in a turn's log: whole up to logBytes.

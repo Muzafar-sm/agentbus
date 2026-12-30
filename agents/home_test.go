@@ -10,16 +10,16 @@ import (
 func TestHomeIsSetOnCreateOnly(t *testing.T) {
 	dir := t.TempDir()
 	s, db := openAt(t, dir)
-	own, err := s.Create(Fields{Name: "Reviewer", Harness: "claude", Access: Subscription, Mode: "copy", Home: HomeAgent})
+	own, err := s.Create(Fields{Name: "Reviewer", Harness: "claude", Access: Subscription, Mode: "direct", Home: HomeAgent})
 	if err != nil || own.Home != HomeAgent {
 		t.Fatalf("create home agent: %+v %v", own, err)
 	}
-	mine, err := s.Create(Fields{Name: "Mine", Harness: "claude", Access: Subscription, Mode: "copy"})
+	mine, err := s.Create(Fields{Name: "Mine", Harness: "claude", Access: Subscription, Mode: "direct"})
 	if err != nil || mine.Home != HomePerson {
 		t.Fatalf("create with no home: %+v %v", mine, err)
 	}
 	var inv *Invalid
-	if _, err := s.Create(Fields{Name: "Odd", Harness: "claude", Access: Subscription, Mode: "copy", Home: "shared"}); !errors.As(err, &inv) || inv.Why != BadHome {
+	if _, err := s.Create(Fields{Name: "Odd", Harness: "claude", Access: Subscription, Mode: "direct", Home: "shared"}); !errors.As(err, &inv) || inv.Why != BadHome {
 		t.Errorf("a home that names none: %v", err)
 	}
 	if _, err := s.Update(own.ID, Fields{Name: "Reviewer", Harness: "claude", Access: Subscription, Home: HomePerson}); !errors.As(err, &inv) || inv.Why != HomeFixed {
@@ -36,11 +36,5 @@ func TestHomeIsSetOnCreateOnly(t *testing.T) {
 	s, _ = openAt(t, dir)
 	if got, _ := s.Get(own.ID); got.Home != HomeAgent {
 		t.Errorf("after a reopen: home %q", got.Home)
-	}
-	// A default agent, never stored, reads person.
-	for _, a := range s.List() {
-		if a.ID != own.ID && a.Home != HomePerson {
-			t.Errorf("%s reads home %q, want person", a.ID, a.Home)
-		}
 	}
 }

@@ -20,13 +20,12 @@ import (
 type HomeLogin struct {
 	Agent   ids.AgentID        `json:"agent" doc:"The saved agent whose home it is."`
 	Harness string             `json:"harness" doc:"The tool, a harness of the registry whose entry keeps a login in an agent's home (claude, codex, agy)."`
-	Login   harness.LoginState `json:"login" doc:"yes, no or unknown, by the tool's own status command run with its switch at the agent's home. no also when the home holds a link to the person's own login, left by a turn on the local login."`
+	Login   harness.LoginState `json:"login" doc:"yes, no or unknown, by the tool's own status command run with its switch at the agent's home. A link to a login is no login of the home's own: the probe removes it, and the home reads no."`
 	// Own: the home holds a login of its own for the tool (run.AgentHomes.
 	// HoldsOwnLogin), whatever the probe reads now: the runner's probe once
-	// read it signed in there, or the tool's login file is there. A turn of
-	// such a home that reads no ends failed and is never moved to another
-	// account.
-	Own bool `json:"own,omitempty" doc:"True when the home holds a login of its own for the tool: this machine's probe once read it signed in, or the tool's login file is there. Then a login of no ends the agent's turns there failed, with a sentence naming line, and never moves them to your own login; unknown runs them on the home's login. False: the agent's turns there use your own login on the machine until it is signed in."`
+	// read it signed in there, or the tool's login file is there. A login of
+	// no is then one that was signed out, else one never signed in.
+	Own bool `json:"own,omitempty" doc:"True when the home holds a login of its own for the tool: this machine's probe once read it signed in, or the tool's login file is there. A login of no then means it was signed out; false, that it was never signed in. Either way the agent's turns there on access subscription end failed, with a sentence naming line, until it is signed in. They never use your own login."`
 	// Home and Line say where the home is on the machine and how the person
 	// signs it in there: the tool's own sign-in with its switch at the home
 	// (harness.HomeLoginLine). AgentBus runs no sign-in; the person does.

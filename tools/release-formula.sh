@@ -57,7 +57,7 @@ latest=$(gh release view -R "$repo" --json tagName --jq .tagName) ||
 [ "$latest" = "$tag" ] || fail "the latest release is $latest, not $tag; the tap stays as it is"
 
 # openssl, not base64: macOS's /usr/bin/base64 is a script that writes to
-# /dev/stdout by name, which a Copy turn's wall does not allow. -A: one line.
+# /dev/stdout by name, which a boxed turn's wall does not allow. -A: one line.
 content=$(openssl base64 -A <"$f")
 [ -n "$content" ] || fail "the formula did not encode"
 gh api -X PUT "$tap" \

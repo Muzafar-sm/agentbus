@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,8 +36,9 @@ const ExchangeHeader = "X-Agentbus-Exchange"
 
 // EditedHeader carries to control's relay what the runner's gateway changed
 // in a call's request (Rewrite's Edited), so control's record of the call
-// says it. Its value is read only as words of a fixed list (EditedOf), never
-// as text, and a vendor never gets it.
+// says it. Its value is read only as words of a fixed list (EditedOf) and as
+// counts under words of a fixed list (ChangedOf), never as text, and a vendor
+// never gets it.
 const EditedHeader = "X-Agentbus-Edited"
 
 // LineHeader carries to control's relay the runner's gateway's word that a
@@ -45,6 +47,15 @@ const EditedHeader = "X-Agentbus-Edited"
 // prompt; control's relay keeps none. Its value is read only as the one word
 // LineOff (OffLineOf), never as text, and a vendor never gets it.
 const LineHeader = "X-Agentbus-Line"
+
+// ReplyHeader, set to ReplyControl, says that control itself wrote a reply: every
+// one of the runner protocol (jobs.FromControl), and an answer the relay gives in
+// the vendor's place, which its runner's gateway else reads as the vendor's
+// (finish). It is read only as that one word.
+const (
+	ReplyHeader  = "X-Agentbus-Reply"
+	ReplyControl = "control"
+)
 
 // LineOff is LineHeader's one word.
 const LineOff = "off"
@@ -74,6 +85,46 @@ func EditedOf(v string) []string {
 	return out
 }
 
+// editedValue is EditedHeader's value: the words of edited, then each count
+// of changed that is not zero as word=n.
+func editedValue(edited []string, changed *event.ReplayChanged) string {
+	out := slices.Clone(edited)
+	if changed != nil {
+		for _, c := range changed.Counts() {
+			if *c.N > 0 {
+				out = append(out, c.Word+"="+strconv.Itoa(*c.N))
+			}
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+// maxChanged bounds a count read from EditedHeader.
+const maxChanged = 1_000_000
+
+// ChangedOf reads the counts in EditedHeader's value: the words of
+// event.ReplayChanged, each with a number from 1 to maxChanged. Anything else
+// in it is dropped; nil when no count is left.
+func ChangedOf(v string) *event.ReplayChanged {
+	var out event.ReplayChanged
+	for _, p := range strings.Split(v, ",") {
+		word, num, _ := strings.Cut(strings.TrimSpace(p), "=")
+		n, err := strconv.Atoi(num)
+		if err != nil || n < 1 || n > maxChanged {
+			continue
+		}
+		for _, c := range out.Counts() {
+			if c.Word == word {
+				*c.N = n
+			}
+		}
+	}
+	if out == (event.ReplayChanged{}) {
+		return nil
+	}
+	return &out
+}
+
 // Relayed is a model call control's relay took from a runner's gateway: the
 // turn its token names, and what control adds to it.
 type Relayed struct {
@@ -86,6 +137,9 @@ type Relayed struct {
 	// Edited is what the runner's gateway changed in the request
 	// (EditedHeader, read by EditedOf).
 	Edited []string
+	// Changed is what its own replay left out of the request, as counts
+	// (EditedHeader, read by ChangedOf).
+	Changed *event.ReplayChanged
 	// OffLine is the runner's gateway's word that the call offers tools off
 	// its turn's line (LineHeader, read by OffLineOf): it is a side call.
 	OffLine bool
@@ -110,6 +164,10 @@ type Relayed struct {
 	// Refuse, when set, is the answer in the vendor's place: nothing goes to
 	// the vendor, and the call is recorded with this as its reply.
 	Refuse *Refusal
+	// Live, when set, is asked just before the call leaves for the vendor
+	// (relaySend), whatever credential it goes with: a Refusal is the answer in
+	// the vendor's place, and nothing goes.
+	Live func() *Refusal
 	// Prepare, when set, fills Exchange, Header, Send or Refuse once the call
 	// holds its turn open (Settle waits for it): reading the record or a
 	// credential can take a while.
@@ -119,13 +177,19 @@ type Relayed struct {
 // Send sends one relayed call with its credential: one hop, no redirect.
 type Send func(req *http.Request) (*http.Response, error)
 
-// relaySend is the sender under vendorGuard: a relayed call with a Send goes
+// relaySend is the sender under vendorGuard, the last step before a call leaves:
+// it asks Live, and a relayed call with a Send goes
 // through it, any other straight on to next. The guard reads the call
 // before, without its credential (vendorRefused).
 type relaySend struct{ next http.RoundTripper }
 
 func (t relaySend) RoundTrip(req *http.Request) (*http.Response, error) {
 	rl := relayedOf(req.Context())
+	if rl != nil && rl.Live != nil {
+		if f := rl.Live(); f != nil {
+			return f.Reply(req), nil
+		}
+	}
 	if rl == nil || rl.Send == nil {
 		return t.next.RoundTrip(req)
 	}
@@ -242,7 +306,7 @@ func (f *Refusal) Reply(req *http.Request) *http.Response {
 	if req.Body != nil {
 		_ = req.Body.Close()
 	}
-	h := http.Header{}
+	h := http.Header{ReplyHeader: {ReplyControl}}
 	if f.ContentType != "" {
 		h.Set("Content-Type", f.ContentType)
 	}
@@ -260,6 +324,7 @@ func relayFailed(w http.ResponseWriter, msg, reason string) {
 		Error string `json:"error"`
 	}{"control could not reach the model's vendor: " + msg + "; cause: " + reason})
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(ReplyHeader, ReplyControl)
 	w.WriteHeader(http.StatusBadGateway)
 	_, _ = w.Write(b)
 }

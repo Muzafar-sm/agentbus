@@ -1,0 +1,109 @@
+package: gap_scan
+kind: automation
+version: 1
+title: Daily gap scan
+description: |
+  Finds what your agents had to work around, and files issues for it.
+
+  Each day at 06:00 UTC the Scout reads what is new in the record. It lists
+  what was missing and what was blocked. Then it writes issue drafts, and the
+  Steward files them on GitHub, with nobody asked first. The list with its
+  evidence comes to you, and the Steward gets the drafts alone. Whoever may
+  read this automation's runs may read that evidence.
+
+  Each scan lists a gap again until the Steward has said what became of it, so
+  a run that stops half way loses none. The Steward searches first, and
+  names an issue that is there already. Two runs at once may still file one
+  twice: the schedule never starts a second, so do not start one by hand while
+  another works.
+
+  To read the drafts yourself and publish nothing, add the line forbid send to
+  the key of the agent Steward (its package says how). The result then holds
+  the drafts it would have filed. Take the line off to let it file.
+
+  Before you add it: add the agents Scout (package gap_scout) and Steward
+  (package steward), and the integration github. Open a session for the Scout,
+  with POST /api/v0/sessions, its agent and report none, and give its id as
+  scout_session: every run goes on there, so the Scout knows where it stopped.
+  For another time of day, add a copy of this file with its own schedule.
+inputs:
+  type: object
+  properties:
+    scout_session:
+      type: string
+      description: The Scout's own session, opened once before you add this. It remembers what was read.
+    owner:
+      type: string
+      description: The owner of the GitHub repository the issues go to.
+    repo:
+      type: string
+      description: The name of that repository, without its owner.
+  required: [scout_session, owner, repo]
+needs:
+  agents: [Scout, Steward]
+  integrations: [github]
+on:
+  schedule: {cron: "0 6 * * *", timezone: UTC}
+  call: {}
+steps:
+  - id: scan
+    uses: ask_agent
+    with:
+      agent: Scout
+      session: "{inputs.scout_session}"
+      prompt: |
+        Scan the record since the cursor in this session's last scan. Then
+        list every gap that is not settled: each new one, and each that this
+        session's last scan listed or kept as waiting.
+        When you cannot see that scan here, read it in the record: it is a
+        turn of this session.
+
+        A gap is settled only when a turn of the Steward that was given its
+        draft says what became of it: filed, an issue found, left out, or only
+        reported since it may not publish. Look for that turn, for each gap by
+        itself. No draft, no such turn, one that failed or was stopped, or one
+        that could not reach GitHub settles nothing, whatever a later run did.
+
+        Reply in four parts.
+        Missing features: each one, and how often it was worked around.
+        Waiting: each one whose Steward is still at work, with that turn's id.
+        Blocks made on purpose: the block, how often, and the toil it costs.
+        Leave out those an earlier scan listed, when nothing is new.
+        Evidence: the turn ids, with short quotes.
+        End with the new cursor, and the turns you left unread, if any.
+  - id: drafts
+    uses: ask_agent
+    with:
+      agent: Scout
+      session: "{inputs.scout_session}"
+      prompt: |
+        Now write an issue draft for each one under Missing features in the
+        scan below, and for nothing else: a title, then the text. Another
+        agent publishes this reply as it is, so it holds the drafts alone: no
+        evidence, no quote, no path, no name, no id and no cursor. When there
+        is nothing to file, reply with these words alone: No drafts.
+
+        The scan:
+        {steps.scan.result}
+  - id: file
+    uses: ask_agent
+    with:
+      agent: Steward
+      prompt: |
+        File issues in the GitHub repository {inputs.owner}/{inputs.repo} from
+        the drafts below. Leave out a draft that holds a quote, a path, a name,
+        an id or a key, and say that you did. Search for each: when there is an
+        issue like it, name that one, else create it. When there are no drafts,
+        do nothing and say so.
+
+        The drafts:
+        {steps.drafts.result}
+outputs:
+  result: |
+    What the Scout found:
+
+    {steps.scan.result}
+
+    What the Steward did:
+
+    {steps.file.result}

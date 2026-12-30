@@ -16,9 +16,9 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
-	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
@@ -49,6 +49,16 @@ type RecordBatch struct {
 	// digest last.
 	Parts  []RecordPart `json:"parts,omitempty" doc:"Of a turn on its tool's own login: parts of the pieces of its model calls' bodies. Parts and bodies together at most 500."`
 	Bodies []RecordBody `json:"bodies,omitempty" doc:"Of a turn on its tool's own login: its model calls' kept requests and replies, each by the hash of its manifest piece."`
+	// EventPiece and EventParts carry one event too big for a batch, of any
+	// turn (protocol 19): its JSON is a piece, sent in parts as a body's
+	// pieces are, and the batch that names it holds no other event. Control
+	// joins the parts (parts.go) and, once the piece is whole and matches
+	// its hash, takes it as the batch's one event, by the same rules as any
+	// other, and answers the hash in Held. A piece not whole yet is no
+	// event: control answers the part it needs next, and holds the joined
+	// bytes in memory only, never on disk.
+	EventPiece string       `json:"event_piece,omitempty" doc:"The SHA-256 of one event's JSON that is too big for a batch, in hex. The batch holds no other event, and its event_parts are of this piece."`
+	EventParts []RecordPart `json:"event_parts,omitempty" doc:"Parts of event_piece, in order from the part control needs next. Control takes the event once its parts are whole, and answers its hash in held; the same parts after it took the event are answered held too. While control has no room for the event (other attempts' large events hold it), next names part 0 and no part is taken: send them again later. While it still stores the event for an earlier request, next names the first part sent: the same. A 5xx after the last part keeps the event on control, and the same parts again store it."`
 }
 
 // PartSize is the size of every part of a piece but its last. Its base64
@@ -135,8 +145,7 @@ type ReplyManifest struct {
 // RunnerKinds are the event kinds a runner may send in a RecordBatch: those
 // its run engine (run/), its gateway and adapters, and its replay write for
 // a turn. Every other kind is control's own and is refused: events.dropped
-// (the store's, marking other sessions'), turn.changed and turn.applied
-// (control's record of a job's end, outcome.go), plan.usage (control's
+// (the store's, marking other sessions'), plan.usage (control's
 // reading of a subscription it holds, gateway/plan.go; taken from a runner
 // only for a turn on its tool's own login, own.go), tools.listed
 // (control's tool server), session.renamed (the API), control's operations
@@ -152,17 +161,14 @@ var RunnerKinds = map[event.Kind]bool{
 	// (run/run.go): a kind left off here refused the turn's start.
 	event.HistoryMissing: true,
 	event.ToolRefused:    true, event.CallRefused: true, event.VendorCalled: true,
-	// A runner's gateway raises approval.requested when it holds an Ask, and
-	// records approval.decided itself when the hold times out or the agent
-	// disconnects (gateway/hold.go); both must reach control's record, so the
-	// approval lists and then stops listing. A person's answer is control's own
-	// approval.decided (api/approvals.go), written directly.
-	event.ApprovalRequested: true, event.ApprovalDecided: true,
 	// A runner reads the writes a turn's wall refused once its command ends
 	// and records each before run.ended (run/run.go); a kind left off here
 	// refused the whole batch, run.ended with it (found in review
 	// 2026-12-07, t_be441d7bc08a9c3d).
 	event.WallRefused: true,
+	// A runner tells an event too big for the record in its place
+	// (protocol 19).
+	event.RecordLeftOut: true,
 }
 
 // RecordAck answers a RecordBatch: how many events were new, and where each
@@ -198,25 +204,16 @@ type Recorder interface {
 	// Turns lists turns as the record holds them: a turn's start and end,
 	// for how long a command line's turn ran (queue.SpanReader).
 	Turns(q store.TurnQuery) (store.TurnList, error)
-	// ApprovalEvents are every approval.requested and approval.decided, oldest
-	// first: the decision read (decision.go) derives a held approval's state
-	// from them.
-	ApprovalEvents() ([]event.Event, error)
-	// Applied is a workspace's applied state, folded from the record, its one
-	// owner: the queue reads it for apply, preview, discard and update.
-	Applied(ws ids.WorkspaceID) (applied.State, error)
-	// CostOfTurns is what the turns named have cost, for the queue's cost
-	// cap (queue.CostReader).
-	CostOfTurns(turns []string) (float64, error)
 	// Workspace is a workspace as control's record holds it: its folder, for
 	// a runner's turn.started and run.started (record).
 	Workspace(id ids.WorkspaceID) (store.Workspace, bool, error)
-	// WorkspaceUsedAfter says whether the workspace was used after a record
-	// seq, for a put-away (queue.ActivityReader).
-	WorkspaceUsedAfter(ws ids.WorkspaceID, after int64) (bool, error)
 	// OpenHoldsOfTurn are the runs of a turn the record saw start and not end
 	// (closeOpenRuns).
 	OpenHoldsOfTurn(turn string) ([]store.OpenHold, error)
+	// Last and RunsStartedBetween are what a LostCloser reads besides
+	// (CloseLost).
+	Last() int64
+	RunsStartedBetween(lo, hi int64) ([]string, error)
 	// Made says AgentBus made the session (queue.MadeReader): control puts
 	// it on every turn job in an existing session.
 	Made(session string) (bool, error)
@@ -242,7 +239,6 @@ type Recorder interface {
 	// hashes they were sent under: the body's content is kept with it, and
 	// its manifest is a transport copy, never kept.
 	ForgetSent(hashes []string) error
-	Finder
 }
 
 func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
@@ -253,6 +249,10 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 	var b RecordBatch
 	if !decode(r, &b) || len(b.Events) > MaxBatch || len(b.Parts)+len(b.Bodies) > MaxBatch || !validParts(b.Parts) || !validBodies(b.Bodies) {
 		fail(w, http.StatusBadRequest, "the body must be one JSON object with number, at most 500 events and at most 500 parts and bodies, each part whole and each body a call or reply by hash")
+		return
+	}
+	if !validEventPiece(b) {
+		fail(w, http.StatusBadRequest, "an event_piece is a hash, its batch holds no other event, and its event_parts, at most 500, are its own")
 		return
 	}
 	// The attempt this runner ran, current or ended: a runner sends its
@@ -295,12 +295,49 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 			ownTool = sp.Harness
 		}
 	}
+	// An event in parts (protocol 19) is joined first (eventjoin.go): while
+	// its piece is not whole it is no event, and the answer says the part
+	// control needs next, the same while it has no room for it; once whole,
+	// it is the batch's one event, taken as any other is. Its join keeps its
+	// room until this request is answered below 500, the store having taken
+	// the event or the batch refused; a 5xx keeps the decoded event for the
+	// next try, which sends no part again (eventJoins.done). The same parts
+	// after the store took it are answered as held (the answer was lost).
+	var pieced *event.Event
+	if b.EventPiece != "" {
+		step := s.joins.add(a.ID, b.EventPiece, b.EventParts, partsNow())
+		if step.stored {
+			writeJSON(w, http.StatusOK, RecordAck{Held: []string{b.EventPiece}})
+			return
+		}
+		if step.whole == nil {
+			writeJSON(w, http.StatusOK, RecordAck{Next: map[string]int{b.EventPiece: step.next}})
+			return
+		}
+		s.joins.store.Lock()
+		defer s.joins.store.Unlock()
+		sw := &statusOf{ResponseWriter: w}
+		w = sw
+		defer func() { s.joins.done(step.whole, sw.status, partsNow()) }()
+		ev, err := s.joins.decode(step.whole)
+		if err != nil {
+			fail(w, http.StatusBadRequest, "the event's parts did not join into JSON matching its hash")
+			return
+		}
+		pieced, b.Events = &ev, []json.RawMessage{nil}
+	}
 	evs := make([]event.Event, 0, len(b.Events))
 	for _, raw := range b.Events {
 		var e event.Event
+		bad := false
+		if pieced != nil {
+			e = *pieced
+		} else {
+			bad = json.Unmarshal(raw, &e) != nil
+		}
 		// A probe of the run has no turn and names the run instead
 		// (event.Event Run): the job's turn either way.
-		if json.Unmarshal(raw, &e) != nil || e.ID == "" || e.Kind == "" || len(e.Kind) > 64 || turn == "" || e.Session == "" ||
+		if bad || e.ID == "" || e.Kind == "" || len(e.Kind) > 64 || turn == "" || e.Session == "" ||
 			(e.Turn != turn && (e.Turn != "" || e.Run != turn || !e.Probe)) {
 			fail(w, http.StatusBadRequest, "every event needs an id, a kind, a session, and the job's turn as turn, or as run on a probe")
 			return
@@ -331,9 +368,11 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		e.AgentID, e.Origin, e.Message = j.Spec.AgentID, jobOrigin(j), j.Links.Message
 		// The API key the turn's request was started with (carried down the
 		// tree, queue/keyof.go), or none: never what the runner sent.
-		e.KeyID, e.KeyName = j.Links.KeyID, j.Links.KeyName
-		// The turn's policy, from its job (PolicyOf), never the runner's.
-		e.Policy = PolicyOf(j).Mode
+		e.KeyID, e.KeyName, e.SignIn = j.Links.KeyID, j.Links.KeyName, signInOf(j)
+		// And the key the turn acts with, its agent's.
+		e.AgentKeyID = j.Spec.AgentKey
+		// The turn's mode, from its job (modeOf), never the runner's.
+		e.Policy = modeOf(j)
 		// A call is priced by control at API prices, a call on the tool's
 		// own login (a subscription) too: the runner's cost is not taken.
 		s.prices.Stamp(&e)
@@ -382,29 +421,6 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 			return
 		}
 	}
-	// One rule binds every runner-written approval to the attempt that raised it:
-	// control rewrites its id to <attempt>-<id> scoped to THIS authenticated
-	// attempt (the path value, not anything in the event), whatever the runner
-	// sent. So a forged or foreign id lands owned by the sender's own attempt,
-	// not the one it named, and two attempts never share an id — cross-turn
-	// allow or refuse, and duplicate-id reuse, are impossible by construction,
-	// with no ownership lookup and no uniqueness check. Binding (not rejecting)
-	// also keeps a legacy protocol-5 runner working: its raw ids are scoped
-	// rather than refused, so its batch — the approval AND its run.ended —
-	// is stored. A runner still never records an allow: a person's allow is
-	// control's own, through the client API.
-	attemptID := r.PathValue("id")
-	for i := range evs {
-		e := &evs[i]
-		if e.Kind != event.ApprovalRequested && e.Kind != event.ApprovalDecided {
-			continue
-		}
-		if e.Kind == event.ApprovalDecided && approvalAllowed(e.Text) {
-			fail(w, http.StatusBadRequest, "a runner may not record an allow decision; a person allows through the approvals API")
-			return
-		}
-		e.Approval = scopeToAttempt(attemptID, e.Approval)
-	}
 	for i := range evs {
 		// The turn's end is stored after the calls the relay carried for it
 		// are: a reader that sees the end sees all of them. One the relay
@@ -414,10 +430,33 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 			e.Unsettled = true
 		}
 	}
+	if s.checked != nil {
+		s.checked()
+	}
+	// A run's start is stored under the lock a look for lost turns takes
+	// (CloseLost), its attempt asked for again under it: the look comes
+	// before, and the attempt is no longer current, so the start is dropped
+	// as late; or after, and the look sees the run and closes it. Otherwise
+	// the session's next turn could be handed out with this run open.
+	starts := func(e event.Event) bool { return e.Kind == event.RunStarted }
+	unlock := func() {}
+	if slices.ContainsFunc(evs, starts) {
+		s.lostMu.Lock()
+		unlock = sync.OnceFunc(s.lostMu.Unlock)
+		defer unlock()
+		_, _, err := s.cfg.Queue.CurrentAttempt(rn.ID, a.ID, b.Number)
+		if errors.Is(err, queue.ErrStale) {
+			evs = slices.DeleteFunc(evs, func(e event.Event) bool { return e.Exchange == "" })
+		} else if err != nil {
+			s.queueError(w, err)
+			return
+		}
+	}
 	if s.storing != nil {
 		s.storing()
 	}
 	stored, err := s.cfg.Record.AppendOnceAll(evs)
+	unlock()
 	if errors.Is(err, store.ErrCallOfAnotherTurn) {
 		fail(w, http.StatusBadRequest, "a model call's event names a call of another turn")
 		return
@@ -447,7 +486,52 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		return
 	}
 	ack.Stored = n
+	if pieced != nil {
+		// Control is done with the event: in the record now or before, or,
+		// in a batch after its attempt ended, dropped as such a batch's
+		// events of no call are (late). The runner goes on past it either
+		// way. (It is joined first: whether it names a call is inside it.)
+		ack.held(b.EventPiece)
+	}
 	writeJSON(w, http.StatusOK, ack)
+}
+
+// statusOf notes the status a reply was written with.
+type statusOf struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusOf) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusOf) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+// validEventPiece says a batch's event in parts is well formed: a hash, no
+// other event in the batch, and at most MaxBatch parts, each whole and of
+// that piece.
+func validEventPiece(b RecordBatch) bool {
+	if b.EventPiece == "" {
+		return len(b.EventParts) == 0
+	}
+	if !validHash(b.EventPiece) || len(b.Events) > 0 || len(b.EventParts) > MaxBatch || !validParts(b.EventParts) {
+		return false
+	}
+	for _, p := range b.EventParts {
+		if p.Hash != b.EventPiece || p.Count*PartSize > event.MaxEventBytes {
+			return false
+		}
+	}
+	return true
 }
 
 // validParts says each part is one of its piece: a hash, a place within
@@ -677,8 +761,8 @@ const RunnerLostText = "The runner stopped answering; send the turn again."
 // ends there. It is what store.CloseStaleHolds does at start for an engine's
 // own turns.
 //
-// CloseLost reads every turn ever lost. The service's sweep, which runs it
-// every second, keeps a LostCloser instead, which reads only what changed
+// CloseLost reads every turn ever lost. The service, which looks every second
+// and at each turn it hands out, keeps a LostCloser instead (Server.CloseLost), which reads only what changed
 // since it last looked.
 func CloseLost(q *queue.Queue, st *store.Store, now time.Time) (int, error) {
 	var c LostCloser
@@ -767,6 +851,32 @@ func (c *LostCloser) Close(q *queue.Queue, rec LostRecord, now time.Time) (int, 
 	}
 	c.mark, c.seq, c.ready = next, seq, true
 	return n, nil
+}
+
+// CloseLost is a look of the server's one LostCloser: the sweep's each second,
+// and a take's before it hands a turn over (closedLost). One runs at a time.
+func (s *Server) CloseLost() (int, error) {
+	if s.cfg.Record == nil {
+		return 0, nil
+	}
+	s.lostMu.Lock()
+	defer s.lostMu.Unlock()
+	return s.lost.Close(s.cfg.Queue, s.cfg.Record, s.cfg.Queue.Now().UTC())
+}
+
+// closedLost closes the lost turns in the record before a runner is handed a
+// turn, and says whether it may be. A take settles the leases that ran out
+// itself (queue.Take), so it can free a session whose turn was just lost and
+// claim its next turn before the sweep's own look. The record then still
+// shows the lost turn running, and the next one would be refused for it
+// (run.TurnRunning). A take not answered gives its claim back, as for
+// recordDue.
+func (s *Server) closedLost() bool {
+	if _, err := s.CloseLost(); err != nil {
+		Logf(s.Logf).line("record.close_lost_failed")
+		return false
+	}
+	return true
 }
 
 // lostRecord is what closeLostRuns needs of the record.

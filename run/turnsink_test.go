@@ -50,7 +50,7 @@ func TestTurnSinkNoPhantomWorkspaceForPlacedSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ws) != 1 || ws[0].ID != "ws_1" || !ws[0].Sandbox {
+	if len(ws) != 1 || ws[0].ID != "ws_1" || ws[0].Mode != store.ModeCopy {
 		t.Fatalf("a placed session's gateway turn minted a phantom workspace: %+v", ws)
 	}
 }
@@ -68,7 +68,7 @@ func TestTurnSinkCreatesDirectWorkspaceForHookSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ws) != 1 || ws[0].ID != "s_hook" || ws[0].Sandbox {
+	if len(ws) != 1 || ws[0].ID != "s_hook" || ws[0].Mode != store.ModeDirect {
 		t.Fatalf("hook session got no direct workspace, or the wrong one: %+v", ws)
 	}
 	if ws[0].Machine != "con_2222222222222222" {

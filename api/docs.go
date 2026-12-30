@@ -70,7 +70,7 @@ func (a *API) public(w http.ResponseWriter, r *http.Request) bool {
 		body, ctype = []byte(fmt.Sprintf(docsPage, "agentbus runner protocol", "/api/v0/runner/openapi.json")), "text/html; charset=utf-8"
 		w.Header().Set("Content-Security-Policy", docsPolicy)
 	case "/docs/llms.txt":
-		body, ctype = guide(), "text/markdown; charset=utf-8"
+		body, ctype = guide(a.cfg.Build.Version), "text/markdown; charset=utf-8"
 	case "/docs/redoc.standalone.js":
 		body, ctype = redocJS, "text/javascript; charset=utf-8"
 	default:

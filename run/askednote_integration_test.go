@@ -24,7 +24,7 @@ func TestAskedLineGoesAsANote(t *testing.T) {
 		e, _ := toolsEngine(t, d, &walls)
 		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 		var notes []string
-		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL,
+		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL, ToolNames: testToolNames,
 			Origin: &event.Origin{Kind: event.OriginAsked, Session: "s0000001", Turn: "t_asker"},
 			Note:   func(text string) { notes = append(notes, text) }})
 		if err != nil {
@@ -35,8 +35,30 @@ func TestAskedLineGoesAsANote(t *testing.T) {
 		if strings.Contains(string(args), "Another agent asked") {
 			t.Errorf("%s: who asked is in the agent's instructions:\n%s", h, args)
 		}
-		if len(notes) != 1 || !strings.HasPrefix(notes[0], "Another agent asked for this work, from session s0000001, turn t_asker.") {
+		if len(notes) != 1 || !strings.HasPrefix(notes[0], "[AgentBus notice: context, from AgentBus]\n\nAnother agent asked for this work, from session s0000001, turn t_asker.") {
 			t.Errorf("%s: notes %q, want who asked, once", h, notes)
+		}
+	}
+}
+
+// A turn in its asker's scratch is told that the files are before it. One in a
+// scratch of its own is told that it started empty, and how to get that work.
+func TestAskedLineInScratch(t *testing.T) {
+	const own, asker = "s0000002", "s0000001"
+	for scratch, want := range map[string]string{asker: "You work in the same scratch folder as that agent", own: "You work in a scratch folder of your own, which started empty."} {
+		var walls []Wall
+		e, _ := toolsEngine(t, t.TempDir(), &walls)
+		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
+		var notes []string
+		turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Scratch: scratch, NewSession: own, Prompt: "review it", Token: testTurnKey, APIURL: testAPIURL,
+			Origin: &event.Origin{Kind: event.OriginAsked, Session: asker, Turn: "t_asker"},
+			Note:   func(text string) { notes = append(notes, text) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-turn.Done()
+		if len(notes) != 1 || !strings.Contains(notes[0], want) {
+			t.Errorf("in the scratch of %s: notes %q, want %q", scratch, notes, want)
 		}
 	}
 }
@@ -58,25 +80,5 @@ func TestAskedLineStaysWithoutReplay(t *testing.T) {
 	args, _ := os.ReadFile(filepath.Join(d, "args"))
 	if !strings.Contains(string(args), "Another agent asked for this work") || len(notes) != 0 {
 		t.Errorf("notes %q, args:\n%s", notes, args)
-	}
-}
-
-// Every turn of one session names the tool server alike, so its tools are
-// the same bytes from one turn to the next; another session's name differs,
-// and neither is made from the session's id alone (harness.ToolsNameFor).
-func TestToolsNamePerSession(t *testing.T) {
-	d := t.TempDir()
-	var walls []Wall
-	e, _ := toolsEngine(t, d, &walls)
-	a, b := e.toolsName("s0000001"), e.toolsName("s0000001")
-	if a != b {
-		t.Fatalf("one session, two names: %s %s", a, b)
-	}
-	if c := e.toolsName("s0000002"); c == a {
-		t.Fatalf("two sessions share the name %s", a)
-	}
-	e2, _ := toolsEngine(t, t.TempDir(), &walls)
-	if e2.toolsName("s0000001") == a {
-		t.Fatal("another runner's key gives the same name")
 	}
 }

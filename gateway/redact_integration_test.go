@@ -323,7 +323,7 @@ func TestEchoedCredentialStoresNoKey(t *testing.T) {
 // cannot build a history: the agent's request is kept, and nothing goes on.
 type refuseAll struct{}
 
-func (refuseAll) Rewrite(string, string, []byte) Rewrite {
+func (refuseAll) Rewrite(string, string, []byte, Betas) Rewrite {
 	return Rewrite{Refuse: &Refusal{Status: 409, ContentType: "application/json", Body: []byte(`{"error":"no"}`)}}
 }
 

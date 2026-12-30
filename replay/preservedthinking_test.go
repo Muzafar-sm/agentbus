@@ -647,7 +647,7 @@ func TestThinkingWhenTheHistoryChangesInATurn(t *testing.T) {
 				rw := r.Rewrite("s", "t2", []byte(`{"model":"`+model+`","messages":[`+
 					`{"role":"user","content":[{"type":"text","text":"continue"}]},`+
 					`{"role":"system","content":"`+env+`"}`+strings.Join(append([]string{""}, own...), ",")+
-					`],"tools":`+tools(q.offered)+`,"stream":true}`))
+					`],"tools":`+tools(q.offered)+`,"stream":true}`), allBetas)
 				if rw.Refuse != nil || rw.Body == nil {
 					t.Fatalf("%s: refused or not replayed: %+v", what, rw.Events)
 				}

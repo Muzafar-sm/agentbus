@@ -383,7 +383,7 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 					ORDER BY p.seq LIMIT 1) AS reply
 			FROM t LEFT JOIN events q ON q.seq = t.last_call
 		)
-		SELECT s.turn, COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
+		SELECT s.seq, s.turn, COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
 			COALESCE(json_extract(q.data, '$.model'), ''),
 			substr(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB), 1, ?3),
 			length(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB)),
@@ -401,8 +401,8 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 	for rows.Next() {
 		var t TranscriptTurn
 		var prompt, reply []byte
-		var promptLen, replyLen int64
-		if err := rows.Scan(&t.Turn, &t.Agent, &t.AgentID, &t.Model, &prompt, &promptLen, &reply, &replyLen); err != nil {
+		var seq, promptLen, replyLen int64
+		if err := rows.Scan(&seq, &t.Turn, &t.Agent, &t.AgentID, &t.Model, &prompt, &promptLen, &reply, &replyLen); err != nil {
 			return nil, fmt.Errorf("store: read a transcript: %w", err)
 		}
 		t.Prompt, t.PromptCut = cutText(prompt, promptLen)
@@ -510,6 +510,56 @@ func (s *Store) TurnCalls(session, turn string) ([]Call, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: read a turn's calls: %w", err)
+	}
+	return out, nil
+}
+
+// FailedCalls is the model calls of a turn that failed the same way.
+type FailedCalls struct {
+	Error  string `json:"error" doc:"Why, in the vendor's words, or AgentBus's when no vendor answered. Empty when the vendor gave a status and no words."`
+	Status int    `json:"status,omitempty" doc:"The HTTP status of the replies. 200 for a reply that broke off or reported its error in its stream; AgentBus's own when it answered in the vendor's place, such as 502 for a vendor that could not be reached. Absent when the request could not be read, so nothing was sent."`
+	Count  int    `json:"count" doc:"How many calls."`
+	First  string `json:"first" doc:"The exchange of the first of them: GET /api/v0/turns/{id}/calls lists it, and /calls/{exchange} shows what it sent."`
+	Last   string `json:"last" doc:"The exchange of the last of them. The same as first for one call."`
+}
+
+// failedCallsSQL is FailedCalls's read: the turn's replies only, by
+// events_turn_kind.
+const failedCallsSQL = `SELECT COALESCE(json_extract(data, '$.exchange'), ''), COALESCE(json_extract(data, '$.status'), 0) AS st,
+		COALESCE(json_extract(data, '$.error'), '') AS why
+	FROM events WHERE session = ? AND turn = ? AND kind = 'model.responded' AND (why <> '' OR st >= 400) ORDER BY seq`
+
+// FailedCalls is the turn's model calls that failed, side calls included, one
+// entry for each error and status, in the order each first came.
+func (s *Store) FailedCalls(session, turn string) ([]FailedCalls, error) {
+	rows, err := s.r.Query(failedCallsSQL, session, turn)
+	if err != nil {
+		return nil, fmt.Errorf("store: read a turn's failed calls: %w", err)
+	}
+	defer rows.Close()
+	type key struct {
+		why    string
+		status int
+	}
+	at := map[key]int{}
+	var out []FailedCalls
+	for rows.Next() {
+		var x string
+		var k key
+		if err := rows.Scan(&x, &k.status, &k.why); err != nil {
+			return nil, fmt.Errorf("store: read a turn's failed calls: %w", err)
+		}
+		i, ok := at[k]
+		if !ok {
+			i = len(out)
+			at[k] = i
+			out = append(out, FailedCalls{Error: k.why, Status: k.status, First: x})
+		}
+		out[i].Count++
+		out[i].Last = x
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read a turn's failed calls: %w", err)
 	}
 	return out, nil
 }

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -17,7 +18,7 @@ func TestNoteTakenOnceAndGivenBack(t *testing.T) {
 	at.heardNotes([]queue.Note{n})
 	at.heardNotes([]queue.Note{n})
 	got := at.takeNotes(nil)
-	if len(got) != 1 || got[0].Note != 3 || got[0].Text != event.NotePrefix+n.Text || got[0].Kind != event.AddedNote {
+	if len(got) != 1 || got[0].Note != 3 || got[0].Text != notice.Of(notice.Note, n.Text) || got[0].Kind != event.AddedNote {
 		t.Fatalf("took %+v", got)
 	}
 	at.heardNotes([]queue.Note{n})
@@ -47,7 +48,7 @@ func TestMessageNoteSenderAndFinish(t *testing.T) {
 		From: &queue.By{Kind: queue.SenderPerson, KeyID: "key_0123456789abcdef", KeyName: "deploy script"}}
 	agent := queue.Note{ID: 5, Text: "stop after tests", Message: "m_0000000000000005",
 		From: &queue.By{Kind: queue.SenderAgent, Session: "s_c", Turn: "t_c", Agent: "a_coord"}}
-	result := queue.Note{ID: 6, Text: "[AgentBus] This message is from AgentBus", Message: "m_0000000000000006", From: &queue.By{Kind: queue.SenderAgentBus}}
+	result := queue.Note{ID: 6, Text: "[AgentBus notice: result, from agent Reviewer]\n\nTurn: t_9", Message: "m_0000000000000006", From: &queue.By{Kind: queue.SenderAgentBus}}
 	at.heardNotes([]queue.Note{person, agent, result})
 	at.localNote("an update's answer")
 	got := at.takeNotes(nil)
@@ -55,9 +56,9 @@ func TestMessageNoteSenderAndFinish(t *testing.T) {
 		t.Fatalf("took %+v", got)
 	}
 	want := []string{
-		event.NoteMark + " with a message from the person, sent to this session while you work (message m_0000000000000004).",
-		event.NoteMark + " with a message from agent a_coord, not from the person (session s_c, turn t_c), sent to this session while you work (message m_0000000000000005).",
-		event.NoteMark + " with a message from AgentBus, not from the person, sent to this session while you work (message m_0000000000000006).",
+		"[AgentBus notice: note, from AgentBus]\n\nA message from the person, sent to this session while you work (message m_0000000000000004).",
+		"[AgentBus notice: note, from agent a_coord]\n\nA message from agent a_coord (session s_c, turn t_c), sent to this session while you work (message m_0000000000000005).",
+		"[AgentBus notice: note, from AgentBus]\n\nA message from AgentBus, sent to this session while you work (message m_0000000000000006).",
 	}
 	for i, w := range want {
 		g := got[i]
@@ -93,7 +94,7 @@ func TestMessageNoteSenderAndFinish(t *testing.T) {
 	}
 }
 
-// A message's note reads back (event.MessageOfNote) as who sent it, in the
+// A message's note reads back (notice.ReadMessage) as who sent it, in the
 // note's own words, and the message's text, whoever sent it. A note of
 // AgentBus's own is not a message's.
 func TestMessageNoteReadsBack(t *testing.T) {
@@ -102,20 +103,22 @@ func TestMessageNoteReadsBack(t *testing.T) {
 		who string
 	}{
 		{queue.Note{Text: "also the docs\n\nand the tests", Message: "m_0000000000000004", From: &queue.By{Kind: queue.SenderPerson}},
-			"from the person"},
+			"the person"},
 		{queue.Note{Text: "stop after tests", Message: "m_0000000000000005", From: &queue.By{Kind: queue.SenderAgent, Session: "s_c", Turn: "t_c", Agent: "a_coord"}},
-			"from agent a_coord, not from the person (session s_c, turn t_c)"},
+			"agent a_coord (session s_c, turn t_c)"},
 		{queue.Note{Text: "stop", Message: "m_0000000000000007", From: &queue.By{Kind: queue.SenderAgent}},
-			"from another agent, not from the person"},
-		{queue.Note{Text: "[AgentBus] This message is from AgentBus", Message: "m_0000000000000006", From: &queue.By{Kind: queue.SenderAgentBus}},
-			"from AgentBus, not from the person"},
+			"another agent"},
+		{queue.Note{Text: "[AgentBus notice: result, from agent Reviewer]\n\nTurn: t_9", Message: "m_0000000000000006", From: &queue.By{Kind: queue.SenderAgentBus}},
+			"AgentBus"},
 	} {
-		who, text, ok := event.MessageOfNote(noteText(c.n))
+		n, _ := notice.Read(noteText(c.n))
+		who, text, ok := notice.ReadMessage(n)
 		if !ok || who != c.who || text != c.n.Text {
-			t.Errorf("the note of a message %s reads back as %q, %q, %v; want its sender and its text", c.who, who, text, ok)
+			t.Errorf("the note of a message from %s reads back as %q, %q, %v; want its sender and its text", c.who, who, text, ok)
 		}
 	}
-	if who, text, ok := event.MessageOfNote(noteText(queue.Note{Text: "your folder changed"})); ok {
+	own, _ := notice.Read(noteText(queue.Note{Text: "your folder changed"}))
+	if who, text, ok := notice.ReadMessage(own); ok {
 		t.Errorf("a note of AgentBus's own reads back as a message's: %q, %q", who, text)
 	}
 }
@@ -170,5 +173,20 @@ func TestNoteHeardDuringAClaimWaits(t *testing.T) {
 	}
 	if next := at.takeNotes(func(ids []int64) ([]int64, error) { return ids, nil }); len(next) != 1 || next[0].Note != 3 {
 		t.Fatalf("the next call took %+v, want b", next)
+	}
+}
+
+// A piece of a turn's context goes to the turn's first call as the notice it
+// is already (run.contextText): it is never put inside a second one.
+func TestContextNoteIsOneNotice(t *testing.T) {
+	text := notice.Of(notice.Context, "Another agent asked for this work.")
+	if got := noteText(queue.Note{Text: text}); got != text {
+		t.Errorf("given as %q", got)
+	}
+	// Any other text is a note, a notice of another kind too: replay looks for
+	// a note where one was given.
+	result := notice.Of(notice.Result, "Turn: t_9")
+	if got := noteText(queue.Note{Text: result}); got != notice.Of(notice.Note, result) {
+		t.Errorf("a result given as a note: %q", got)
 	}
 }

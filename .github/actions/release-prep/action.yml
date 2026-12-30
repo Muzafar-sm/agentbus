@@ -6,11 +6,11 @@ description: >
   with --skip=before.
 
 inputs:
-  tag:
-    description: The cockpit tag to pack, such as v0.6.11. A tag of agentbus-cockpit.
+  cockpit:
+    description: The cockpit ref to pack, such as v0.6.11, or main for a dry run. A tag or branch of agentbus-cockpit.
     required: true
   registry:
-    description: The registry ref to pack, such as v0.7.0, or main for a dry run. A tag or branch of agentbus-registry.
+    description: The registry ref packages/dist must match, such as v0.7.0, or main for a dry run. A tag or branch of agentbus-registry.
     required: true
 
 runs:
@@ -43,14 +43,14 @@ runs:
     - name: Pack the cockpit
       shell: bash
       env:
-        TAG: ${{ inputs.tag }}
-      run: sh tools/pack-cockpit.sh "$TAG"
+        REF: ${{ inputs.cockpit }}
+      run: sh tools/pack-cockpit.sh "$REF"
 
-    - name: Pack the registry's packages
+    - name: Check the registry's packages
       shell: bash
       env:
         REF: ${{ inputs.registry }}
-      run: sh tools/pack-registry.sh "$REF"
+      run: sh tools/pack-registry.sh --check "$REF"
 
     - name: Pack the tools bundles
       shell: bash

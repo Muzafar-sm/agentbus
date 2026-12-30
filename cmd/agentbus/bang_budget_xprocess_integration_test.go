@@ -20,19 +20,11 @@ func TestXProcPersonsLineSurvivesTheHistoryBudget(t *testing.T) {
 	t.Parallel()
 	folder := t.TempDir()
 	v := newXVendor(t)
-	x := startServerUpstream(t, v.srv.URL, "claude")
+	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + v.srv.URL}, "claude")
 	// 0.008 of claude-x's 1M window is 8,000 tokens, set on control only:
 	// small enough that the turn before the line is summarised within a few
 	// turns, large enough that the summary keeps its log.
-	req, _ := http.NewRequest("PATCH", x.base+"/api/v0/settings/permissions", strings.NewReader(`{"context":{"history_budget":0.008}}`))
-	req.Header.Set("Authorization", "Bearer "+x.tok)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("If-Match", "*")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("set the budget: %v %v", err, resp)
-	}
-	resp.Body.Close()
+	x.whileStopped(func() { seedPolicy(t, x.serverHome, `{"context.history_budget":0.008}`) })
 	// Each turn runs one tool whose result is ~6 KB (~2,300 tokens).
 	big, _ := json.Marshal(strings.Repeat("output line of kiwi\n", 300))
 	loop := xFresh(`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cat log"}}]}`,

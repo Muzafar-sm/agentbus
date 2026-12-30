@@ -1,9 +1,11 @@
 package packages
 
-// The integration kind: a spec is integration.Input, the body of
-// POST /api/v0/integrations, at any depth a string may be $inputs.<name>,
-// the whole value. The package names no secret and no credential: the
-// secret is integration/<name>, set by the person in control's store.
+// The integration kind: a spec is integration.Input. A package fixes where its
+// integration's calls go: it takes no inputs, so another address is another
+// package. It names no secret and no credential: the secret is
+// integration/<name>, which the person sets in control's store once the
+// integration is added (api/integrations.go). The integration has the package's
+// name.
 
 import (
 	"bytes"
@@ -16,37 +18,42 @@ import (
 	"github.com/staysup/agentbus/integration"
 )
 
-// checkIntegration checks an integration package's spec: its expressions,
-// and integration's own check with a sample value in place of each input.
+// checkIntegration checks an integration package's spec, with integration's own
+// check.
 func checkIntegration(p Package) *Refusal {
-	used := map[string]bool{}
-	if r := walkInputs(p.Spec, "spec", p.Inputs, used); r != nil {
+	if p.Inputs != nil {
+		return refuse("inputs", "an integration package takes none: it fixes where its calls go, and a service at another address is another package")
+	}
+	if r := walkInputs(p.Spec, "spec", nil, nil); r != nil {
 		return r
 	}
-	if p.Inputs != nil {
-		for name := range p.Inputs.Properties {
-			if !used[name] {
-				return refuse("inputs.properties."+name, "no field of spec uses it")
-			}
-		}
-	}
-	vals := map[string]string{}
-	if p.Inputs != nil {
-		for name, i := range p.Inputs.Properties {
-			switch {
-			case i.Default != nil:
-				vals[name] = *i.Default
-			case len(i.Enum) > 0:
-				vals[name] = i.Enum[0]
-			default:
-				vals[name] = "sample" // a required input: some text, as a caller sends
-			}
-		}
-	}
-	if _, r := integrationInput(fillTree(p.Spec, vals, nil).(map[string]any), "spec"); r != nil {
+	rec, r := integrationOf(p)
+	if r != nil {
 		return r
+	}
+	// One name for the package, its integration and its secret.
+	if rec.Name != p.Package {
+		return refuse("spec.name", "must be the package's name, %s: its integration has that name, and its secret is integration/%s", p.Package, p.Package)
+	}
+	switch declared := p.Needs != nil && p.Needs.Secret != nil; {
+	case rec.Secret != "" && !declared:
+		return refuse("needs.secret", "is required: the service takes a secret, and how says how a person gets it")
+	case rec.Secret == "" && declared:
+		return refuse("needs.secret", "the service takes no secret (spec.mcp.auth none)")
 	}
 	return nil
+}
+
+// Integration is the integration the package name makes, bound to no secret and
+// with no tool read, or false for no such package. It is where every address an
+// integration's calls go to comes from. Each call makes a new one.
+func (s *Set) Integration(name string) (integration.Record, bool) {
+	p, ok := s.Get(KindIntegration, name)
+	if !ok {
+		return integration.Record{}, false
+	}
+	rec, r := integrationOf(p)
+	return rec, r == nil // Load has checked it
 }
 
 // walkInputs refuses a string of v that holds $inputs but is not one whole
@@ -119,43 +126,32 @@ func fill(v any, field string, vals map[string]string, filled map[string]string)
 	return v
 }
 
-// integrationInput reads spec as an integration's create body and checks it.
-func integrationInput(spec map[string]any, field string) (integration.Input, *Refusal) {
-	b, err := json.Marshal(spec)
+// integrationOf reads p's spec as the integration it makes, and checks it.
+func integrationOf(p Package) (integration.Record, *Refusal) {
+	b, err := json.Marshal(p.Spec)
 	if err != nil {
-		return integration.Input{}, refuse(field, "cannot be read as an integration")
+		return integration.Record{}, refuse("spec", "cannot be read as an integration")
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	var in integration.Input
 	if err := dec.Decode(&in); err != nil {
-		return integration.Input{}, refuse(field, "is not an integration's fields (name, title, mcp, http, git): each with its own fields, mcp.tools a map of tool to kind")
+		return integration.Record{}, refuse("spec", "is not an integration's fields (name, title, mcp, http, git): each with its own fields, mcp.tools a map of tool to kind")
 	}
-	if _, err := integration.Check(in); err != nil {
-		var bad *integration.Invalid
-		if errors.As(err, &bad) {
-			f := field
-			if bad.Field != "" {
-				f += "." + bad.Field
-			}
-			return integration.Input{}, refuse(f, "%s", bad.Why)
+	rec, err := integration.Check(in)
+	var bad *integration.Invalid
+	if errors.As(err, &bad) {
+		field := "spec"
+		if bad.Field != "" {
+			field += "." + bad.Field
 		}
-		return integration.Input{}, refuse(field, "is not an integration")
+		return integration.Record{}, refuse(field, "%s", bad.Why)
 	}
-	return in, nil
-}
-
-// FillIntegration is the integration p makes with with, the caller's inputs,
-// checked: each $inputs.<name> takes its input's value, else its default. An
-// input p does not have, one that is not a string, one not in its enum, and
-// a required one missing are refused with with.<name> named.
-func FillIntegration(p Package, with map[string]json.RawMessage) (integration.Input, *Refusal) {
-	vals, r := inputValues(p, with)
-	if r != nil {
-		return integration.Input{}, r
+	if err != nil {
+		return integration.Record{}, refuse("spec", "is not an integration")
 	}
-	tree := fillTree(p.Spec, vals, nil).(map[string]any)
-	return integrationInput(tree, "spec")
+	rec.From = &integration.From{Package: p.Package, Version: p.Version}
+	return rec, nil
 }
 
 // inputValues are the caller's inputs, checked against p's, with the
@@ -194,7 +190,7 @@ func inputValues(p Package, with map[string]json.RawMessage) (map[string]string,
 		}
 		for name, i := range p.Inputs.Properties {
 			if _, given := vals[name]; !given && i.Default != nil {
-				vals[name] = *i.Default
+				vals[name] = i.Default.(string)
 			}
 		}
 	}

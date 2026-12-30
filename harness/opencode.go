@@ -39,17 +39,6 @@ func (opencode) Info() Info {
 		// Its own subagents (its task tool) are off on every turn, in every
 		// mode (his call, 2026-12-02; opencodePermission).
 		AlwaysOff: []Off{{Name: "subagents", Kept: true, Note: "OpenCode's own subagents are off, in every mode."}},
-		// tool:edit allows or denies its edit permission (opencodePermission);
-		// opencode run has no person to ask, so an ask denies it, as forbid
-		// does.
-		// Its edit deny holds with its checks on, in the wall too. With
-		// them off (a Copy turn) every action is allow (opencodePermission),
-		// so a Copy turn that may not edit does not start (Refusal).
-		// The gateway's guard does not read the Chat Completions format:
-		// forbid and ask on a shell command could be only OpenCode's own
-		// rules, and opencode run has no person to ask (Refusal).
-		Unguarded: true,
-		ToolRules: []ToolRule{{Name: "edit", Kept: Kept{InWall: true, Why: "opencode cannot keep edits forbidden in a Copy turn, whose permission checks are off; take tool:edit off the forbid list, run it in Sandbox, or use claude"}}},
 		// The run's config is OPENCODE_CONFIG_CONTENT (WireOpenRouter): one
 		// set where the service runs could point OpenCode at an endpoint of
 		// the person's.
@@ -182,8 +171,8 @@ func (opencode) TurnEnv(t Turn, env []string) []string {
 	// reads the config ({env:NAME}, config/variable.ts; seen in OpenCode
 	// 2.1.1's code, 2026-12-05). OAuth is off: a token that
 	// ended with its turn answers 401, which is not a sign-in to start.
-	// timeout: a call a person's rules hold waits up to a minute (the tool
-	// gate), and OpenCode's own default is 5 seconds (config/mcp.ts). Read in
+	// timeout: a call can take longer than OpenCode's own default, 5 seconds
+	// (config/mcp.ts). Read in
 	// opencode's source at 54b4698 (2026-11-17), for opencode 2.1.1,
 	// 2026-12-04: the live check (tools/tools-check.sh) runs it.
 	if t.Tools != "" {
@@ -191,7 +180,7 @@ func (opencode) TurnEnv(t Turn, env []string) []string {
 		if servers == nil {
 			servers = map[string]any{}
 		}
-		servers[t.ToolsName] = map[string]any{
+		servers[ToolServer] = map[string]any{
 			"type": "remote", "url": t.Tools, "enabled": true, "oauth": false, "timeout": opencodeToolsTimeout,
 			"headers": map[string]string{"Authorization": "Bearer {env:" + ToolsKeyEnv + "}"},
 		}
@@ -204,22 +193,15 @@ func (opencode) TurnEnv(t Turn, env []string) []string {
 // opencodePermission is the permission of a turn's agent, in OpenCode's
 // config shape.
 //
-//   - bash: "*" deny, then "<command> *" allow for each command of allow. A
-//     pattern ending " *" also matches the command with no arguments
-//     (util/wildcard.ts). OpenCode splits a command line into its simple
-//     commands and asks for each (tool/shell.ts), so every one of them must
-//     be allowed. A rule with a wildcard or a config substitution in it is
-//     left out (ruleSafe).
+//   - bash: allow, every command.
 //   - edit: allow with an edit rule (Writes.Edit), else deny. It covers
 //     OpenCode's write, edit and apply_patch tools. Outside its folder
 //     OpenCode asks (external_directory), which opencode run refuses.
 //   - task: deny, on every turn: its own subagents are off in every mode
 //     (Info.AlwaysOff).
-//   - With its checks off (Turn.NoChecks, a Copy turn): every action
-//     allow, and task as above. A Sandbox turn is mapped as above.
+//   - In AgentBus's wall (Turn.InWall): every action allow, and task as above.
 func opencodePermission(t Turn) orderedRules {
-	// Copy has no allow or ask rules (his call, 2026-11-28; its forbids are
-	// the gateway's and the tool gate's, 2026-12-21): in the wall the
+	// In the wall the
 	// whole map is allow, so no tool asks, which opencode run would refuse
 	// (a read of a .env file, a folder outside the copy, a rule of the
 	// person's own config for another tool). "*" as a key is every action,
@@ -228,37 +210,40 @@ func opencodePermission(t Turn) orderedRules {
 	// come last, where the last match wins. Read in opencode's source at
 	// 54b4698 (2026-11-17), for opencode 2.1.1, 2026-11-28: re-check live.
 	// Subagents stay off: "task" comes after.
-	if t.NoChecks {
+	if t.InWall {
 		return orderedRules{"*": "allow", "task": "deny"}
-	}
-	bash := map[string]any{"*": "deny"}
-	for _, c := range t.Allow {
-		c = strings.TrimSpace(c)
-		if c == "*" {
-			bash["*"] = "allow" // every command; the gateway still gates forbid and ask
-			continue
-		}
-		if c == "" || strings.HasPrefix(c, "tool:") || strings.HasPrefix(c, "api:") || !ruleSafe(c) {
-			continue
-		}
-		bash[c+" *"] = "allow"
 	}
 	edit := "deny"
 	if len(t.Writes.Edit) > 0 {
 		edit = "allow"
 	}
-	r := orderedRules{"bash": orderedRules(bash), "edit": edit, "task": "deny"}
+	r := orderedRules{"bash": orderedRules{"*": "allow"}, "edit": edit, "task": "deny"}
 	// The tool server's tools run without asking: opencode run refuses what
-	// asks, and control's tool gate decides each call by the same rules.
-	// OpenCode names a server's tool <server>_<tool> and checks that name
-	// (tool/mcp.ts). The server's name is this turn's own (Turn.ToolsName),
-	// which no server of the person's has, so <name>_* allows this turn's
-	// tool server and nothing else.
+	// asks, and control decides each call by the turn's key. Each is allowed by
+	// its whole name (Turn.ToolNames), never by a pattern: OpenCode names a
+	// server's tool <server>_<tool> and matches rules on that name alone
+	// (core/src/tool/mcp.ts, permission.ts, at 54b4698, read 2026-12-25), so
+	// agentbus_* would also allow the tools of a server the person named
+	// agentbus_reports, over their own deny or ask: this agent's rules come
+	// last, and the last match wins. Two tools with the very same whole name are
+	// one tool to OpenCode, and no rule can tell them apart.
 	if t.Tools != "" {
-		r[t.ToolsName+"_*"] = "allow"
+		for _, n := range t.ToolNames {
+			if opencodeToolName.MatchString(n) {
+				r[ToolServer+"_"+n] = "allow"
+			}
+		}
 	}
 	return r
 }
+
+// opencodeToolName is a tool's name OpenCode keeps as it is (core/src/tool/
+// runtime.ts, normalizedName), with nothing its rules read as a wildcard.
+var opencodeToolName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// WantsToolNames: outside the wall, where the tools are allowed one by one
+// (opencodePermission). In it every action is allowed.
+func (opencode) WantsToolNames(t Turn) bool { return t.Tools != "" && !t.InWall }
 
 // opencodeToolsTimeout is how long OpenCode waits for one tool call, in ms.
 const opencodeToolsTimeout = 120000
@@ -300,9 +285,7 @@ func (r orderedRules) MarshalJSON() ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-// Refuse: nothing of its own. The gateway's guard does not read the Chat
-// Completions format, so a turn with forbid or ask on a shell command is
-// refused by the rule for every harness (Info.Unguarded, Refusal).
+// Refuse: nothing.
 func (opencode) Refuse(Turn) string { return "" }
 
 // Edit: OpenCode lets its edit tools change any file of its project, which is

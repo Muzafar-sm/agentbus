@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/settings/settingstest"
 )
 
 func postAPI(t *testing.T, svc *service, tok, path string, body []byte) (int, map[string]any, string) {
@@ -98,8 +99,8 @@ func turnSuffix(t *testing.T) string {
 
 // firstTurnBody turns a one-call turn body (a folder, no session) into a turn
 // body naming a fresh session, running the 3-call flow (POST /workspaces, POST
-// /sessions) first. The folder and the sandbox mode (from isolate, default
-// true) become the workspace's; the retired read_only is dropped. A body that
+// /sessions) first. The turn works in the folder itself; the retired read_only
+// is dropped. A body that
 // already names a session is a continuation and is left unchanged.
 func firstTurnBody(t *testing.T, svc *service, tok string, body map[string]any) map[string]any {
 	t.Helper()
@@ -107,21 +108,16 @@ func firstTurnBody(t *testing.T, svc *service, tok string, body map[string]any) 
 	if _, hasSession := body["session"]; hasSession || !hasFolder {
 		return body
 	}
-	sandbox := true
-	if v, ok := body["isolate"].(bool); ok {
-		sandbox = v
-	}
-	ws := map[string]any{"folder": folder, "mode": modeWord(sandbox)}
-	if !sandbox {
-		directAgent(t, svc, body["agent"])
-	}
+	ws := map[string]any{"folder": folder, "mode": "direct"}
+	directAgent(t, svc, body["agent"])
 	if m, ok := body["machine"]; ok {
 		ws["machine"] = m // the folder's machine, where several are online
 	}
-	nb := map[string]any{"session": newSessionOf(t, svc, tok, ws)}
+	session := newSessionOf(t, svc, tok, ws)
+	nb := map[string]any{"session": session}
 	for k, v := range body {
 		switch k {
-		case "folder", "folder_ref", "machine", "connector", "isolate", "read_only":
+		case "folder", "folder_ref", "machine", "connector", "read_only":
 			// Workspace fields, or retired turn fields: not a turn's.
 		default:
 			nb[k] = v
@@ -152,14 +148,14 @@ func directAgent(t *testing.T, svc *service, agent any) {
 	}
 }
 
-// newWorkspaceSession creates a workspace in folder (sandbox or direct) and a
+// newWorkspaceSession creates a workspace that is folder itself and a
 // session in it, returning the session id. A first turn now names a session;
 // its folder and mode are the workspace's, set by the 3-call flow (POST
 // /api/v0/workspaces, POST /api/v0/sessions, then POST /api/v0/turns). A test
 // that runs several turns reuses the one session id for each.
-func newWorkspaceSession(t *testing.T, svc *service, tok, folder string, sandbox bool) string {
+func newWorkspaceSession(t *testing.T, svc *service, tok, folder string) string {
 	t.Helper()
-	return newSessionOf(t, svc, tok, map[string]any{"folder": folder, "mode": modeWord(sandbox)})
+	return newSessionOf(t, svc, tok, map[string]any{"folder": folder, "mode": "direct"})
 }
 
 // newWorkspaceOf creates a workspace from wsBody (folder, or folder_ref +
@@ -241,7 +237,7 @@ func TestRunMissingAgentIsRefused(t *testing.T) {
 			}
 			t.Cleanup(svc.stop)
 			tok := readToken(t, home)
-			sess := newWorkspaceSession(t, svc, tok, t.TempDir(), true)
+			sess := newWorkspaceSession(t, svc, tok, t.TempDir())
 			code, out, raw := postRun(t, svc, tok, map[string]any{"session": sess, "agent": tc.agent, "prompt": "hi"})
 			msg, _ := out["error"].(string)
 			if code != http.StatusBadRequest ||
@@ -287,7 +283,7 @@ func TestRunThatCannotStartIsClosed(t *testing.T) {
 	tok := readToken(t, home)
 	// Direct: in a Copy workspace the wall's launcher is the child that
 	// starts, and the harness's failure ends the turn when it exits.
-	sess := newWorkspaceSession(t, svc, tok, t.TempDir(), false)
+	sess := newWorkspaceSession(t, svc, tok, t.TempDir())
 	code, _, _ := postRun(t, svc, tok, map[string]any{"session": sess, "agent": "claude", "prompt": "hi"})
 	if code < 500 {
 		t.Fatalf("status %d, want a server error for a child that cannot start", code)
@@ -302,31 +298,15 @@ func TestRunThatCannotStartIsClosed(t *testing.T) {
 	}
 }
 
-// modeWord is a workspace's mode for a copy (copy) or the folder as it is
-// (direct).
-func modeWord(copied bool) string {
-	if copied {
-		return "copy"
-	}
-	return "direct"
-}
-
-// seedPolicy stores the policy the permissions.toml text toml gives in the
-// settings database of home, a data folder no service has started on yet.
-// The database is made with no starting agent rows, so it has every default
-// agent.
-func seedPolicy(t *testing.T, home, toml string) {
+// seedPolicy stores values, the changed keys as a JSON object by dotted name,
+// in the settings database of home, a data folder no service has started on
+// yet.
+func seedPolicy(t *testing.T, home, values string) {
 	t.Helper()
-	p, err := settings.ParsePolicy([]byte(toml))
-	if err != nil {
-		t.Fatal(err)
-	}
-	db, err := settings.Open(home, nil, nil)
+	db, err := settings.Open(home, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, _, err := db.SetPolicy(p, settings.Any); err != nil {
-		t.Fatal(err)
-	}
+	settingstest.Set(t, filepath.Join(home, settings.DBFile), values)
 }

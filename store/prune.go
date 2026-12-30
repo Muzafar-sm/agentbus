@@ -500,6 +500,9 @@ func (s *Store) RemoveTurn(session, turn string, h TurnHolding) (Removed, error)
 	if out.Events, err = count(`DELETE FROM events WHERE `+turnEvents, session, turn); err != nil {
 		return Removed{}, err
 	}
+	if err := s.resetSearch(tx); err != nil {
+		return Removed{}, fmt.Errorf("store: remove a turn: %w", err)
+	}
 	if _, err := tx.Exec(`DELETE FROM removing`); err != nil {
 		return Removed{}, fmt.Errorf("store: remove a turn: %w", err)
 	}
@@ -643,6 +646,11 @@ func (s *Store) deleteOrphans(candidates []string) (int64, error) {
 		}
 		n, _ := res.RowsAffected()
 		gone += n
+	}
+	if gone > 0 {
+		if err := s.resetSearch(tx); err != nil {
+			return 0, fmt.Errorf("store: sweep pieces: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("store: sweep pieces: %w", err)

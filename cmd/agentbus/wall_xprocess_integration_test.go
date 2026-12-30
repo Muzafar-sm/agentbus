@@ -45,31 +45,8 @@ func spawnWallRunner(t *testing.T, x *xproc, name, folder string, walled bool, l
 	if err != nil {
 		t.Fatal(err)
 	}
+	machineCopies.Store(string(fr.Machine()), newCopies(home))
 	return fr.Machine(), home
-}
-
-// turnChanged says turn's changes, as control lists them, add path with
-// content.
-func turnChanged(t *testing.T, x *xproc, turn, path, content string) bool {
-	t.Helper()
-	code, raw := x.get("/api/v0/turns/" + turn + "/changes")
-	var ch struct {
-		Changes []struct {
-			Path    string  `json:"path"`
-			Change  string  `json:"change"`
-			Content *string `json:"content"`
-		} `json:"changes"`
-	}
-	if code != 200 || json.Unmarshal(raw, &ch) != nil {
-		t.Fatalf("GET the turn's changes: %d %s", code, raw)
-	}
-	for _, f := range ch.Changes {
-		if f.Path == path && f.Change == "added" && f.Content != nil && *f.Content == content {
-			return true
-		}
-	}
-	t.Logf("the turn's changes: %s", raw)
-	return false
 }
 
 // waitWallReport waits until control lists a wall report for the runner
@@ -79,6 +56,25 @@ func turnChanged(t *testing.T, x *xproc, turn, path, content string) bool {
 func waitWallReport(t *testing.T, x *xproc, name string) {
 	t.Helper()
 	waitFor(t, "runner "+name+"'s wall report", func() bool { return wallOf(t, x, name) != nil })
+}
+
+// needRealWall waits for the wall report of the runner named name and skips
+// the test where it says srt cannot wall (srt missing, or a sandbox around
+// the test that refuses a nested one), unless AGENTBUS_WALL_REQUIRED is set:
+// then it fails. ci.yml's wall job sets it for the tests the Makefile's
+// REAL_BOX names (tools/ci-realbox.sh), and tools/gatecheck holds every test
+// that reads it to that list.
+func needRealWall(t *testing.T, x *xproc, name string) {
+	t.Helper()
+	waitWallReport(t, x, name)
+	w := wallOf(t, x, name)
+	if w["problem"] == nil {
+		return
+	}
+	if os.Getenv("AGENTBUS_WALL_REQUIRED") != "" {
+		t.Fatalf("srt cannot wall here (%v), and AGENTBUS_WALL_REQUIRED is set", w["problem"])
+	}
+	t.Skipf("srt cannot run here (%v): run this test outside any sandbox", w["problem"])
 }
 
 // wallOf is the wall report control lists for the runner named name, or nil.
@@ -116,7 +112,10 @@ type wallLine struct {
 	// Files is the content of each argument file of the turn's own
 	// (harness.ArgFiler), by the argument that names it.
 	Files map[string]string `json:"files"`
-	Dir   string            `json:"dir"`
+	// In is the folder the starter changes into, named for a boxed scratch's
+	// wall (wall.InArg); "" for every other.
+	In  string `json:"in"`
+	Dir string `json:"dir"`
 }
 
 // wallLines are the walls in log, the probe's left out.
@@ -136,7 +135,7 @@ func wallLines(t *testing.T, log string) []wallLine {
 
 // The one wall, with control and separate runner processes. Each runner
 // probes srt and control lists what it found. Every turn of a Copy workspace
-// must run in the Copy wall: a runner that cannot build it refuses the turn
+// must run in the wall: a runner that cannot build it refuses the turn
 // before any copy or agent, with the reason recorded on the turn. A runner
 // that can runs each harness's turn inside it: the harness is the wall's
 // command, started in the session's copy, with its own sandbox off, the
@@ -168,19 +167,22 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 		t.Fatalf("the runner with no srt reports %v", w)
 	}
 	if w := wallOf(t, x, "walled"); w["engine"] != "srt" || w["version"] != wall.Version || w["problem"] != nil ||
-		fmt.Sprint(w["levels"]) != "[copy sandbox]" {
+		fmt.Sprint(w["levels"]) != "[copy]" {
 		t.Fatalf("the runner whose srt holds the wall reports %v", w)
 	}
 
-	// No srt: the Copy turn is refused before it starts, and says why.
-	j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(bare), "machine": bareMachine,
-		"isolate": true, "agent": "claude", "prompt": "hi"})
+	boxed := map[string]string{}
+	for _, h := range []string{"claude", "codex"} {
+		boxed[h] = boxedAgent(t, x, map[string]any{"name": "Boxed " + h, "harness": h, "access": "subscription"})
+	}
+	// No srt: the boxed turn is refused before it starts, and says why.
+	j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(bare), "machine": bareMachine, "agent": boxed["claude"], "prompt": "hi"})
 	j = waitJob(t, server, tok, j.ID)
 	var res queue.Result
 	json.Unmarshal(j.Result, &res)
 	want := "cannot build one: " + wall.NotInstalled
 	if j.Spec.Wall != "copy" || j.State != queue.Failed || !strings.Contains(res.Refused, want) || len(j.Attempts) != 1 || j.Attempts[0].TurnStarted {
-		t.Fatalf("a Copy turn on the runner with no srt: wall %q, %s %s, want failed before it started, with %q", j.Spec.Wall, j.State, j.Result, want)
+		t.Fatalf("a boxed turn on the runner with no srt: wall %q, %s %s, want failed before it started, with %q", j.Spec.Wall, j.State, j.Result, want)
 	}
 	if code, raw := x.get("/api/v0/turns/" + j.Turn); code != 200 || !strings.Contains(string(raw), `"failed"`) || !strings.Contains(string(raw), want) {
 		t.Fatalf("GET the refused turn: %d %s", code, raw)
@@ -189,17 +191,16 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 		t.Fatalf("the agent ran in %s", bare)
 	}
 
-	// A wall: each harness's Copy turn runs inside it.
+	// A wall: each harness's boxed turn runs inside it.
 	for _, h := range []string{"claude", "codex"} {
 		before := len(wallLines(t, log))
-		j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(walled), "machine": walledMachine,
-			"isolate": true, "agent": h, "prompt": "hi"})
+		j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(walled), "machine": walledMachine, "agent": boxed[h], "prompt": "hi"})
 		if j = waitJob(t, server, tok, j.ID); j.State != queue.Finished {
-			t.Fatalf("%s's Copy turn: %s %s", h, j.State, j.Result)
+			t.Fatalf("%s's boxed turn: %s %s", h, j.State, j.Result)
 		}
 		lines := wallLines(t, log)
 		if len(lines) != before+1 {
-			t.Fatalf("%s's Copy turn built %d walls, want 1", h, len(lines)-before)
+			t.Fatalf("%s's boxed turn built %d walls, want 1", h, len(lines)-before)
 		}
 		w := lines[len(lines)-1]
 		if d, err := filepath.EvalSymlinks(w.Dir); err == nil {
@@ -216,39 +217,40 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 		if off := map[string]string{"claude": `"sandbox":{"enabled":false}`, "codex": "--sandbox danger-full-access"}[h]; !strings.Contains(args, off) {
 			t.Errorf("%s's own sandbox is not off: %s", h, args)
 		}
-		if !strings.HasPrefix(w.Dir, walledHome) || w.Dir == walled {
-			t.Errorf("%s ran in %s, want its copy in the runner's folder", h, w.Dir)
+		if w.Dir != walled {
+			t.Errorf("%s ran in %s, want the folder %s", h, w.Dir, walled)
 		}
-		// The turn ran in its copy: its changes, as control records them,
-		// hold the file the fake agent writes there. Read through the API,
-		// as any client reads them, never off the runner's disk: on Linux a
-		// runner in its own mount namespace keeps the copy as an overlay
-		// mounted there, which no other process sees at its path (seen live
-		// 2026-11-30, Ubuntu 22.04: the file was written and stat found none).
-		if !turnChanged(t, x, j.Turn, "made.txt", "ran") {
-			t.Errorf("%s did not run in its copy: its changes hold no made.txt", h)
+		if b, err := os.ReadFile(filepath.Join(walled, "made.txt")); err != nil || string(b) != "ran" {
+			t.Errorf("%s's file in the folder: %q %v", h, b, err)
 		}
+		_ = os.Remove(filepath.Join(walled, "made.txt"))
 		if _, ok := w.Settings.Network["allowedDomains"]; ok {
-			t.Errorf("the Copy wall filters the network: %v", w.Settings.Network)
+			t.Errorf("the wall filters the network: %v", w.Settings.Network)
 		}
-		// Writes are an allow-list: the turn's copy, and nothing that is or
-		// holds the person's folder. In the runner's work folder only this
-		// workspace's own copy, temp folder and caches; nothing of the
-		// runner's state folder, which is hidden whole.
+		// Writes are an allow-list: the turn's folder, and nothing that holds
+		// it. In the runner's work folder only its agent's cache; nothing of
+		// the copies, nor of the runner's state folder, which is hidden whole.
 		fs := w.Settings.Filesystem
 		if !slices.Contains(fs.AllowWrite, w.Dir) {
-			t.Errorf("the Copy wall does not let %s write its copy %s: %q", h, w.Dir, fs.AllowWrite)
+			t.Errorf("the wall does not let %s write its folder %s: %q", h, w.Dir, fs.AllowWrite)
 		}
 		state, work := stateOf(walledHome), workOf(walledHome)
-		copies := copiesIn(work)
-		ws := filepath.Base(w.Dir)
-		own := []string{w.Dir, filepath.Join(copies, ".temps", ws), filepath.Join(copies, ".caches", ws)}
+		var own []string
+		cached := 0
 		for _, a := range fs.AllowWrite {
-			if a == "/" || a == walled || strings.HasPrefix(walled, strings.TrimSuffix(a, "/")+"/") || strings.HasPrefix(a, walled+"/") {
-				t.Errorf("the Copy wall lets %s write the person's folder %s: %s", h, walled, a)
+			if filepath.Dir(a) == cachesIn(work) {
+				own, cached = append(own, a), cached+1
+			}
+		}
+		if cached != 1 {
+			t.Errorf("the wall lets %s write %d agents' caches, want its own: %q", h, cached, fs.AllowWrite)
+		}
+		for _, a := range fs.AllowWrite {
+			if a == "/" || strings.HasPrefix(walled, strings.TrimSuffix(a, "/")+"/") {
+				t.Errorf("the wall lets %s write above its folder %s: %s", h, walled, a)
 			}
 			if a == walledHome || a == state || strings.HasPrefix(a, state+"/") {
-				t.Errorf("the Copy wall lets %s write the runner's state folder: %s", h, a)
+				t.Errorf("the wall lets %s write the runner's state folder: %s", h, a)
 			}
 			if a == work || strings.HasPrefix(a, work+"/") {
 				mine := false
@@ -256,16 +258,13 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 					mine = mine || a == o || strings.HasPrefix(a, o+"/")
 				}
 				if !mine {
-					t.Errorf("the Copy wall lets %s write outside its own copy, temp folder and caches: %s", h, a)
+					t.Errorf("the wall lets %s write the runner's work folder outside its agent's cache: %s", h, a)
 				}
 			}
 		}
 		if !slices.Contains(fs.DenyRead, state) {
 			t.Errorf("the runner's state folder %s is not hidden whole: read %q", state, fs.DenyRead)
 		}
-	}
-	if _, err := os.Stat(filepath.Join(walled, "made.txt")); !os.IsNotExist(err) {
-		t.Fatal("a Copy turn wrote the person's folder")
 	}
 
 	// A Direct turn runs with no wall, on either runner.
@@ -307,20 +306,19 @@ func TestXProcWallClosesSocketsWhereANamespaceCanBeMade(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "walls.jsonl")
 	machine, home := spawnWallRunner(t, x, "closed", folder, true, log, "ABTEST_FAKE_WALL_USERNS=open")
 	waitFor(t, "the wall report", func() bool { return wallOf(t, x, "closed") != nil })
-	if w := wallOf(t, x, "closed"); w["no_sockets"] != true || w["problem"] != nil || fmt.Sprint(w["levels"]) != "[copy sandbox]" {
-		t.Fatalf("the runner reports %v, want the Copy and Sandbox levels with no_sockets", w)
+	if w := wallOf(t, x, "closed"); w["no_sockets"] != true || w["problem"] != nil || fmt.Sprint(w["levels"]) != "[copy]" {
+		t.Fatalf("the runner reports %v, want the copy level with no_sockets", w)
 	}
 	if b, _ := os.ReadFile(filepath.Join(stateOf(home), "logs", "service.log")); !strings.Contains(string(b), "runner.wall sockets=closed") {
 		t.Errorf("the runner did not say its walls close Unix sockets:\n%s", b)
 	}
-	j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(folder), "machine": machine,
-		"isolate": true, "agent": "claude", "prompt": "hi"})
+	j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(folder), "machine": machine, "agent": boxedAgent(t, x, map[string]any{"name": "Boxed", "harness": "claude", "access": "subscription"}), "prompt": "hi"})
 	if j = waitJob(t, server, tok, j.ID); j.State != queue.Finished {
-		t.Fatalf("the Copy turn: %s %s", j.State, j.Result)
+		t.Fatalf("the boxed turn: %s %s", j.State, j.Result)
 	}
 	lines := wallLines(t, log)
 	if len(lines) != 1 {
-		t.Fatalf("the Copy turn built %d walls, want 1", len(lines))
+		t.Fatalf("the boxed turn built %d walls, want 1", len(lines))
 	}
 	if _, open := lines[0].Settings.Network["allowAllUnixSockets"]; open {
 		t.Errorf("the turn's wall opens Unix sockets: %v", lines[0].Settings.Network)
@@ -349,10 +347,9 @@ func TestXProcWallRefusedReachesControl(t *testing.T) {
 	refused := "/tmp/agentbus-test-refused"
 	machine, _ := spawnWallRunner(t, x, "walled", walled, true, log, "ABTEST_FAKE_WALL_REFUSE="+refused)
 	waitFor(t, "the wall report", func() bool { return wallOf(t, x, "walled") != nil })
-	j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(walled), "machine": machine,
-		"isolate": true, "agent": "claude", "prompt": "hi"})
+	j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(walled), "machine": machine, "agent": boxedAgent(t, x, map[string]any{"name": "Boxed", "harness": "claude", "access": "subscription"}), "prompt": "hi"})
 	if j = waitJob(t, server, tok, j.ID); j.State != queue.Finished {
-		t.Fatalf("the Copy turn: %s %s", j.State, j.Result)
+		t.Fatalf("the boxed turn: %s %s", j.State, j.Result)
 	}
 	code, raw := x.get("/api/v0/turns/" + j.Turn)
 	var tv struct {

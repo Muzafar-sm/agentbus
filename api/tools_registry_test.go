@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/staysup/agentbus/packages"
+	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/toolreg"
 )
 
@@ -125,8 +127,8 @@ func TestPersistedFolderToolNotServed(t *testing.T) {
 func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 	t.Parallel()
 	e := mcpEnv(t)
-	// The built-in tools are the five apps, ask_agent, start_agent,
-	// review_turn, run_command and update_files, and call_api.
+	// The built-in tools are three packages, ask_agent, run_automation and
+	// run_command, the app start_agent, and read_api and call_api.
 	if got := len(listToolSummaries(t, e)); got != 6 {
 		t.Fatalf("%d built-in tools, want 6", got)
 	}
@@ -136,10 +138,9 @@ func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 	}
 	_, beforeCall := callText(t, e, mcpWriteTok, "ask_agent", `{"prompt":"x"}`)
 
-	// The stored definition of ask_agent: B15 makes it a default app (a workflow
-	// over the API), not a route tool.
+	// The stored definition of ask_agent: one call, from its package.
 	def := getToolDef(t, e, "ask_agent")
-	if def.Run.Kind != toolreg.RunApp || def.Run.App == nil || len(def.Run.App.Steps) == 0 {
+	if def.Run.Kind != toolreg.RunAPI || def.From == nil || def.From.Package != "ask_agent" || def.Run.Fields["prompt"] != "{inputs.prompt}" {
 		t.Fatalf("ask_agent definition: %+v", def)
 	}
 
@@ -152,9 +153,8 @@ func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 		t.Fatal("ask_agent still listed after removal")
 	}
 
-	// Re-add the same definition as a custom tool.
-	b, _ := json.Marshal(def)
-	resp, body = do(t, e.req(t, "POST", "/api/v0/tools", bytes.NewReader(b)))
+	// Add it again, from its package.
+	resp, body = do(t, e.req(t, "POST", "/api/v0/tools", strings.NewReader(`{"from":{"package":"ask_agent"}}`)))
 	if resp.StatusCode != 201 {
 		t.Fatalf("POST ask_agent: %d %s", resp.StatusCode, body)
 	}
@@ -165,6 +165,61 @@ func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 	}
 	if _, afterCall := callText(t, e, mcpWriteTok, "ask_agent", `{"prompt":"x"}`); afterCall != beforeCall {
 		t.Errorf("call result changed: %q vs %q", beforeCall, afterCall)
+	}
+}
+
+// A fresh install serves a turn the three tool packages with nobody adding them,
+// and an API key none of them. A person who added one of them before it came with
+// every install, or removed it, keeps what they chose.
+func TestEveryInstallServesTheThreePackages(t *testing.T) {
+	t.Parallel()
+	three := []string{"ask_agent", "run_automation", "run_command"}
+	e := mcpEnv(t)
+	mine, theirs := toolNames(t, e, mcpWriteTok), toolNames(t, e, token)
+	for _, name := range three {
+		if !slices.Contains(mine, name) || slices.Contains(theirs, name) {
+			t.Errorf("%s: a turn's tools are %v, a key's %v", name, mine, theirs)
+		}
+		if def := getToolDef(t, e, name); def.From == nil || def.From.Package != name {
+			t.Errorf("%s is from no package: %+v", name, def)
+		}
+	}
+
+	p, _ := builtIns(t).Get(packages.KindTool, "run_automation")
+	own, bad := packageTool(routeIndex(), p)
+	if bad != nil {
+		t.Fatal(bad)
+	}
+	own.Description = "Mine."
+	reg, err := toolreg.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Add(own); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Remove("run_command"); err == nil {
+		t.Fatal("removed a tool nobody serves yet")
+	}
+	if _, err := New(Config{Store: e.store, Keys: keysOf(token), Port: e.port, Settings: settings.NewFiles(t.TempDir()), Packages: builtIns(t), Tools: reg}); err != nil {
+		t.Fatal(err)
+	}
+	served := func(name string) (n int, says string) {
+		for _, d := range reg.List() {
+			if d.Name == name {
+				n, says = n+1, d.Description
+			}
+		}
+		return n, says
+	}
+	if n, says := served("run_automation"); n != 1 || says != "Mine." {
+		t.Errorf("one added before: served %d times, says %q", n, says)
+	}
+	if err := reg.Remove("run_command"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := served("run_command"); n != 0 {
+		t.Error("one that was removed is served")
 	}
 }
 
@@ -204,8 +259,8 @@ func TestToolListFactsOnly(t *testing.T) {
 
 	// The single tool route carries the full definition: for an app, its inputs
 	// and its workflow.
-	def := getToolDef(t, e, "ask_agent")
-	if def.Name != "ask_agent" || def.Run.Kind != toolreg.RunApp || def.Run.App == nil || def.Inputs == nil {
+	def := getToolDef(t, e, "start_agent")
+	if def.Name != "start_agent" || def.Run.Kind != toolreg.RunApp || def.Run.App == nil || def.Inputs == nil {
 		t.Fatalf("single tool not full: %+v", def)
 	}
 
@@ -240,7 +295,7 @@ func TestToolsRoutesGuardrails(t *testing.T) {
 		`{"kind":"api","method":"GET","path":"/api/v0/nope"}`,
 		`{"kind":"api","method":"POST","path":"/api/v0/agents","body":true}`,
 		`{"kind":"api","method":"GET","path":"/api/v0/turns/{id}/calls/{call}","id_input":"turn"}`,
-		`{"kind":"api","method":"PUT","path":"/api/v0/settings/instructions","body":true}`,
+		`{"kind":"api","method":"PUT","path":"/api/v0/settings/permissions","body":true}`,
 	} {
 		body := `{"name":"my_tool","description":"x","inputs":{"type":"object","properties":{}},"run":` + run + `}`
 		if code, b := post(body); code != 400 || !bytes.Contains([]byte(b), []byte("a built-in tool already exposes")) {
@@ -252,7 +307,7 @@ func TestToolsRoutesGuardrails(t *testing.T) {
 	if code, _ := post(badSchema); code != 400 {
 		t.Errorf("malformed schema: %d", code)
 	}
-	// A name already served (ask_agent, the one built-in app).
+	// A name already served.
 	dup := `{"name":"ask_agent","description":"x","inputs":{"type":"object","properties":{}},"run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`
 	if code, _ := post(dup); code != 409 {
 		t.Errorf("duplicate: %d", code)
@@ -374,44 +429,6 @@ func TestConcurrentToolChangesAllLand(t *testing.T) {
 	for _, l := range letters {
 		if !slices.Contains(served, "tool_name_"+l) {
 			t.Errorf("tool_name_%s missing from served set %v", l, served)
-		}
-	}
-}
-
-// update_files states its two accepted limits to the agent: no other
-// process of the turn changes files while it runs (review
-// t_b45feab93536ff97, findings 1 to 3), and a process that still holds a
-// file open keeps writing to the old file (review t_7b7c2e9633cc2ce5 P1).
-func TestUpdateFilesStatesItsLimits(t *testing.T) {
-	t.Parallel()
-	d := updateFilesApp().Description
-	if strings.Contains(d, "several folders get no note") {
-		t.Errorf("update_files' description still says several folders get no note:\n%s", d)
-	}
-	for _, want := range []string{
-		"This expects that no other process of yours changes files while it runs",
-		"A process you started that still holds a file open can keep writing to the old file",
-		"stop your background processes before you call this",
-	} {
-		if !strings.Contains(d, want) {
-			t.Errorf("update_files' description lacks %q:\n%s", want, d)
-		}
-	}
-}
-
-// Agents get no exposure to git (plans/DESIGN_one_writer.md): what an agent
-// reads of update_files, its description, its answer and its route's text,
-// never says the word.
-func TestUpdateFilesNeverSaysGit(t *testing.T) {
-	t.Parallel()
-	texts := map[string]string{"description": updateFilesApp().Description, "answer": updateAskedText,
-		"refusals": updateOnlyTurns + updateNoTurn + updateNoCopy + updateNoBase}
-	for _, r := range updateRoutes {
-		texts["route "+r.op] = r.summary + " " + r.doc
-	}
-	for name, text := range texts {
-		if strings.Contains(strings.ToLower(text), "git") {
-			t.Errorf("update_files' %s says git:\n%s", name, text)
 		}
 	}
 }

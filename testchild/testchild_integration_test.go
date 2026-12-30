@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -24,7 +25,7 @@ const roleEnv = "ABTEST_TESTCHILD_ROLE"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(roleEnv) == "hang" {
-		hangHere()
+		hang()
 		os.Exit(0)
 	}
 	flag.Parse()
@@ -32,19 +33,44 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// hangHere says it is ready and reads stdin until it closes: its parent
-// holds the other end, so it ends with its parent, signalled or not. Its
-// name is what a dump of its stacks must show.
+// hang is the "hang" child: it says it is ready once a goroutine waits in
+// hangHere, and reads stdin until it closes. Its parent holds the other end,
+// so it ends with its parent, signalled or not.
 //
-//go:noinline
-func hangHere() {
+// It looks for that goroutine in its own stacks first: Go prints no frames of
+// a goroutine that is running when SIGQUIT comes, so one signalled between
+// "ready" and its wait was missing from the dump (#731).
+func hang() {
+	go hangHere(make(chan struct{}))
+	buf := make([]byte, 1<<16)
+	for !waitsInHangHere(string(buf[:runtime.Stack(buf, true)])) {
+		runtime.Gosched()
+	}
 	fmt.Fprintln(os.Stderr, "ready")
 	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 
+// waitsInHangHere says whether a goroutine of stacks waits for its channel in
+// hangHere.
+func waitsInHangHere(stacks string) bool {
+	for _, g := range strings.Split(stacks, "\n\n") {
+		head, frames, _ := strings.Cut(g, "\n")
+		if strings.Contains(head, "[chan receive") && strings.Contains(frames, "testchild.hangHere(") {
+			return true
+		}
+	}
+	return false
+}
+
+// hangHere waits for never. Its name is what a dump of the child's stacks must
+// show.
+//
+//go:noinline
+func hangHere(never <-chan struct{}) { <-never }
+
 // startHang starts a "hang" child as the cross-process tests start a
 // control: Prepare, Add, its stderr through Log. It returns once the child
-// is in hangHere, so a SIGQUIT finds Go's handler in place.
+// waits in hangHere, so a SIGQUIT finds Go's handler in place.
 func startHang(t *testing.T, logf func(string, ...any)) *Child {
 	t.Helper()
 	cmd := exec.Command(os.Args[0])

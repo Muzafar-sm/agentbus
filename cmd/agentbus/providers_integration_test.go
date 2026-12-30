@@ -98,7 +98,7 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 					t.Fatalf("set the key: %d", code)
 				}
 			}
-			code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "OpenCode on " + tc.provider,
+			code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "OpenCode on " + tc.provider,
 				"harness": "opencode", "access": tc.provider, "model": tc.model})
 			if code != http.StatusCreated {
 				t.Fatalf("agent: %d %v", code, ag)

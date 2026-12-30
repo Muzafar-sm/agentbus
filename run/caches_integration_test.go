@@ -3,12 +3,15 @@
 package run
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 func realDir(t *testing.T) string {
@@ -26,7 +29,50 @@ func passWall(w Wall, argv []string) ([]string, string, error) {
 	return argv, "stand-in", os.Mkdir(w.Dir, 0o700)
 }
 
-// A Copy turn's tools keep their caches in the session's own cache by
+// Turns of one agent that start at the same moment, in sessions of their own,
+// all start, with the person's config linked into the one cache they share
+// (TestCacheConfigLinkedAtOnce holds the race itself).
+func TestTurnsOfOneAgentStartAtOnce(t *testing.T) {
+	user := realDir(t)
+	t.Setenv("HOME", user)
+	t.Setenv("CARGO_HOME", "")
+	for _, f := range []string{"config.toml", "config", "credentials.toml", "credentials"} {
+		if err := os.MkdirAll(filepath.Join(user, ".cargo"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(user, ".cargo", f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, _ := wallEngine(t, `cat "$CARGO_HOME/config.toml" > config`, passWall)
+	for range 3 {
+		cache := filepath.Join(realDir(t), "caches", "key_a")
+		const n = 8
+		errs, ready := make(chan error, n), make(chan struct{})
+		for range n {
+			req := Request{Harness: "claude", Folder: realDir(t), Boxed: true, Cache: cache, Prompt: "hi"}
+			go func() {
+				<-ready
+				turn, err := e.Start(req)
+				if err == nil {
+					<-turn.Done()
+					if b, _ := os.ReadFile(filepath.Join(req.Folder, "config")); string(b) != "x" {
+						err = errors.New("the turn did not read the person's config: " + string(b))
+					}
+				}
+				errs <- err
+			}()
+		}
+		close(ready)
+		for range n {
+			if err := testwait.Recv(t, "a turn to end", errs); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+}
+
+// A walled turn's tools keep their caches in its agent's cache by
 // default: every measured tool's cache variable points there, over the
 // person's own, and the turn makes the folder.
 func TestCopyTurnOwnCache(t *testing.T) {
@@ -40,7 +86,7 @@ func TestCopyTurnOwnCache(t *testing.T) {
 	folder := realDir(t)
 	cache := filepath.Join(realDir(t), "state", "cache")
 	e, _ := wallEngine(t, `env > env`, passWall)
-	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: true, Temp: realDir(t), Cache: cache, Prompt: "hi"})
+	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Boxed: true, Cache: cache, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -99,7 +145,7 @@ echo ok > done`
 	folder := realDir(t)
 	cache := filepath.Join(realDir(t), "state", "cache")
 	e, _ := wallEngine(t, script, passWall)
-	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: true, Temp: realDir(t), Cache: cache, Prompt: "hi"})
+	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Boxed: true, Cache: cache, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

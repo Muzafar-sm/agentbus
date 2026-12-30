@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/settings/settingstest"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -40,7 +41,7 @@ func newServerQ(t *testing.T) (*httptest.Server, *queue.Queue) {
 // newServerQWait is newServerQ with its own bound on a take's long poll.
 func newServerQWait(t *testing.T, maxWait time.Duration) (*httptest.Server, *queue.Queue) {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +133,7 @@ func enrollOn(t *testing.T, srv *httptest.Server, capacity int, machine string) 
 	var e Enrolled
 	rearm(t, srv)
 	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "r", Capacity: capacity, Protocol: ProtocolVersion,
-		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine}}, &e); code != 201 {
+		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine}}, &e); code != 201 {
 		t.Fatalf("enroll: %d", code)
 	}
 	if !strings.HasPrefix(e.Token, runnerTokenPrefix) || len(e.Token) != len(runnerTokenPrefix)+64 {
@@ -146,7 +147,7 @@ func enrollOn(t *testing.T, srv *httptest.Server, capacity int, machine string) 
 func TestTokenScopes(t *testing.T) {
 	srv, q := newServerQ(t)
 	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
-	j := makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
+	j := makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"})
 	// A's enroll spent the token; the bad bodies below are refused on
 	// their body, with a token not spent.
 	rearm(t, srv)
@@ -234,7 +235,7 @@ func TestTakeLongPoll(t *testing.T) {
 	made := make(chan error, 1)
 	go func() {
 		testwait.Until(t, "the take to wait for work", func() bool { return q.Listeners() == 1 })
-		_, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: "s1", Prompt: "next"}, queue.Links{})
+		_, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: "s1", Prompt: "next"}, queue.Links{})
 		made <- err
 	}()
 	var taken TakenWork
@@ -269,16 +270,15 @@ func TestEnrollCapabilities(t *testing.T) {
 	}
 }
 
-// Sessions: removed for the runner's own sessions only, and the idle
-// heartbeat, for the runner the token names.
+// The routes of a runner that no longer are, and the idle heartbeat, for the runner the token names.
 func TestSessionRoutes(t *testing.T) {
 	srv := newServer(t)
 	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
-	if got := send(t, srv, a.Token, "POST", "/api/v0/runner/removed", RemovedReport{Session: "s_none"}, nil); got != 404 {
-		t.Fatalf("removed unknown: %d", got)
-	}
-	if got := send(t, srv, b.Token, "POST", "/api/v0/runner/removed", RemovedReport{Session: "s"}, nil); got != 404 {
-		t.Fatalf("removed as another runner: %d", got)
+	// Control takes no blob and no report of a removed copy: Copy is retired.
+	for path, method := range map[string]string{"removed": "POST", "blobs": "POST", "packs": "POST", "packs/fetch": "POST", "blobs/" + strings.Repeat("a", 64): "PUT"} {
+		if got := send(t, srv, a.Token, method, "/api/v0/runner/"+path, map[string]string{"session": "s"}, nil); got != 404 {
+			t.Errorf("%s %s: %d, want no such route", method, path, got)
+		}
 	}
 	var rn queue.Runner
 	// A beat's capacity is ignored since 0.6.11: the row's turns at once
@@ -302,7 +302,7 @@ func TestSessionRoutes(t *testing.T) {
 // call: a hand edit on the server is in the next read. A token that is not
 // a runner's is refused, and a broken file is 503 with why.
 func TestRunnerSettings(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,13 +316,13 @@ func TestRunnerSettings(t *testing.T) {
 	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
 	path := "/api/v0/runner/settings"
 	var got settings.RunnerSettings
-	if code := send(t, srv, a.Token, "GET", path, nil, &got); code != 200 || got.Instructions != settings.DefaultInstructions || !slices.Contains(got.Permissions.Allow, "tool:*") {
+	if code := send(t, srv, a.Token, "GET", path, nil, &got); code != 200 || len(got.Permissions.HomeFiles) != 0 {
 		t.Fatalf("no files: %d %+v", code, got)
 	}
-	if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), []byte("forbid = [\"git push\"]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), []byte("home_files = [\"~/.gitconfig\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code := send(t, srv, a.Token, "GET", path, nil, &got); code != 200 || !slices.Equal(got.Permissions.Forbid, []string{"git push"}) {
+	if code := send(t, srv, a.Token, "GET", path, nil, &got); code != 200 || !slices.Equal(got.Permissions.HomeFiles, []string{"~/.gitconfig"}) {
 		t.Fatalf("after a hand edit: %d %+v", code, got)
 	}
 	if code := send(t, srv, b.Token, "GET", path, nil, nil); code != 200 {
@@ -333,7 +333,7 @@ func TestRunnerSettings(t *testing.T) {
 			t.Errorf("another token: %d", code)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), []byte("forbid = git\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), []byte("home_files = git\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code := send(t, srv, a.Token, "GET", path, nil, nil); code != 503 {
@@ -345,21 +345,17 @@ func TestRunnerSettings(t *testing.T) {
 // turn on it records the version it ran under; and the history budget, so its
 // own replay keeps the person's.
 func TestRunnerSettingsVersion(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
+	path := filepath.Join(t.TempDir(), settings.DBFile)
+	db, err := settings.OpenDB(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetInstructions("mine", settings.Any); err != nil {
-		t.Fatal(err)
-	}
-	b := 0.25
-	if _, _, err := db.ChangePolicy(settings.Policy{Context: settings.Context{HistoryBudget: &b}}, settings.Any); err != nil {
-		t.Fatal(err)
-	}
+	settingstest.Set(t, path, `{"home_files":["~/mine"]}`)
+	settingstest.Set(t, path, `{"context.history_budget":0.25}`)
 	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Settings: db})
 	if err != nil {
 		t.Fatal(err)
@@ -368,7 +364,7 @@ func TestRunnerSettingsVersion(t *testing.T) {
 	t.Cleanup(func() { srv.Close(); q.Close(); db.Close() })
 	a := enroll(t, srv, 1)
 	var got settings.RunnerSettings
-	if code := send(t, srv, a.Token, "GET", "/api/v0/runner/settings", nil, &got); code != 200 || got.SettingsVersion != 2 || got.Instructions != "mine" || got.Budget != 0.25 {
+	if code := send(t, srv, a.Token, "GET", "/api/v0/runner/settings", nil, &got); code != 200 || got.SettingsVersion != 2 || !slices.Equal(got.Permissions.HomeFiles, []string{"~/mine"}) || got.Budget != 0.25 {
 		t.Fatalf("%d %+v", code, got)
 	}
 }

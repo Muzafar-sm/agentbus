@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/base64"
 	"encoding/json"
-	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"io/fs"
 	"net"
@@ -15,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/tokenshape"
 
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
@@ -163,10 +164,10 @@ func TestSecretSetThenListed(t *testing.T) {
 		t.Fatalf("list %+v", l.Secrets)
 	}
 	// Another kind of name is its own secret.
-	if resp, raw := secretCall(t, e.env, "PUT", "/api/v0/secrets/integration/github", `{"value":"`+secretMark+`2"}`, "If-Match", "*"); resp.StatusCode != 200 {
+	if resp, raw := secretCall(t, e.env, "PUT", "/api/v0/secrets/model/openai", `{"value":"`+secretMark+`2"}`, "If-Match", "*"); resp.StatusCode != 200 {
 		t.Fatalf("set another: %d %s", resp.StatusCode, raw)
 	}
-	if l := secretList(t, e.env); len(l.Secrets) != 2 || l.Secrets[0].Name != "integration/github" {
+	if l := secretList(t, e.env); len(l.Secrets) != 2 || l.Secrets[1].Name != "model/openai" {
 		t.Fatalf("list %+v", l.Secrets)
 	}
 }

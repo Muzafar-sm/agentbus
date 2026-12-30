@@ -24,7 +24,7 @@ func TestXProcClaudeArgvHoldsNoSecretOrPrompt(t *testing.T) {
 	report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_STDOUT=done")
 	x.addRunner("far", t.TempDir())
-	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "marked", "harness": "claude",
+	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "marked", "harness": "claude",
 		"access": "subscription", "description": purpose})
 	var a struct{ ID string }
 	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {

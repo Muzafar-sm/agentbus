@@ -38,7 +38,7 @@ func TestDroppedFolderLeavesControl(t *testing.T) {
 	if len(list.Folders) != 1 || list.Folders[0].Ref != keep || list.Folders[0].Since == nil || list.Folders[0].ReportedAt == nil {
 		t.Fatalf("folders: %s", raw)
 	}
-	body := fmt.Sprintf(`{"folders":[{"folder_ref":%q},{"folder_ref":%q}],"machine":%q}`, keep, gone, machine)
+	body := fmt.Sprintf(`{"folder_ref":%q,"mode":"direct"}`, gone)
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(body))); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("a workspace of the dropped folder: %d %s", resp.StatusCode, raw)
 	}
@@ -86,7 +86,7 @@ func TestRegisterFolderAnswersAtOnce(t *testing.T) {
 	// The machine's runner takes it, with the path, and registers it.
 	end := func(result string) {
 		t.Helper()
-		j, a, ok, _, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
+		j, a, ok, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
 		if err != nil || !ok || j.Kind != queue.KindFolder {
 			t.Fatalf("take: %+v %v %v", j, ok, err)
 		}

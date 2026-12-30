@@ -227,16 +227,16 @@ func (q *Queue) PendingLogins(team string) ([]Login, error) {
 // its machine shows. It answers ErrNotFound for no such sign-in of team,
 // ErrBadState for one decided or expired, and ErrWrongCode.
 func (q *Queue) ApproveLogin(team, id, code string) (Runner, error) {
-	return q.ApproveLoginBy(team, id, code, "")
+	return q.ApproveLoginBy(team, id, code, nil)
 }
 
-// ApproveLoginBy is ApproveLogin asked by by, a key id (key_...) or turn id:
-// checked in the same transaction as the approval, so a caller whose chain
+// ApproveLoginBy is ApproveLogin asked by by:
+// checked in the same transaction as the approval, so a caller of whom a key
 // was revoked first gets ErrTreeRevoked and approves nothing.
-func (q *Queue) ApproveLoginBy(team, id, code, by string) (Runner, error) {
+func (q *Queue) ApproveLoginBy(team, id, code string, by *By) (Runner, error) {
 	var rn Runner
 	err := q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, team, []string{by}); err != nil {
+		if err := q.askerLive(tx, team, by); err != nil {
 			return err
 		}
 		l, want, hash, err := q.pendingLogin(tx, team, id)
@@ -285,15 +285,15 @@ func (q *Queue) ApproveLoginBy(team, id, code, by string) (Runner, error) {
 
 // RefuseLogin refuses a waiting sign-in: its token never becomes a runner's.
 func (q *Queue) RefuseLogin(team, id string) error {
-	return q.RefuseLoginBy(team, id, "")
+	return q.RefuseLoginBy(team, id, nil)
 }
 
-// RefuseLoginBy is RefuseLogin asked by by, a key id (key_...) or turn id:
-// checked in the same transaction as the refusal, so a caller whose chain was
+// RefuseLoginBy is RefuseLogin asked by by:
+// checked in the same transaction as the refusal, so a caller of whom a key was
 // revoked first gets ErrTreeRevoked and refuses nothing.
-func (q *Queue) RefuseLoginBy(team, id, by string) error {
+func (q *Queue) RefuseLoginBy(team, id string, by *By) error {
 	err := q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, team, []string{by}); err != nil {
+		if err := q.askerLive(tx, team, by); err != nil {
 			return err
 		}
 		if _, _, _, err := q.pendingLogin(tx, team, id); err != nil {
@@ -347,15 +347,15 @@ func (q *Queue) pendingLogin(tx *sql.Tx, team, id string) (Login, string, string
 // removed already, or any other shape of id, a runner row's own id among them)
 // and ErrRunnerOnline when a row of it was seen within RunnerFresh.
 func (q *Queue) RemoveRunner(team, machine string) error {
-	return q.RemoveRunnerBy(team, machine, "")
+	return q.RemoveRunnerBy(team, machine, nil)
 }
 
-// RemoveRunnerBy is RemoveRunner asked by by, a key id (key_...) or turn id:
-// checked in the same transaction as the removal, so a caller whose chain was
+// RemoveRunnerBy is RemoveRunner asked by by:
+// checked in the same transaction as the removal, so a caller of whom a key was
 // revoked first gets ErrTreeRevoked and removes nothing.
-func (q *Queue) RemoveRunnerBy(team, machine, by string) error {
+func (q *Queue) RemoveRunnerBy(team, machine string, by *By) error {
 	return q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, team, []string{by}); err != nil {
+		if err := q.askerLive(tx, team, by); err != nil {
 			return err
 		}
 		if _, err := machineRowTx(tx, team, machine); err != nil {

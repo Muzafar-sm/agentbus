@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -15,7 +16,7 @@ import (
 
 // A machine action is allowed to exactly the callers the folder routes it
 // replaced allowed, in every mode: an API key and a Direct agent's turn may
-// ask any kind and read the answer; a Copy or Sandbox agent's turn is
+// ask any kind and read the answer; a Copy agent's turn is
 // refused the ask (403, the same words) and gets 404 for the read. want
 // holds what the old routes answered (POST /api/v0/folders, POST
 // /api/v0/folder-lists, POST /api/v0/folder-makes, GET
@@ -31,6 +32,9 @@ func TestMachineActionAuthorityIsTheFolderRoutes(t *testing.T) {
 	held, machine := e.folderRef(t, t.TempDir())
 	modeSession := func(mode string) string {
 		t.Helper()
+		if mode == store.ModeCopy {
+			return e.makeSession(t, e.copyWorkspace(t, held, machine)) // made before Copy was retired
+		}
 		resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(fmt.Sprintf(`{"folder_ref":%q,"machine":%q,"mode":%q}`, held, machine, mode))))
 		var w store.Workspace
 		if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &w) != nil || w.Mode != mode {
@@ -38,7 +42,7 @@ func TestMachineActionAuthorityIsTheFolderRoutes(t *testing.T) {
 		}
 		return e.makeSession(t, w.ID)
 	}
-	for _, mode := range []string{store.ModeDirect, store.ModeCopy, store.ModeSandbox} {
+	for _, mode := range []string{store.ModeDirect, store.ModeCopy} {
 		s := modeSession(mode)
 		grants["tok_"+mode] = run.Grant{Session: s, Turn: "t_" + mode, Root: s}
 	}
@@ -72,11 +76,10 @@ func TestMachineActionAuthorityIsTheFolderRoutes(t *testing.T) {
 		{"the main token", token, answer{http.StatusAccepted, ""}, answer{http.StatusOK, ""}},
 		{"a Direct turn", "tok_direct", answer{http.StatusAccepted, ""}, answer{http.StatusOK, ""}},
 		{"a Copy turn", "tok_copy", answer{http.StatusForbidden, agentPathRefused}, answer{http.StatusNotFound, noAction}},
-		{"a Sandbox turn", "tok_sandbox", answer{http.StatusForbidden, agentPathRefused}, answer{http.StatusNotFound, noAction}},
 	}
 	for _, k := range machineKinds {
-		if k.grant != run.ActWorkspaceCreate {
-			t.Fatalf("kind %s needs %v: say here what the callers get", k.name, k.grant)
+		if k.level != policy.Write {
+			t.Fatalf("kind %s is at %v: say here what the callers get", k.name, k.level)
 		}
 		// An action the owner asked, which each caller reads.
 		code, mine, raw := postAction(t, e, body(k.name))
@@ -104,7 +107,7 @@ func TestMachineActionAuthorityIsTheFolderRoutes(t *testing.T) {
 	// caller asked for (the owner's, and three callers', for each kind).
 	taken := 0
 	for {
-		j, a, ok, _, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
+		j, a, ok, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
 		if err != nil {
 			t.Fatal(err)
 		}

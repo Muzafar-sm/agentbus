@@ -1,7 +1,6 @@
 package wall
 
 import (
-	"context"
 	"crypto/sha256"
 	"debug/elf"
 	_ "embed"
@@ -11,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -24,12 +22,12 @@ import (
 // agentbus binary: <folder of the real binary>/../libexec/agentbus-tools/<N>,
 // where the release tarball and the Homebrew formula put it
 // (plans/DESIGN_own_tools.md in the notes). It holds the wall's Node.js and
-// srt, the git that isolation's private repo runs (Git), and on Linux the
-// bwrap, socat and ripgrep srt runs outside the wall. A person installs none
-// of them. The wall uses the bundle when it is there and never what is on
-// PATH then; a bundle that is not the one tools.lock names is refused, never
-// passed over. With no bundle there the wall finds its tools on PATH, as
-// before, and isolation runs the git on PATH.
+// srt, and on Linux the bwrap, socat and ripgrep srt runs outside the wall. A
+// person installs none of them. The wall uses the bundle when it is there and
+// never what is on PATH then; a bundle that is not the one tools.lock names
+// is refused, never passed over. With no bundle there the wall finds its
+// tools on PATH, as before. It holds no git: the git a turn runs is the
+// machine's.
 //
 // N is the bundle's own number, from the lock, so each build looks only in
 // its own bundle's folder. An install of a build with another bundle puts it
@@ -60,17 +58,14 @@ const Mismatch = "the tools beside agentbus are not the ones this build was made
 const noRunBundle = "srt in the tools beside agentbus did not run: install AgentBus again"
 
 // NoLibc is a Linux whose C library is not the one the bundle's programs
-// are built for (glibc): musl, as on Alpine. Node.js's and git's builds load
-// glibc's dynamic loader, and on such a system that file is not there.
+// are built for (glibc): musl, as on Alpine. Node.js's build loads glibc's
+// dynamic loader, and on such a system that file is not there.
 const NoLibc = "this system's C library is not supported: AgentBus's tools need glibc (musl, as on Alpine, is not supported)"
 
 // Where in the bundle each tool is.
 var (
-	bundleNode = filepath.Join("node", "bin", "node")
-	bundleSrt  = filepath.Join("srt", "node_modules", "@anthropic-ai", "sandbox-runtime", "dist")
-	// bundleGit is git's exec path: the git program is in it, and so is
-	// every program of git's own it starts (GIT_EXEC_PATH).
-	bundleGit   = filepath.Join("git", "libexec", "git-core")
+	bundleNode  = filepath.Join("node", "bin", "node")
+	bundleSrt   = filepath.Join("srt", "node_modules", "@anthropic-ai", "sandbox-runtime", "dist")
 	bundleBwrap = filepath.Join("bwrap", "bwrap")
 	bundleSocat = filepath.Join("socat", "socat")
 	bundleRg    = filepath.Join("rg", "rg")
@@ -82,10 +77,9 @@ type Lock struct {
 	Bundle int
 	// Node and Srt are the versions the bundle holds.
 	Node, Srt string
-	// Git is the git version every bundle holds; Rg, Bwrap and Socat are
-	// the Linux bundles' tools. Builder is the image tools/pack-tools.sh
-	// builds bwrap and socat in.
-	Git, Rg, Bwrap, Socat, Builder string
+	// Rg, Bwrap and Socat are the Linux bundles' tools. Builder is the image
+	// tools/pack-tools.sh builds bwrap and socat in.
+	Rg, Bwrap, Socat, Builder string
 	// Sums are the bundle's Sum per platform, by "<os>_<arch>".
 	Sums map[string]string
 }
@@ -103,7 +97,7 @@ var (
 )
 
 // ParseLock reads a lock file. Its lines are "bundle N", "node V", "srt V",
-// "git V", "rg V", "bwrap V", "socat V", "builder IMAGE@sha256:HEX",
+// "rg V", "bwrap V", "socat V", "builder IMAGE@sha256:HEX",
 // "source FILE SHA256" (what tools/pack-tools.sh builds from; agentbus reads
 // none) and "<os>_<arch> SHA256". Blank lines and lines from # are left out.
 func ParseLock(text string) (Lock, error) {
@@ -128,8 +122,6 @@ func ParseLock(text string) (Lock, error) {
 			l.Node = f[1]
 		case f[0] == "srt" && len(f) == 2 && versionShape.MatchString(f[1]):
 			l.Srt = f[1]
-		case f[0] == "git" && len(f) == 2 && toolShape.MatchString(f[1]):
-			l.Git = f[1]
 		case f[0] == "rg" && len(f) == 2 && toolShape.MatchString(f[1]):
 			l.Rg = f[1]
 		case f[0] == "bwrap" && len(f) == 2 && toolShape.MatchString(f[1]):
@@ -228,49 +220,6 @@ func check(root string) error {
 		return errors.New(Mismatch)
 	}
 	return nil
-}
-
-// Git is the bundle's git, for isolation's private repo: the program, and
-// the variables it runs with. GIT_EXEC_PATH is the bundle's, so every
-// program git starts of its own is the bundle's too: its build reads that
-// from the variable, not from where it lies. GIT_TEMPLATE_DIR is empty, so
-// a new repo takes no template files (the bundle carries none). there is
-// false when no bundle is beside the binary or the bundle's git does not run
-// here: the git on PATH then, as before. It is run once to know: a glibc
-// loader that is there can still be older than the build needs (dugite's
-// Linux git asks for GLIBC_2.34, so Ubuntu 20.04, Debian 11 and RHEL 8 load
-// it and fail; found in review 2026-11-30, t_dfd9ef239a4ad586), and a
-// library it needs (libz) can be missing. err is Mismatch for a
-// bundle that is not the locked one. It is never put on the agent's PATH:
-// the person's and the agent's own git stay theirs.
-func Git() (program string, env []string, there bool, err error) {
-	root := beside()
-	if root == "" {
-		return "", nil, false, nil
-	}
-	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
-		return "", nil, false, nil
-	}
-	if err := check(root); err != nil {
-		return "", nil, false, err
-	}
-	core := filepath.Join(root, bundleGit)
-	program = filepath.Join(core, "git")
-	env = []string{"GIT_EXEC_PATH=" + core, "GIT_TEMPLATE_DIR="}
-	if !loads(program) || !gitRuns(program, env) {
-		return "", nil, false, nil
-	}
-	return program, env, true, nil
-}
-
-// gitRuns says git --version runs and names a git, with env added.
-func gitRuns(program string, env []string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), probeTime)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, program, "--version")
-	cmd.Env = append(os.Environ(), env...)
-	out, err := cmd.Output()
-	return err == nil && strings.HasPrefix(string(out), "git version ")
 }
 
 // sums keeps each root's Sum with the print it had then, so a bundle that
@@ -384,7 +333,7 @@ func fileSum(p string) (string, error) {
 
 // loads says the program at path can be loaded on this system: on Linux, the
 // dynamic loader its ELF header names (PT_INTERP) is there. The bundle's
-// Node.js and git name glibc's (/lib64/ld-linux-x86-64.so.2,
+// Node.js names glibc's (/lib64/ld-linux-x86-64.so.2,
 // /lib/ld-linux-aarch64.so.1); a musl system has none, and the kernel then
 // answers "no such file" for a file that is there. A static program names
 // none and loads. Elsewhere it is true: macOS has one C library. A test

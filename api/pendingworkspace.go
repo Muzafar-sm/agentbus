@@ -46,15 +46,12 @@ func (a *API) pendingWorkspace(ws ids.WorkspaceID) (p store.Workspace, check, re
 	if err := json.Unmarshal(j.Spec.MakeWorkspace, &made); err != nil {
 		return p, "", "", false, false, err
 	}
-	sandbox := made.Sandbox == nil || *made.Sandbox
+	// One that says nothing is a copy, which takes no turn: never the folder.
 	mode := store.ModeCopy
-	switch {
-	case !sandbox:
+	if made.Sandbox != nil && !*made.Sandbox {
 		mode = store.ModeDirect
-	case made.Mode == store.ModeSandbox:
-		mode = store.ModeSandbox
 	}
-	p = store.Workspace{ID: string(ws), Machine: j.Spec.Machine, Sandbox: sandbox, Mode: mode}
+	p = store.Workspace{ID: string(ws), Machine: j.Spec.Machine, Mode: mode}
 	if j.Ended != nil {
 		// Ended since the record was read: made, or refused.
 		if _, ok, err := a.cfg.Store.Workspace(ws); err != nil || ok {

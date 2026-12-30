@@ -55,7 +55,7 @@ func TestXProcReplacedOnACopyTurn(t *testing.T) {
 	turn := func() []refusal {
 		t.Helper()
 		code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-			"machine": fs[0].Machine, "prompt": "start the server", "mode": "copy"})
+			"machine": fs[0].Machine, "prompt": "start the server", "mode": "direct"})
 		if code/100 != 2 || st.Session == "" {
 			t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 		}

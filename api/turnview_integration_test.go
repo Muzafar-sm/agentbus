@@ -4,34 +4,36 @@ package api
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
-// A turn token reads any turn of its request tree by the turn id alone, as
-// the person does: the baseline's 404 for another session's turn without
-// ?session= is gone. A turn outside the tree is refused, by id or by query.
+// A turn token reads any turn its key may by the turn id alone, as the person
+// does, in its request tree or not. One named with a session it is not of is
+// not found.
 func TestTurnTokenReadsTreeTurnsByID(t *testing.T) {
 	t.Parallel()
 	e, dir := askEnv(t)
-	psess := e.newSession(t, t.TempDir(), true)
+	psess := e.newSession(t, t.TempDir(), false)
 	p := startTurn(t, e, `{"session":"`+psess+`","agent":"claude","prompt":"parent"}`)
 	ptok := tokenOf(t, dir, "parent")
 	c := ask(t, e, ptok, `{"agent":"claude","prompt":"child"}`)
 	// A separate tree: a turn the person started in its own workspace, so it runs
 	// beside the child.
-	qsess := e.newSession(t, t.TempDir(), true)
+	qsess := e.newSession(t, t.TempDir(), false)
 	q := startTurn(t, e, `{"session":"`+qsess+`","agent":"claude","prompt":"outside"}`)
 	tokenOf(t, dir, "outside")
 	// The asked child runs after the asker's turn ends (the workspace lane). Its
-	// own token reads the turns of its tree (the parent's) by id, reaches nothing
-	// outside it, and gets 404 for an unknown id.
+	// own token reads the parent's turns by id, and those of another
+	// tree, and gets 404 for an unknown id.
 	release(dir, "parent")
 	ctok := tokenOf(t, dir, "child")
 	for _, tc := range []struct {
@@ -39,10 +41,10 @@ func TestTurnTokenReadsTreeTurnsByID(t *testing.T) {
 		want int
 	}{
 		{"/api/v0/turns/" + p.Turn, 200},
-		{"/api/v0/turns/" + p.Turn + "/diff", 200},
-		{"/api/v0/turns/" + q.Turn, 403},
-		{"/api/v0/turns/" + q.Turn + "/diff", 403},
-		{"/api/v0/turns/" + p.Turn + "?session=" + q.Session, 403},
+		{"/api/v0/turns/" + p.Turn + "/record", 200},
+		{"/api/v0/turns/" + q.Turn, 200},
+		{"/api/v0/turns/" + q.Turn + "/record", 200},
+		{"/api/v0/turns/" + p.Turn + "?session=" + q.Session, 404},
 		{"/api/v0/turns/t_0000000000000000", 404},
 	} {
 		if code, out := as(t, e, ctok, "GET", tc.path, ""); code != tc.want {
@@ -67,7 +69,7 @@ func TestTurnTokenReadsTreeTurnsByID(t *testing.T) {
 func TestSearchLeavesOutTheSearchingTurn(t *testing.T) {
 	t.Parallel()
 	e, dir := childEnv(t)
-	sess := e.newSession(t, t.TempDir(), true)
+	sess := e.newSession(t, t.TempDir(), false)
 	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"the first needle"}`)
 	tok := childToken(t, dir, 0)
 	appendAll(t, e.store, event.Event{ID: "prev", Kind: event.TurnStarted, Time: time.Now().UTC(), Session: s.Session, Turn: "t_prev", Text: "an older needle"})
@@ -93,14 +95,13 @@ func TestSearchLeavesOutTheSearchingTurn(t *testing.T) {
 	}
 }
 
-// B15: TestReviewIsATurn retired with the review route and kind. Review is now
-// a default app (review_turn), exercised end to end by TestReviewTurnAppDelivers
-// in asked_integration_test.go; a review turn shows as an ordinary turn with no
-// verdict or findings field on it.
+// B15: TestReviewIsATurn retired with the review route and kind. A review is
+// ask_agent with a prompt that names what to review, and its turn shows as an
+// ordinary turn with no verdict or findings field on it.
 
 // PATCH /sessions/{id} closed true is the retired close: it now archives the
 // session (B14) by recording a session.archived event. This
-// fixture's record is read here before any machine removes the copy: the session
+// fixture's record is read here before any machine removes its home: the session
 // stays resumable
 // and can still take a turn, archiving is never refused for a running turn,
 // and the default list hides it while archived=true still shows it.
@@ -108,7 +109,7 @@ func TestCloseSession(t *testing.T) {
 	t.Parallel()
 	e, dir := askEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
-	ws := e.makeWorkspace(t, ref, machine, true)
+	ws := e.makeWorkspace(t, ref, machine, false)
 	sess := e.makeSession(t, ws)
 	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"hold"}`)
 	tokenOf(t, dir, "hold")
@@ -119,20 +120,15 @@ func TestCloseSession(t *testing.T) {
 		!strings.Contains(out, `"archived":true`) || strings.Contains(out, `"closed":true`) || !strings.Contains(out, `"title":"Done"`) {
 		t.Fatalf("archive while a turn runs: %d %s", code, out)
 	}
-	if !strings.HasSuffix(pwdOf(t, dir, "hold"), filepath.Join("sessions", ws)) {
-		t.Errorf("the copy is at %s, want it named after the workspace %s", pwdOf(t, dir, "hold"), ws)
-	}
 	// The turn runs on and finishes normally: archiving did not stop it.
 	release(dir, "hold")
 	waitEnded(t, e, s.Turn)
-	// It is archived, not closed: the copy is intact and it stays resumable.
+	// It is archived, not closed, and stays resumable.
 	var one OneSession
-	if code := getJSON(t, e, "/api/v0/sessions/"+s.Session, &one); code != 200 || one.Session.ID != s.Session || one.Session.Copy == nil ||
-		one.Session.Copy.Kind != queue.WorkspaceCopy || one.Session.Copy.Name != ws || one.Session.Copy.Removed != nil ||
-		one.Session.Archived == nil || one.Session.Closed != nil || !one.Session.Resumable {
-		t.Fatalf("GET the archived session: %d %+v %+v", code, one.Session, one.Session.Copy)
+	if code := getJSON(t, e, "/api/v0/sessions/"+s.Session, &one); code != 200 || one.Session.ID != s.Session || one.Session.Archived == nil || one.Session.Closed != nil || !one.Session.Resumable {
+		t.Fatalf("GET the archived session: %d %+v", code, one.Session)
 	}
-	// The default list hides it; archived=true shows it, still with its copy.
+	// The default list hides it; archived=true shows it.
 	// Each list read uses a fresh Snapshot: a reused one keeps a field the next
 	// response omits (archived is omitempty), which would hide a real change.
 	var hidden Snapshot
@@ -163,5 +159,59 @@ func TestCloseSession(t *testing.T) {
 	}
 	if code, out := as(t, e, token, "PATCH", "/api/v0/sessions/nobody", `{"closed":true}`); code != 404 {
 		t.Errorf("archive of no session: %d %s", code, out)
+	}
+}
+
+// A workspace id is not a session: the session routes (GET and PATCH
+// /sessions/{id}) answer 404 for a workspace id and write nothing, so a
+// workspace id cannot masquerade as a session and mint a phantom session in the
+// record (his rule, 2026-11-22). The workspace's own routes (its /changes) take
+// a workspace id and are the one way to reach it.
+func TestWorkspaceIDIsNotASession(t *testing.T) {
+	t.Parallel()
+	e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))
+	folder := t.TempDir()
+	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\ntwo\n"), 0o644)
+	first := e.firstTurn(t, folder, "claude", "edit1")
+	waitEnded(t, e, first.Turn)
+	ws, found, err := e.store.WorkspaceOf(ids.SessionID(first.Session))
+	if err != nil || !found {
+		t.Fatalf("resolve workspace: found=%v err=%v", found, err)
+	}
+	if string(ws) == first.Session {
+		t.Fatalf("workspace id equals the session id, so the test cannot tell them apart: %s", ws)
+	}
+	// The session routes read it as no session: 404, never a synthesized 200.
+	if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+string(ws), ""); code != 404 {
+		t.Fatalf("GET /sessions/{workspace id}: %d %s, want 404", code, out)
+	}
+	if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+string(ws)+"/context", ""); code != 404 {
+		t.Fatalf("GET /sessions/{workspace id}/context: %d %s, want 404", code, out)
+	}
+	if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+string(ws)+"/search?q=one", ""); code != 404 {
+		t.Fatalf("GET /sessions/{workspace id}/search: %d %s, want 404", code, out)
+	}
+	code, out := as(t, e, token, "GET", "/api/v0/sessions", "")
+	var list struct {
+		Sessions []struct {
+			ID string `json:"id"`
+		} `json:"sessions"`
+	}
+	if code != 200 || json.Unmarshal([]byte(out), &list) != nil {
+		t.Fatalf("GET /sessions: %d %s", code, out)
+	}
+	for _, s := range list.Sessions {
+		if s.ID == string(ws) {
+			t.Fatalf("GET /sessions lists the workspace id as a phantom session: %s", out)
+		}
+	}
+	// Archiving a workspace id as a session is 404 too, and writes no
+	// session.archived -- SessionHasWork is session-scoped, so the workspace's
+	// open jobs do not make its id pass as a session.
+	if code, out := as(t, e, token, "PATCH", "/api/v0/sessions/"+string(ws), `{"archived":true}`); code != 404 {
+		t.Fatalf("PATCH /sessions/{workspace id} archived: %d %s, want 404", code, out)
+	}
+	if known, err := e.store.Known(string(ws)); err != nil || known {
+		t.Fatalf("the workspace id became a known session after archive: known=%v err=%v", known, err)
 	}
 }

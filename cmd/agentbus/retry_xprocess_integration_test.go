@@ -275,7 +275,7 @@ func TestXProcDeliveredResultFailingOnDialIsDeliveredAgain(t *testing.T) {
 		}
 		return false
 	})
-	if !v.heldSince(seen, "the turn you asked for has ended") {
+	if !v.heldSince(seen, "[AgentBus notice: result, from agent ") {
 		t.Fatal("no model call after the vendor came back held the delivered result")
 	}
 	if got := x.resultsFrom(asker, work); len(got) != 1 {

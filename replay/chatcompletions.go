@@ -17,11 +17,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/staysup/agentbus/body"
-	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -202,10 +201,10 @@ func chatPromptAt(msgs []json.RawMessage, prompt string) int {
 }
 
 // isNote says m is a user message the gateway added for a note: its content
-// is a string that starts with event.NoteMark.
+// is a string that is such a notice (notice.WhileWorking).
 func isNote(m json.RawMessage) bool {
 	var s string
-	return json.Unmarshal(field(m, "content"), &s) == nil && strings.HasPrefix(s, event.NoteMark)
+	return json.Unmarshal(field(m, "content"), &s) == nil && notice.WhileWorking(s)
 }
 
 func (chatCompletions) freshRule() string {

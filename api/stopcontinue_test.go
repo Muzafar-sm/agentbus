@@ -23,10 +23,10 @@ func TestStopOfAFailedTurnStopsItsContinue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
-	j, a, ok, _, err := e.q.Take(r.ID, time.Hour, queue.LaneInteractive)
+	j, a, ok, err := e.q.Take(r.ID, time.Hour, queue.LaneInteractive)
 	if err != nil || !ok {
 		t.Fatalf("take: %v %v", ok, err)
 	}
@@ -34,7 +34,7 @@ func TestStopOfAFailedTurnStopsItsContinue(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed, err := e.q.End(r.ID, a.ID, a.Number, queue.Finish{Status: queue.Failed, Reason: queue.ReasonAgent, Unreached: true,
-		Session: j.Session, Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy}})
+		Session: j.Session, Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder}})
 	if err != nil || failed.Reason != queue.ReasonContinued {
 		t.Fatalf("ended %s (%s) %v, want continued", failed.State, failed.Reason, err)
 	}
@@ -80,10 +80,10 @@ func TestStopBetweenTheAgentsExitAndTheJobsEnd(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+			if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{}); err != nil {
 				t.Fatal(err)
 			}
-			j, a, ok, _, err := e.q.Take(r.ID, time.Hour, queue.LaneInteractive)
+			j, a, ok, err := e.q.Take(r.ID, time.Hour, queue.LaneInteractive)
 			if err != nil || !ok {
 				t.Fatalf("take: %v %v", ok, err)
 			}
@@ -110,7 +110,7 @@ func TestStopBetweenTheAgentsExitAndTheJobsEnd(t *testing.T) {
 				t.Errorf("stop: %d %s, want %d", resp.StatusCode, raw, c.code)
 			}
 			f := c.end
-			f.Session, f.Workspace = j.Session, &queue.Workspace{Kind: queue.WorkspaceCopy}
+			f.Session, f.Workspace = j.Session, &queue.Workspace{Kind: queue.WorkspaceFolder}
 			got, err := e.q.End(r.ID, a.ID, a.Number, f)
 			if err != nil || got.State != c.end.Status || got.Reason != c.end.Reason {
 				t.Errorf("ended %s (%s) %v, want %s (%s)", got.State, got.Reason, err, c.end.Status, c.end.Reason)

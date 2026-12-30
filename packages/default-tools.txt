@@ -1,0 +1,6 @@
+# The tool packages every install serves without anyone adding them, one name
+# per line. Any other tool package is served once a person adds it (POST
+# /api/v0/tools). One a person removed or replaced stays as they left it.
+ask_agent
+run_automation
+run_command

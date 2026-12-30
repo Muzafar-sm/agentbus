@@ -24,7 +24,9 @@ import (
 // refused ps (case 2), which the report never holds, brings the general
 // note on its call, naming the turn's processes route; every later call keeps
 // each note at its place, and none comes twice. Control's record holds them
-// as given, in context.added notes.
+// as given, in context.added notes, and a wall.refused for each of the two
+// calls, once, though every later request repeats them: the write tied to the
+// call whose result names its path, the ps unconfirmed.
 func TestXProcRefusalBringsTheWallHint(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -62,8 +64,8 @@ func TestXProcRefusalBringsTheWallHint(t *testing.T) {
 	ownEnv(t).Setenv("ABTEST_FAKE_WALL_REFUSE", "/private/tmp/gate.95226")
 	x.addRunner("far", t.TempDir())
 	fs := x.folders()
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
-		"prompt": "one", "isolate": true})
+	code, st := x.startTurnX(map[string]any{"agent": boxedAgent(t, x, map[string]any{"name": "Boxed", "harness": "claude", "access": "subscription"}), "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
+		"prompt": "one"})
 	if code/100 != 2 || st.Session == "" || st.Turn == "" {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}
@@ -89,8 +91,8 @@ func TestXProcRefusalBringsTheWallHint(t *testing.T) {
 		}
 	}
 	for i, want := range [][]string{
-		{named, "Don't try another path or tool to get around it; the wall refuses the same."},
-		{general, "Operation not permitted", "- Writes:", "$TMPDIR, which is /", `mktemp "$TMPDIR/x.XXXXXX"`,
+		{named, "The refusal is in the result of: Bash call t1 (x).", "Don't try another path or tool to get around it; the wall refuses the same."},
+		{general, "The refusal is in the result of: Bash call t2 (x).", "Operation not permitted", "- Writes:", "$TMPDIR, which is /", `mktemp "$TMPDIR/x.XXXXXX"`,
 			"GET /api/v0/turns/" + st.Turn + "/processes", "an agent that can see them"},
 	} {
 		msgs := conversationX(t, got[i+1], "messages")
@@ -100,7 +102,7 @@ func TestXProcRefusalBringsTheWallHint(t *testing.T) {
 			} `json:"content"`
 		}
 		if err := json.Unmarshal([]byte(msgs[len(msgs)-1]), &last); err != nil || len(last.Content) != 1 ||
-			!strings.HasPrefix(last.Content[0].Text, event.NotePrefix) {
+			!strings.HasPrefix(last.Content[0].Text, "[AgentBus notice: note, from AgentBus]\n\n") {
 			t.Fatalf("refused call %d does not end with AgentBus's note: %s", i+1, msgs[len(msgs)-1])
 		}
 		for _, w := range want {
@@ -130,4 +132,35 @@ func TestXProcRefusalBringsTheWallHint(t *testing.T) {
 		}
 		return false
 	})
+	type refusal struct {
+		Kind    string `json:"kind"`
+		Tool    string `json:"tool_id"`
+		Refused struct {
+			Path        string `json:"path"`
+			Unconfirmed bool   `json:"unconfirmed"`
+		} `json:"refused"`
+	}
+	var refused []refusal
+	waitFor(t, "the turn's end on control's record", func() bool {
+		_, b := x.get("/api/v0/sessions/" + st.Session + "/events")
+		var page struct {
+			Events []refusal `json:"events"`
+		}
+		if err := json.Unmarshal(b, &page); err != nil {
+			t.Fatal(err)
+		}
+		refused = nil
+		ended := false
+		for _, e := range page.Events {
+			ended = ended || e.Kind == "run.ended"
+			if e.Kind == "wall.refused" {
+				refused = append(refused, e)
+			}
+		}
+		return ended
+	})
+	if len(refused) != 2 || refused[0].Tool != "t1" || refused[0].Refused.Path != "/private/tmp/gate.95226" || refused[0].Refused.Unconfirmed ||
+		refused[1].Tool != "t2" || refused[1].Refused.Path != "" || !refused[1].Refused.Unconfirmed {
+		t.Errorf("control's record holds the refused calls as %+v, want t1's write and t2 unconfirmed, each once", refused)
+	}
 }

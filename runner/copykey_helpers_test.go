@@ -1,21 +1,22 @@
 package runner
 
 import (
-	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
-	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/workspace"
 )
 
 // keyOf is the copy key a test names by its string.
 func keyOf(t testing.TB, s string) workspace.CopyKey {
 	t.Helper()
-	k, ok := workspace.ParseKey(s)
-	if !ok {
+	k := workspace.KeyOf(s, "")
+	if !k.Named() {
 		t.Fatalf("no key has the shape %q", s)
 	}
 	return k
@@ -26,27 +27,7 @@ func sessionTouch(session string) touch {
 	return touch{names: []string{stateName, session}}
 }
 
-// copyTouch is what a job of copy key alone touches.
-func copyTouch(t testing.TB, key string) touch {
-	return touch{names: []string{stateName}, copy: keyOf(t, key)}
-}
-
-// runHeld runs job as runAttempt does: its start, its copy's line, then its
-// end while it holds the copy, then the release.
-func runHeld(t testing.TB, r *Runner, job queue.Job) {
-	t.Helper()
-	at := &attempt{r: r, job: job, cancel: make(chan struct{}), stale: make(chan struct{})}
-	tc := touchOf(job)
-	r.beginJob(job, tc)
-	release, ok := r.holdCopy(context.Background(), at)
-	if !ok {
-		t.Fatal("the job could not hold its copy")
-	}
-	r.endJob(job, at.copyHeld, tc)
-	release()
-}
-
-// writeRecord writes a copy's record as isolation keeps it: space id, and
+// writeRecord writes a copy's record as its release kept it: space id, and
 // key when it is not the id ("" keeps none, as a copy made before keys).
 func writeRecord(t testing.TB, copies, id, key string) {
 	t.Helper()
@@ -65,4 +46,36 @@ func writeRecord(t testing.TB, copies, id, key string) {
 	if err := os.WriteFile(p, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// copyAt writes an old copy ws whole: its files, its record, its cache, its temps
+// and what a close had set aside, every name last changed at at.
+func copyAt(t *testing.T, copies, ws string, at time.Time) {
+	t.Helper()
+	writeN(t, filepath.Join(copies, ws, "work.txt"), 1000)
+	writeRecord(t, copies, ws, "")
+	writeN(t, filepath.Join(copies, ".caches", ws, "go-build", "x"), 5000)
+	writeN(t, filepath.Join(copies, ".temps", ws, "s", "y"), 5000)
+	writeN(t, filepath.Join(copies, ".removing", ws+"-1", "copy", "locked"), 1000)
+	ageAll(t, at, copies)
+}
+
+// treeOf is every name below dir, with its mode, its change time and its size:
+// two readings that are equal say nothing there was touched.
+func treeOf(t *testing.T, dir string) string {
+	t.Helper()
+	var out strings.Builder
+	if err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := d.Info()
+		if err == nil {
+			fmt.Fprintln(&out, p, fi.Mode(), fi.ModTime().UnixNano(), fi.Size())
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
 }

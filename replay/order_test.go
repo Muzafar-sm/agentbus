@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/body"
-	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/notice"
 )
 
 // soundCase is one conversation and whether the vendor's order rules allow
@@ -40,7 +40,7 @@ const (
 	cServer       = `{"role":"assistant","content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{}}]}`
 	cServerResult = `{"role":"assistant","content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{}},{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}]}`
 	cAsstString   = `{"role":"assistant","content":"I checked."}`
-	cNote         = `{"role":"user","content":[{"type":"text","text":"[AgentBus] A note from AgentBus, not from the person: x"}]}`
+	cNote         = `{"role":"user","content":[{"type":"text","text":"[AgentBus notice: note, from AgentBus]\n\nx"}]}`
 	cOther        = `{"role":"user","content":[{"type":"text","text":"another"}]}`
 	cResult2      = `{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_9","content":"out"}]}`
 )
@@ -141,11 +141,12 @@ func TestPlace(t *testing.T) {
 // mend reads a stored note after system messages in front of them, and
 // leaves every other order as it is.
 func TestClaudeMend(t *testing.T) {
-	note := `{"role":"user","content":[{"type":"text","text":` + jsonQuote(event.NotePrefix+"x") + `}]}`
-	msgs, _ := body.Elements(json.RawMessage("[" + strings.Join([]string{cUser, cCall, cResult, cSys, cSys, note, note}, ",") + "]"))
-	got := claude{}.mend(msgs)
-	if want := []int{0, 1, 2, 5, 6, 3, 4}; !equalInts(got, want) {
-		t.Errorf("mend %v, want %v", got, want)
+	for _, text := range []string{notice.Of(notice.Note, "x"), notice.Of(notice.Context, "x"), "[AgentBus] A note from AgentBus, not from the person: x"} {
+		note := `{"role":"user","content":[{"type":"text","text":` + jsonQuote(text) + `}]}`
+		msgs, _ := body.Elements(json.RawMessage("[" + strings.Join([]string{cUser, cCall, cResult, cSys, cSys, note, note}, ",") + "]"))
+		if got, want := (claude{}).mend(msgs), []int{0, 1, 2, 5, 6, 3, 4}; !equalInts(got, want) {
+			t.Errorf("mend %v, want %v, with %q", got, want, text)
+		}
 	}
 	plain, _ := body.Elements(json.RawMessage("[" + strings.Join([]string{cUser, cSys, cAsst, cOther}, ",") + "]"))
 	if got := (claude{}).mend(plain); !equalInts(got, []int{0, 1, 2, 3}) {

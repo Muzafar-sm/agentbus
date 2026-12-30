@@ -16,8 +16,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/staysup/agentbus/testwait"
 	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 // stubLib is a stand-in for srt's library: it records the settings it was

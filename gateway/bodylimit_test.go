@@ -2,7 +2,7 @@ package gateway
 
 import (
 	"bufio"
-	"context"
+
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 )
 
 // repeatReader streams n copies of b without holding them, so a test does not
@@ -208,8 +209,7 @@ func TestReadBoundedCutsAtTheBound(t *testing.T) {
 
 // TestGuardDoesNotParseAFrameCutAtTheBound: a frame the size check rejected is
 // not evidence, even when the bytes before the cut include a terminal event.
-// Parsing it would mark the reply complete and start an approval for a reply
-// the agent never gets whole.
+// Nothing of it is passed on.
 func TestGuardDoesNotParseAFrameCutAtTheBound(t *testing.T) {
 	src := io.MultiReader(
 		strings.NewReader(`data: {"type":"message_stop"}`+"\n"),
@@ -218,8 +218,8 @@ func TestGuardDoesNotParseAFrameCutAtTheBound(t *testing.T) {
 	b := &guardBody{g: &Gateway{}, br: bufio.NewReaderSize(src, 64<<10)}
 	b.step()
 
-	if b.complete {
-		t.Error("a frame cut at the bound was parsed as the reply's terminal event")
+	if b.out.Len() != 0 || len(b.held) != 0 {
+		t.Errorf("a frame cut at the bound was passed on: %d bytes, %d held", b.out.Len(), len(b.held))
 	}
 	if b.err != errTooLarge {
 		t.Errorf("step error %v; want %v", b.err, errTooLarge)
@@ -268,7 +268,7 @@ func TestGuardBoundsAnUnfinishedToolInput(t *testing.T) {
 		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"Bash\",\"input\":{}}}\n\n"
 	src := &repeatFrames{prefix: []byte(prefix), frame: []byte(frame)}
 	g := New(nil, anthropic.Adapter{}, &event.Memory{})
-	body := g.guardReply(context.Background(), &exchange{id: "x-1", session: "s1", turn: "t_1"}, Rules{Forbid: []string{"git push"}}, nil, io.NopCloser(src), nil)
+	body := g.guardReply(&exchange{id: "x-1", session: "s1", turn: "t_1", replaced: replacedHere}, io.NopCloser(src), nil)
 
 	var got int
 	var err error
@@ -302,7 +302,7 @@ func TestGuardOverflowEndsTheCallEvenAtEOF(t *testing.T) {
 		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"Bash\",\"input\":{}}}\n\n" +
 		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"" + partial + "\"}}\n" // no blank line: EOF ends it
 	g := New(nil, anthropic.Adapter{}, &event.Memory{})
-	b := g.guardReply(context.Background(), &exchange{id: "x-1", session: "s1", turn: "t_1"}, Rules{Forbid: []string{"git push"}}, nil, io.NopCloser(strings.NewReader(stream)), nil)
+	b := g.guardReply(&exchange{id: "x-1", session: "s1", turn: "t_1", replaced: replacedHere}, io.NopCloser(strings.NewReader(stream)), nil)
 	if _, err := io.ReadAll(b); err != errTooLarge {
 		t.Fatalf("the reply ended with %v; want %v", err, errTooLarge)
 	}
@@ -321,7 +321,7 @@ func TestGuardRetainedIsReleasedWhenACallCloses(t *testing.T) {
 		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
 		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 	g := New(nil, anthropic.Adapter{}, &event.Memory{})
-	body := g.guardReply(context.Background(), &exchange{id: "x-1", session: "s1", turn: "t_1"}, Rules{Forbid: []string{"git push"}}, nil, io.NopCloser(strings.NewReader(stream)), nil)
+	body := g.guardReply(&exchange{id: "x-1", session: "s1", turn: "t_1", replaced: replacedHere}, io.NopCloser(strings.NewReader(stream)), nil)
 	io.ReadAll(body)
 	b := body.(*guardBody)
 	if b.err != io.EOF {
@@ -412,7 +412,7 @@ func TestGuardRetentionOverflowFailsTheCallNotRecordedWhole(t *testing.T) {
 	u, _ := url.Parse(upstream.URL)
 	mem := &event.Memory{}
 	g := New(u, anthropic.Adapter{}, mem)
-	g.SetGuard(guardFunc(func(string, string) []string { return []string{"git push"} }))
+	g.SetGuard(guardFunc(func(string, string) []harness.Replacement { return replacedHere }))
 	srv := httptest.NewServer(g)
 	defer func() { srv.Close(); g.Close() }()
 
@@ -451,7 +451,7 @@ func TestGuardRetentionOverflowFailsTheCallNotRecordedWhole(t *testing.T) {
 func TestGuardDoesNotForwardAnUnstreamedReplyCutAtTheBound(t *testing.T) {
 	src := io.MultiReader(strings.NewReader("{"), &repeatReader{b: 'a', n: maxDecoded})
 	g := New(nil, anthropic.Adapter{}, &event.Memory{})
-	body := g.guardReply(context.Background(), &exchange{id: "x-1", session: "s1", turn: "t_1"}, Rules{Forbid: []string{"git push"}}, nil, io.NopCloser(src), nil)
+	body := g.guardReply(&exchange{id: "x-1", session: "s1", turn: "t_1", replaced: replacedHere}, io.NopCloser(src), nil)
 
 	got, err := io.ReadAll(body)
 	if err != errTooLarge {

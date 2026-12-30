@@ -329,6 +329,7 @@ type usage struct {
 	// is no charge reported.
 	CostTicks *int64 `json:"cost_in_usd_ticks"`
 	unknown   []event.Unexpected
+	unread    adapter.Unread
 }
 
 // charge is the vendor's own charge for the call in US dollars, or nil when
@@ -345,16 +346,12 @@ func (u *usage) charge() (usd *float64, partial bool) {
 	return nil, false
 }
 
-// UnmarshalJSON reads usage and notes any field name the known lists do not
-// hold, at the top and in the details objects.
+// UnmarshalJSON reads usage (adapter.ReadUsage) and notes any field name the
+// known lists do not hold, at the top and in the details objects.
 func (u *usage) UnmarshalJSON(b []byte) error {
-	type plain usage
-	var p plain
-	if err := json.Unmarshal(b, &p); err != nil {
-		return err
-	}
-	*u = usage(p)
-	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, nil)
+	*u = usage{}
+	u.unread = adapter.ReadUsage(b, u)
+	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, u.unread.Reports("usage"))
 	var raw struct {
 		In  json.RawMessage `json:"prompt_tokens_details"`
 		Out json.RawMessage `json:"completion_tokens_details"`
@@ -415,6 +412,9 @@ func checkName(u *adapter.Unknowns, known adapter.Set, where, name string) {
 
 // parsed is what a reply comes to, whole or rebuilt from a stream.
 type parsed struct {
+	// fault is the stream event that carried the vendor's error, or nil
+	// (adapter.Fault).
+	fault       []byte
 	model       string
 	text        string
 	refusal     string
@@ -469,7 +469,9 @@ func errorText(body []byte) string {
 
 func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]event.Event, error) {
 	if status != 200 {
-		return []event.Event{{Kind: event.ModelResponded, Status: status, Error: errorText(body)}}, nil
+		ev := event.Event{Kind: event.ModelResponded, Status: status, Error: errorText(body)}
+		adapter.Fault(&ev, body)
+		return []event.Event{ev}, nil
 	}
 	if isStream(contentType, body) {
 		return readStream(body)
@@ -527,6 +529,9 @@ func fromReply(r parsed, problem string, u *adapter.Unknowns) []event.Event {
 		Status:     200,
 		Error:      problem,
 	}
+	if r.fault != nil {
+		adapter.Fault(&resp, r.fault)
+	}
 	if r.refusal != "" && resp.Text == "" {
 		resp.Text = r.refusal
 	}
@@ -544,6 +549,11 @@ func fromReply(r parsed, problem string, u *adapter.Unknowns) []event.Event {
 			ServiceTier:         r.serviceTier,
 		}
 		resp.Usage.CostUSD, resp.Usage.CostPartial = x.charge()
+		resp.Usage = x.unread.Mark(resp.Usage, adapter.Counts{
+			Prompt: x.PromptTokens, PromptAt: "prompt_tokens",
+			CachedAt: []string{"prompt_tokens_details.cached_tokens", "prompt_tokens_details.cache_write_tokens"},
+			OutputAt: []string{"completion_tokens"},
+		})
 		for _, x := range x.unknown {
 			u.Admit(x)
 		}
@@ -654,6 +664,7 @@ func readStream(body []byte) ([]event.Event, error) {
 		}
 		if len(ch.Error) > 0 && string(ch.Error) != "null" {
 			streamErr = errorText([]byte(`{"error":` + string(ch.Error) + `}`))
+			r.fault = []byte(data)
 			if streamErr == "" {
 				streamErr = "the stream reported an error"
 			}

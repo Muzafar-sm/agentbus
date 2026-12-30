@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/logfile"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -32,13 +34,34 @@ func TestRetireNamesTheNewBuildWhileControlStillReadsAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lg.Close()
-	s := &service{log: lg}
-	c := config{home: home, builtin: &builtinRunner{build: "old", process: true}}
 	retire := make(chan struct{})
 	none := func() int { return 0 }
-	away := func() time.Duration { return time.Second }
-	go s.watchRetire(c, none, none, away, retire)
+	s := &service{log: lg, retire: retire, giveUp: make(chan struct{}), busy: none}
+	c := config{home: home, builtin: &builtinRunner{build: "old", process: true}}
+	// Away for a second, then for a whole lease.
+	var gone, asked atomic.Int64
+	gone.Store(int64(time.Second))
+	away := func() time.Duration { asked.Add(1); return time.Duration(gone.Load()) }
+	go s.watchRetire(c, none, away)
 	testwait.Recv2(t, "the runner retires", retire)
+	// Retired, it gives up on control only once a whole lease went by with no
+	// answer (Codex on #845: a control that stopped after the runner retired
+	// was never noticed, and the runner stayed for good).
+	was := asked.Load()
+	gaveUp := func() bool {
+		select {
+		case <-s.giveUp:
+			return true
+		default:
+			return false
+		}
+	}
+	testwait.Until(t, "two more looks at control", func() bool { return asked.Load() > was+2 || gaveUp() })
+	if gaveUp() {
+		t.Fatal("the retired runner gave up on a control away for a second")
+	}
+	gone.Store(int64(jobs.Lease))
+	testwait.Recv2(t, "the retired runner gives up", s.giveUp)
 	b, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)

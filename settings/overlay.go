@@ -1,7 +1,7 @@
 package settings
 
 // A policy in the settings database is an overlay: only the keys the person
-// changed from the defaults, by dotted name (limits.max_cost_usd_per_tree). The policy
+// changed from the defaults, by dotted name (context.history_budget). The policy
 // a turn runs under is the defaults of the database's version with the
 // overlay on top.
 
@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"sort"
 	"strings"
 )
 
@@ -72,18 +71,6 @@ func (f flat) policy() (Policy, error) {
 	return p, nil
 }
 
-// overlayOf is what p changes from base: the keys whose value differs.
-func overlayOf(base, p Policy) flat {
-	b, q := flatten(base), flatten(p)
-	out := flat{}
-	for k, v := range q {
-		if !bytes.Equal(b[k], v) {
-			out[k] = v
-		}
-	}
-	return out
-}
-
 // applyOverlay is base with o on top. Keys base does not have are ignored.
 func applyOverlay(base Policy, o flat) (Policy, error) {
 	f := flatten(base)
@@ -93,19 +80,6 @@ func applyOverlay(base Policy, o flat) (Policy, error) {
 		}
 	}
 	return f.policy()
-}
-
-// changedKeys are the keys whose value differs between a and b, sorted.
-func changedKeys(a, b Policy) []string {
-	fa, fb := flatten(a), flatten(b)
-	var out []string
-	for k, v := range fb {
-		if !bytes.Equal(fa[k], v) {
-			out = append(out, k)
-		}
-	}
-	sort.Strings(out)
-	return out
 }
 
 // policyVersion names the policy p, for an ETag.

@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/url"
@@ -14,11 +13,11 @@ import (
 
 // streamGuard builds the guard of a streamed Anthropic reply, so a test feeds
 // it frames one by one, as the reply arrives.
-func streamGuard(t *testing.T, rules Rules) *guardBody {
+func streamGuard(t *testing.T) *guardBody {
 	t.Helper()
 	g := New(&url.URL{}, anthropic.Adapter{}, &event.Memory{})
-	return g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1"},
-		rules, nil, io.NopCloser(strings.NewReader("")), func(error) {}).(*guardBody)
+	return g.guardReply(&exchange{id: "x1", session: "s1", turn: "t_1", replaced: replacedHere},
+		io.NopCloser(strings.NewReader("")), func(error) {}).(*guardBody)
 }
 
 // toolUse feeds one streamed tool_use block at index 1: its
@@ -43,43 +42,29 @@ func toolUse(t *testing.T, b *guardBody, name string, start any, deltas ...strin
 }
 
 // A streamed tool_use may carry its input in its input_json_delta frames, whole
-// in its content_block_start, or in both. The command guard decides every
-// input present, so a forbidden command is refused whichever one the client
-// runs; a command no rule names still runs. adapter/anthropic's Build keeps a
-// start input the same way (TestBuildKeepsStartInputWhenDeltaEmpty).
-func TestStreamedCommandInputInBlockStart(t *testing.T) {
-	forbid := Rules{Unlisted: Allow, Forbid: []string{"rm"}}
-	rm := map[string]any{"command": "rm -rf build"}
-	whole, _ := json.Marshal(rm)
-
-	// In deltas (the control).
-	b := streamGuard(t, forbid)
-	toolUse(t, b, "Bash", map[string]any{}, string(whole))
-	if _, ok := b.refused["1"]; !ok {
-		t.Error("a forbidden command in deltas was not refused")
-	}
-	// Whole in content_block_start, no delta.
-	b = streamGuard(t, forbid)
-	toolUse(t, b, "Bash", rm)
-	if _, ok := b.refused["1"]; !ok {
-		t.Error("a forbidden command in content_block_start was not refused")
-	}
-	// In content_block_start, with an empty {} delta: both inputs decided.
-	b = streamGuard(t, forbid)
-	toolUse(t, b, "Bash", rm, "{}")
-	if _, ok := b.refused["1"]; !ok {
-		t.Error("a forbidden command in content_block_start with an empty delta was not refused")
-	}
-	// A forbidden content_block_start and a benign delta: both decided, refused.
-	b = streamGuard(t, forbid)
-	toolUse(t, b, "Bash", rm, `{"command":"ls"}`)
-	if _, ok := b.refused["1"]; !ok {
-		t.Error("a forbidden content_block_start with a benign delta was not refused")
-	}
-	// A command no rule names runs.
-	b = streamGuard(t, forbid)
-	toolUse(t, b, "Bash", map[string]any{"command": "ls build"})
-	if _, ok := b.refused["1"]; ok {
-		t.Error("a command no rule names was refused")
+// in its content_block_start, or in both. The guard reads every input present,
+// so a call in a replaced mode is refused whichever one the client runs; a
+// plain call still runs. adapter/anthropic's Build keeps a start input the same
+// way (TestBuildKeepsStartInputWhenDeltaEmpty).
+func TestStreamedInputInBlockStart(t *testing.T) {
+	bg := map[string]any{"command": "make", "run_in_background": true}
+	whole, _ := json.Marshal(bg)
+	for _, tc := range []struct {
+		name    string
+		start   any
+		deltas  []string
+		refused bool
+	}{
+		{"in deltas", map[string]any{}, []string{string(whole)}, true},
+		{"in content_block_start", bg, nil, true},
+		{"in content_block_start, with an empty delta", bg, []string{"{}"}, true},
+		{"in content_block_start, with a plain delta", bg, []string{`{"command":"ls"}`}, true},
+		{"a plain call", map[string]any{"command": "ls build"}, nil, false},
+	} {
+		b := streamGuard(t)
+		toolUse(t, b, "Bash", tc.start, tc.deltas...)
+		if _, ok := b.refused["1"]; ok != tc.refused {
+			t.Errorf("%s: refused %v, want %v", tc.name, ok, tc.refused)
+		}
 	}
 }

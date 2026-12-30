@@ -14,6 +14,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -34,13 +35,13 @@ func TestTypedFolderOnServer(t *testing.T) {
 	// key the outcome.
 	post := func(path string) (int, string) {
 		var e struct{ Error string }
-		code, _ := c.postWorkspace(map[string]any{"folder": path, "mode": "copy"}, &e)
+		code, _ := c.postWorkspace(map[string]any{"folder": path, "mode": "direct"}, &e)
 		return code, e.Error
 	}
 
 	// No machine yet: nothing can check the folder.
 	var e struct{ Error string }
-	if code, _ := c.call("POST", "/api/v0/workspaces", map[string]any{"folder": folder, "mode": "copy"}, &e); code != http.StatusServiceUnavailable || !strings.HasPrefix(e.Error, "no machine is online") {
+	if code, _ := c.call("POST", "/api/v0/workspaces", map[string]any{"folder": folder, "mode": "direct"}, &e); code != http.StatusServiceUnavailable || !strings.HasPrefix(e.Error, "no machine is online") {
 		t.Fatalf("with no machine: %d %q", code, e.Error)
 	}
 
@@ -74,12 +75,16 @@ func TestTypedFolderOnServer(t *testing.T) {
 	}
 	// A machine named that is not online.
 	if code, _ := c.call("POST", "/api/v0/workspaces", map[string]any{"folder": folder,
-		"machine": "con_0123456789abcdef", "mode": "copy"}, nil); code != http.StatusServiceUnavailable {
+		"machine": "con_0123456789abcdef", "mode": "direct"}, nil); code != http.StatusServiceUnavailable {
 		t.Fatalf("an unknown machine: %d", code)
 	}
 
-	// The whole flow, by the typed path: copies, diffs and applies.
-	filesFlow(t, c, folder, map[string]any{"folder": folder, "isolate": true})
+	// A turn by the typed path, in the folder itself (Copy is retired, so no
+	// copy is made of it): it runs on the machine that checked the folder.
+	c.turn(map[string]any{"folder": folder, "agent": "claude", "prompt": "p1"})
+	if got := fileText(t, filepath.Join(folder, "new.txt")); got != "p1\n" {
+		t.Fatalf("the turn by the typed path did not run in the folder: new.txt %q", got)
+	}
 
 	// Listed from now on, with the machine that holds it; the missing and
 	// refused paths were never registered.
@@ -97,7 +102,7 @@ func TestTypedFolderOnServer(t *testing.T) {
 	// A retry with the same idempotency key gets the same turn, without the
 	// folder being checked again: here it has moved away since. The turn names
 	// its session; the retry is the same turn in it.
-	sess := c.newWorkspaceSession(map[string]any{"folder": folder, "isolate": true})
+	sess := c.newWorkspaceSession(map[string]any{"folder": folder})
 	retry := map[string]any{"session": sess, "agent": "claude", "prompt": "again", "idempotency_key": "typed-1"}
 	first := c.turn(retry)
 	if err := os.Rename(folder, folder+".moved"); err != nil {
@@ -131,7 +136,7 @@ func TestTypedFolderOnServer(t *testing.T) {
 		return code == http.StatusBadRequest && strings.HasPrefix(msg, "2 machines are online: ") && strings.Contains(msg, "run2 (con_") &&
 			strings.HasSuffix(msg, "; pass machine to say which one holds the folder")
 	})
-	named := c.turn(map[string]any{"agent": "claude", "folder": folder, "prompt": "named", "isolate": true,
+	named := c.turn(map[string]any{"agent": "claude", "folder": folder, "prompt": "named",
 		"machine": fs.Folders[0].Machine})
 	if named.Turn == "" {
 		t.Fatal("a turn naming its machine did not start")
@@ -141,7 +146,7 @@ func TestTypedFolderOnServer(t *testing.T) {
 	// reference, and no file of the queue holds it.
 	_ = sp.cmd.Process.Signal(syscall.SIGTERM)
 	<-sp.done
-	q, err := queue.Open(filepath.Join(serverHome, "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := queuetest.Open(filepath.Join(serverHome, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,6 +183,11 @@ func TestTypedFolderOnServer(t *testing.T) {
 		if err := json.Unmarshal(r.Data, &e); err != nil {
 			t.Fatal(err)
 		}
+		// The record keeps no path but the text a turn was given: a turn in
+		// the folder itself (Copy is retired) is told where it works.
+		if e.Kind != event.ContextAdded && strings.Contains(string(r.Data), folder) {
+			t.Errorf("the record's %s holds the folder's path", e.Kind)
+		}
 		if e.Kind == event.FolderRegistered {
 			reg = append(reg, e)
 		}
@@ -196,7 +206,7 @@ func TestTypedFolderOnServer(t *testing.T) {
 	if len(files) == 0 || len(records) == 0 {
 		t.Fatalf("no queue or record file: %v %v", files, records)
 	}
-	for _, f := range append(files, records...) {
+	for _, f := range files {
 		if b, err := os.ReadFile(f); err == nil && strings.Contains(string(b), folder) {
 			t.Errorf("%s holds the folder's path", filepath.Base(f))
 		}

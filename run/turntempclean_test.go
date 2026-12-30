@@ -2,7 +2,6 @@ package run
 
 import (
 	"errors"
-	"github.com/staysup/agentbus/store"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/staysup/agentbus/store"
 )
 
 // ownTestFolder is a new folder of the test's, 0700.
@@ -636,12 +637,22 @@ func TestClearCountsOnlyWhatWent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(left, "locked", "inner", "f"), make([]byte, 5000), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A folder no handle opens (no read or search mode): left, never
-	// changed by name.
-	if err := os.Chmod(filepath.Join(left, "locked"), 0o000); err != nil {
+	// A folder that cannot be emptied at once, and whose parent is made
+	// read-only again while the clear opens it up.
+	if err := os.Chmod(filepath.Join(left, "locked"), 0o500); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Join(left, "locked"), 0o700) })
+	was := removeStep
+	removeStep = func(name string) {
+		if name == "inner" {
+			_ = os.Chmod(left, 0o500)
+		}
+	}
+	t.Cleanup(func() {
+		removeStep = was
+		_ = os.Chmod(left, 0o700)
+		_ = os.Chmod(filepath.Join(left, "locked"), 0o700)
+	})
 	n := e.ClearIdleTemps(func(fi fs.FileInfo) (int64, bool) { return 1, true })
 	if _, err := os.Lstat(left); err != nil {
 		t.Fatalf("the folder went: %v; the test needs one that cannot", err)

@@ -15,6 +15,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/settings"
 )
 
 // agentFields are what an agent package's spec may set. key_env is left to
@@ -84,6 +85,14 @@ func checkAgent(p Package) *Refusal {
 			}
 		}
 	}
+	// An optional input with no default may leave its field out, which a
+	// create refuses for these.
+	for _, k := range []string{"name", "harness", "access", "mode"} {
+		in, ok := bound[k]
+		if ok && p.Inputs.Properties[in].Default == nil && !contains(p.Inputs.Required, in) {
+			return refuse("inputs.properties."+in, "fills spec.%s, which a create needs: list it in inputs.required, or give it a default", k)
+		}
+	}
 	return checkChoices(p, bound)
 }
 
@@ -104,7 +113,7 @@ func checkChoices(p Package, bound map[string]string) *Refusal {
 	for _, name := range names {
 		i := p.Inputs.Properties[name]
 		if i.Default != nil {
-			works[name] = *i.Default
+			works[name] = i.Default.(string)
 		}
 		if i.Enum == nil {
 			continue
@@ -221,7 +230,10 @@ func sample(p Package, bound, choice map[string]string) agents.Fields {
 	}
 	fill("name", "Example")
 	fill("description", "Example.")
-	fill("mode", agents.DefaultMode)
+	// Direct, a mode a create saves: a package's mode input with no default
+	// is filled by the caller, or the create is refused with the words
+	// (agents.PackageNoMode).
+	fill("mode", settings.ModeDirect)
 	fill("model", "example-model")
 	// A harness that offers the access, and an access the harness offers.
 	// None offers a literal access that names no access: the first harness
@@ -325,7 +337,7 @@ func FillAgent(p Package, with map[string]json.RawMessage) (Filled, *Refusal) {
 		}
 		for name, i := range p.Inputs.Properties {
 			if _, given := vals[name]; !given && i.Default != nil {
-				vals[name] = *i.Default
+				vals[name] = i.Default.(string)
 			}
 		}
 	}

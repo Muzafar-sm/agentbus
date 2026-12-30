@@ -40,7 +40,7 @@ func toolsListedOf(t *testing.T, e *env, session string) []event.Event {
 func TestToolsListedOncePerTurn(t *testing.T) {
 	t.Parallel()
 	const claudeTok, otherTok = "turn-tok-claude-0123456789abcdef", "turn-tok-other-0123456789abcdef"
-	e := mcpEnvGrants(t, true, map[string]run.Grant{
+	e := mcpEnvGrants(t, map[string]run.Grant{
 		claudeTok: {Session: "s1", Turn: "t_1", Root: "s1", Harness: "claude"},
 		otherTok:  {Session: "s1", Turn: "t_2", Root: "s1", Harness: "claude"},
 	})
@@ -95,7 +95,7 @@ func TestToolsListedNotForTheMainToken(t *testing.T) {
 func TestToolsListedHarnessFromTheSession(t *testing.T) {
 	t.Parallel()
 	const tok = "turn-tok-next-0123456789abcdef"
-	e := mcpEnvGrants(t, true, map[string]run.Grant{tok: {Session: "s2", Turn: "t_9", Root: "s2"}})
+	e := mcpEnvGrants(t, map[string]run.Grant{tok: {Session: "s2", Turn: "t_9", Root: "s2"}})
 	if _, _, err := e.store.Append(event.Event{ID: "evt_open", Kind: event.RunStarted, Time: time.Now().UTC(),
 		Session: "s2", Turn: "t_8", Hold: "h1", Harness: "codex"}); err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestToolsListedHarnessFromTheSession(t *testing.T) {
 
 	// The same session on claude, by the latest agent: its tools hidden.
 	const tok2 = "turn-tok-next2-0123456789abcdef"
-	e2 := mcpEnvGrants(t, true, map[string]run.Grant{tok2: {Session: "s3", Turn: "t_2", Root: "s3"}})
+	e2 := mcpEnvGrants(t, map[string]run.Grant{tok2: {Session: "s3", Turn: "t_2", Root: "s3"}})
 	for i, h := range []string{"codex", "claude"} {
 		if _, _, err := e2.store.Append(event.Event{ID: "evt_o" + h, Kind: event.RunStarted, Time: time.Now().UTC(),
 			Session: "s3", Turn: "t_" + string(rune('a'+i)), Hold: "h" + h, Harness: h}); err != nil {

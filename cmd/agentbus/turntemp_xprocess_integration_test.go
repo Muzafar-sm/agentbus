@@ -85,7 +85,7 @@ func TestXProcTurnTempsOfARunner(t *testing.T) {
 	}
 
 	waitWallReport(t, x, "far")
-	code, st := x.startTurnX(map[string]any{"folder": folder, "agent": "claude", "prompt": "bind", "mode": "copy"})
+	code, st := x.startTurnX(map[string]any{"folder": folder, "agent": "claude", "prompt": "bind", "mode": "direct"})
 	if code/100 != 2 {
 		t.Fatalf("the turn: %d %+v", code, st)
 	}
@@ -94,7 +94,7 @@ func TestXProcTurnTempsOfARunner(t *testing.T) {
 	// short root to give (engine.TurnTempRoot): the bind is not checked
 	// there.
 	if real, err := filepath.EvalSymlinks(filepath.Dir(mine)); err == nil && len(real)+1+8+1+8+1+len(fakeSocketName) <= 103 {
-		if !turnChanged(t, x, st.Turn, "bound.txt", "ok") {
+		if b, err := os.ReadFile(filepath.Join(folder, "bound.txt")); err != nil || string(b) != "ok" {
 			t.Errorf("the walled turn could not bind a socket in its TMPDIR, in %s", mine)
 		}
 	} else {

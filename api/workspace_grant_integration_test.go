@@ -16,18 +16,15 @@ import (
 )
 
 // An agent's turn token makes a workspace within its own authority (0.6.6, his
-// call 2026-11-24): a copy, never direct; on its own machine; a Direct agent of
-// any folder there, a Copy agent only of the folders its own workspace holds,
-// named by folder_ref. Its session then opens sessions and runs turns there,
-// reads it, registers an on for its turn, and applies it when that adds no
-// power (its own workspace is Direct) or the person's switch says so.
+// call 2026-11-24): on its own machine, an agent in a folder one of any folder
+// there, and an agent in a scratch none. Copy is retired (0.7.7): no token makes
+// a copy. A Direct agent's direct
+// workspace is recorded with its maker, and its session runs turns there.
 func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), "permissions.toml")
-	os.WriteFile(perm, nil, 0o600) // Agents may apply: off
-	e, dir := askEnvWith(t, perm)
+	e, dir := askEnv(t)
 	defer func() {
-		for _, p := range []string{"direct", "copy", "builder", "nested", "copybuilder", "sibling", "copy2", "copybuilder2"} {
+		for _, p := range []string{"direct", "scratch", "builder"} {
 			release(dir, p)
 		}
 	}()
@@ -36,23 +33,21 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 	ref1, _ := e.folderRef(t, f1)
 	ref2, _ := e.folderRef(t, f2)
 
-	mustWS := func(tok, body string) store.Workspace {
-		t.Helper()
-		code, out := asUntilMade(t, e, tok, body)
-		if code != 201 {
-			t.Fatalf("make workspace %s: %d %s", body, code, out)
-		}
-		var w store.Workspace
-		if json.Unmarshal([]byte(out), &w) != nil || !w.Sandbox {
-			t.Fatalf("workspace %s: %s", body, out)
-		}
-		return w
-	}
 	refused := func(tok, method, path, body, want string) {
 		t.Helper()
 		code, out := as(t, e, tok, method, path, body)
 		if code != 403 || !strings.Contains(out, want) {
 			t.Fatalf("%s %s %s: %d %s, want 403 %q", method, path, body, code, out, want)
+		}
+	}
+	gone := func(tok, body string) {
+		t.Helper()
+		before, _ := e.store.Workspaces()
+		if code, out := as(t, e, tok, "POST", "/api/v0/workspaces", body); code != 400 {
+			t.Fatalf("a copy workspace %s: %d %s, want 400", body, code, out)
+		}
+		if after, _ := e.store.Workspaces(); len(after) != len(before) {
+			t.Fatalf("a refused workspace %s was recorded", body)
 		}
 	}
 	session := func(tok, ws string) string {
@@ -67,123 +62,71 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 		}
 		return sc.Session
 	}
-	start := func(tok, sess, prompt string) Started {
-		t.Helper()
-		code, out := as(t, e, tok, "POST", "/api/v0/turns", `{"session":"`+sess+`","agent":"claude","prompt":"`+prompt+`"}`)
-		if code != 202 {
-			t.Fatalf("start %s: %d %s", prompt, code, out)
-		}
-		var s Started
-		if err := json.Unmarshal([]byte(out), &s); err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
 
-	// A Direct agent: it has no wall, so a copy of any folder of its machine
-	// adds no power.
-	parent := e.firstTurn(t, f1, "claude", "direct", false)
+	// A Direct agent: no copy, by default or named; a Direct workspace of any
+	// folder of its machine, which records its maker; another machine passes
+	// its door, and what follows is the route's (that machine is offline).
+	parent := e.firstTurn(t, f1, "claude", "direct")
 	dtok := tokenOf(t, dir, "direct")
-	w := mustWS(dtok, `{"folder":"`+f2+`"}`)
-	if len(w.Folders) != 1 || w.Folders[0].FolderRef != ref2 {
-		t.Fatalf("direct agent's workspace: %+v", w)
+	gone(dtok, `{"folder":"`+f2+`"}`)
+	gone(dtok, `{"folder_ref":"`+ref2+`","mode":"copy"}`)
+	code, out := asUntilMade(t, e, dtok, `{"folder":"`+f2+`","mode":"direct"}`)
+	var w store.Workspace
+	if code != 201 || json.Unmarshal([]byte(out), &w) != nil || w.Mode != store.ModeDirect || len(w.Folders) != 1 || w.Folders[0].FolderRef != ref2 {
+		t.Fatalf("a Direct agent's Direct workspace: %d %s", code, out)
 	}
 	if maker, err := e.store.WorkspaceMaker(ids.WorkspaceID(w.ID)); err != nil || maker == "" {
 		t.Fatalf("the workspace's maker is not recorded: %q %v", maker, err)
 	}
-	// A Direct workspace of its machine is in its reach too (O2.3).
-	if code, out := asUntilMade(t, e, dtok, `{"folder":"`+f2+`","mode":"direct"}`); code != 201 || !strings.Contains(out, `"sandbox":false`) {
-		t.Fatalf("a Direct agent's Direct workspace: %d %s", code, out)
-	}
-	// A Direct agent acts as its owner on every machine (his call,
-	// 2026-12-10): another machine passes its door, and what follows is the
-	// route's (that machine is offline here).
-	if code, out := as(t, e, dtok, "POST", "/api/v0/workspaces", `{"folder":"`+f2+`","machine":"con_0000000000000000"}`); code != 503 {
+	if code, out := as(t, e, dtok, "POST", "/api/v0/workspaces", `{"folder":"`+f2+`","machine":"con_0000000000000000","mode":"direct"}`); code != 503 {
 		t.Fatalf("a Direct agent's workspace on another machine: %d %s, want 503 (offline), not refused", code, out)
 	}
-	builder := start(dtok, session(dtok, w.ID), "builder")
-	if pwd := pwdOf(t, dir, "builder"); pwd == f2 {
-		t.Fatalf("the builder runs in the folder itself, not a copy: %s", pwd)
+	code, out = as(t, e, dtok, "POST", "/api/v0/turns", `{"session":"`+session(dtok, w.ID)+`","agent":"claude","prompt":"builder"}`)
+	if code != 202 {
+		t.Fatalf("start builder: %d %s", code, out)
 	}
-	// It hears back only if it chooses: an on over the session it started.
-	if code, out := as(t, e, dtok, "POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"`+builder.Session+`"}}`); code != 201 {
-		t.Fatalf("on over the builder's session: %d %s", code, out)
+	if pwd := pwdOf(t, dir, "builder"); !sameFolder(pwd, f2) {
+		t.Fatalf("the builder runs in %s, want the folder itself %s", pwd, f2)
 	}
-	if code, out := as(t, e, dtok, "GET", "/api/v0/workspaces/"+w.ID, ""); code != 200 {
-		t.Fatalf("read the made workspace: %d %s", code, out)
+	if code, out := as(t, e, dtok, "GET", "/api/v0/sessions/"+parent.Session+"/events", ""); code != 200 {
+		t.Fatalf("the maker reads its own session: %d %s", code, out)
 	}
-	// Apply adds no power for a Direct maker: allowed with the switch off.
-	// The door (authority.go) lets it through, so the answer is the apply's
-	// own: the builder, the workspace's one turn, still runs (it is released
-	// at the end), so its changes are not ready yet (409), never 403.
-	if code, out := as(t, e, dtok, "POST", "/api/v0/workspaces/"+w.ID+"/apply", "{}"); code != 409 || !strings.Contains(out, applyTurnNotEnded) {
-		t.Fatalf("a Direct agent's apply of a workspace it made: %d %s, want 409 not ready", code, out)
-	}
-	// The maker reaches what it made: the builder's session and turn.
-	if code, out := as(t, e, dtok, "GET", "/api/v0/sessions/"+builder.Session+"/events", ""); code != 200 {
-		t.Fatalf("the maker reads its builder's session: %d %s", code, out)
-	}
-	// The builder, walled to its copy of f2, does not reach back into f1's
-	// sessions of the same request tree: not their history, not their turns
-	// (review 2026-11-24, P1).
-	sibling := ask(t, e, dtok, `{"agent":"claude","prompt":"sibling"}`)
-	btok := tokenOf(t, dir, "builder")
-	for _, c := range [][3]string{
-		{"GET", "/api/v0/sessions/" + parent.Session + "/events", ""},
-		{"GET", "/api/v0/sessions/" + parent.Session, ""},
-		{"GET", "/api/v0/turns?session=" + parent.Session, ""},
-		{"GET", "/api/v0/turns/" + parent.Turn, ""},
-		{"GET", "/api/v0/sessions/" + sibling.Session + "/events", ""},
-		{"PATCH", "/api/v0/sessions/" + parent.Session, `{"title":"x"}`},
-	} {
-		refused(btok, c[0], c[1], c[2], turnSessionRefused)
-	}
-	refused(btok, "POST", "/api/v0/turns/"+sibling.Turn+"/stop", "", turnStopRefused)
 
-	// A Copy agent: only its own folders, by reference.
-	e.firstTurn(t, f1, "claude", "copy", true)
-	ctok := tokenOf(t, dir, "copy")
-	cw := mustWS(ctok, `{"folder_ref":"`+ref1+`"}`)
-	refused(ctok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref2+`"}`, agentFolderRefused)
-	refused(ctok, "POST", "/api/v0/workspaces", `{"folders":[{"folder_ref":"`+ref1+`"},{"folder_ref":"`+ref2+`"}]}`, agentFolderRefused)
-	refused(ctok, "POST", "/api/v0/workspaces", `{"folder":"`+f1+`"}`, agentPathRefused)
-	refused(ctok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref1+`","mode":"direct"}`, agentDirectRefused)
-	// Another session's workspace is not its own.
+	// An agent in a scratch: no copy of a folder; no direct workspace; no
+	// session in another's.
+	startTurn(t, e, `{"agent":"claude","prompt":"scratch"}`)
+	ctok := tokenOf(t, dir, "scratch")
+	gone(ctok, `{"folder_ref":"`+ref1+`"}`)
+	gone(ctok, `{"folder_ref":"`+ref2+`"}`)
+	gone(ctok, `{"folders":[{"folder_ref":"`+ref1+`"},{"folder_ref":"`+ref2+`"}]}`)
+	gone(ctok, `{"folder":"`+f1+`"}`)
+	refused(ctok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref1+`","mode":"direct"}`, agentNoWorkspace)
 	refused(ctok, "POST", "/api/v0/sessions", `{"workspace":"`+w.ID+`"}`, turnWorkspaceRefused)
-	refused(ctok, "GET", "/api/v0/workspaces/"+w.ID, "", turnSessionRefused)
+	if code, out := as(t, e, ctok, "GET", "/api/v0/workspaces/"+w.ID, ""); code != 200 {
+		t.Fatalf("an agent in a scratch reads another's workspace: %d %s", code, out)
+	}
 	// The same idempotency_key and body from another maker is another
 	// request, never the first maker's workspace handed back; the first maker's
 	// retry gets its own.
-	keyed := `{"folder_ref":"` + ref1 + `","idempotency_key":"k1"}`
-	first := mustWS(dtok, keyed)
-	if code, out := as(t, e, ctok, "POST", "/api/v0/workspaces", keyed); code != 409 {
-		t.Fatalf("another maker's key: %d %s, want 409", code, out)
+	keyed := `{"folder_ref":"` + ref2 + `","mode":"direct","idempotency_key":"k1"}`
+	_, first := asUntilMade(t, e, dtok, keyed)
+	var fw store.Workspace
+	if json.Unmarshal([]byte(first), &fw) != nil || fw.ID == "" {
+		t.Fatalf("the keyed workspace: %s", first)
 	}
-	if again := mustWS(dtok, keyed); again.ID != first.ID {
-		t.Fatalf("the maker's retry: %s, want %s", again.ID, first.ID)
+	if code, out := as(t, e, ctok, "POST", "/api/v0/workspaces", keyed); code != 403 {
+		t.Fatalf("another maker's key: %d %s, want it refused", code, out)
 	}
-	// A Copy agent never applies, not even a workspace it made, and not with
-	// the switch on when its turn started (0.6.15: its mode decides). Its
-	// work lands when the person, or a Direct agent, applies it.
-	start(ctok, session(ctok, cw.ID), "copybuilder")
-	refused(ctok, "POST", "/api/v0/workspaces/"+cw.ID+"/apply", "{}", turnApplyWalled)
-	os.WriteFile(perm, []byte("[agent_api]\napply = true\n"), 0o600)
-	e.firstTurn(t, f1, "claude", "copy2", true)
-	c2tok := tokenOf(t, dir, "copy2")
-	cw2 := mustWS(c2tok, `{"folder_ref":"`+ref1+`"}`)
-	start(c2tok, session(c2tok, cw2.ID), "copybuilder2")
-	refused(c2tok, "POST", "/api/v0/workspaces/"+cw2.ID+"/apply", "{}", turnApplyWalled)
-	os.WriteFile(perm, nil, 0o600)
+	if _, again := asUntilMade(t, e, dtok, keyed); !strings.Contains(again, fw.ID) {
+		t.Fatalf("the maker's retry: %s, want %s", again, fw.ID)
+	}
+}
 
-	// Chaining reaches no further: the builder in the Direct agent's copy of f2
-	// is itself walled to f2.
-	refused(btok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref1+`"}`, agentFolderRefused)
-	refused(btok, "POST", "/api/v0/workspaces", `{"folder":"`+f1+`"}`, agentPathRefused)
-	bw := mustWS(btok, `{"folder_ref":"`+ref2+`"}`)
-	start(btok, session(btok, bw.ID), "nested")
-	ntok := tokenOf(t, dir, "nested")
-	refused(ntok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref1+`"}`, agentFolderRefused)
-	mustWS(ntok, `{"folder_ref":"`+ref2+`"}`)
+// sameFolder says a and b are one folder, through links.
+func sameFolder(a, b string) bool {
+	ra, _ := filepath.EvalSymlinks(a)
+	rb, _ := filepath.EvalSymlinks(b)
+	return ra != "" && ra == rb
 }
 
 // asUntilMade posts the workspace body as tok with an idempotency_key (a

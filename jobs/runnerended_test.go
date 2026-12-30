@@ -12,7 +12,7 @@ import (
 func TestRunnerEnded(t *testing.T) {
 	srv, q := newServerQ(t)
 	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
-	j := makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
+	j := makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"})
 	ask := EndedAsk{Turns: []string{j.Turn, "t_0000000000000000"}}
 	ended := func(tok string) []string {
 		t.Helper()

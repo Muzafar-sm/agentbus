@@ -107,7 +107,7 @@ func TestWaitingTurnsListsEachFolderOnce(t *testing.T) {
 	}
 }
 
-// The end of an apply or another folder job names no turn and holds nothing
+// The end of a folder job names no turn and holds nothing
 // of the record: it is passed over, neither a turn nor unreadable.
 func TestWaitingTurnsPassesOverFolderJobs(t *testing.T) {
 	dir := t.TempDir()
@@ -115,10 +115,10 @@ func TestWaitingTurnsPassesOverFolderJobs(t *testing.T) {
 	if err := os.Mkdir(finishes, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeJSON(t, filepath.Join(finishes, "a1.json"), kept{Attempt: queue.Attempt{ID: "a1"}, Job: queue.Job{Kind: queue.KindApply, Session: "s1"}})
+	writeJSON(t, filepath.Join(finishes, "a1.json"), kept{Attempt: queue.Attempt{ID: "a1"}, Job: queue.Job{Kind: queue.KindFolder, Session: "s1"}})
 	turns, n := WaitingTurns("", finishes)
 	if n != 0 || len(turns) != 0 {
-		t.Fatalf("an apply's kept end: %v, %d unreadable", turns, n)
+		t.Fatalf("a folder job's kept end: %v, %d unreadable", turns, n)
 	}
 	// One that names no kind is read as a turn's, and protects its turn.
 	writeJSON(t, filepath.Join(finishes, "a2.json"), kept{Attempt: queue.Attempt{ID: "a2"}, Job: queue.Job{Session: "s2", Turn: "t2"}})

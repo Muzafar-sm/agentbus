@@ -30,24 +30,24 @@ const steerX = "also update the README when the tests pass"
 // call: it never reaches the model, though the runner may have heard of it.
 const withdrawnX = "never mind the changelog"
 
-// steerXRun is one case of TestXProcSteer: a format, in a Direct or a Copy
-// workspace.
+// steerXRun is one case of TestXProcSteer: a format, in the
+// folder or in a scratch.
 type steerXRun struct {
 	noteXCase
-	copy bool
+	scratch bool
 }
 
 func steerXRuns() []steerXRun {
 	var out []steerXRun
 	for _, c := range noteXCases() {
 		out = append(out, steerXRun{c, false})
-		c.name += "/copy"
+		c.name += "/scratch"
 		out = append(out, steerXRun{c, true})
 	}
 	return out
 }
 
-// Each format in a Copy workspace too: the live check that found opencode's
+// Each format in a scratch too: the live check that found opencode's
 // steer never delivered (2026-12-09, opencode 2.1.1) ran in Copy, and Claude
 // had passed only in Direct.
 func TestXProcSteer(t *testing.T) {
@@ -89,15 +89,18 @@ func TestXProcSteer(t *testing.T) {
 			if c.agent != nil {
 				agent = c.agent(x)
 			}
-			code, st := x.startTurnX(map[string]any{"agent": agent, "folder_ref": fs[0].Ref,
-				"machine": fs[0].Machine, "prompt": "one", "isolate": c.copy})
+			body := map[string]any{"agent": agent, "prompt": "one"}
+			if !c.scratch {
+				body["folder_ref"], body["machine"] = fs[0].Ref, fs[0].Machine
+			}
+			code, st := x.startTurnX(body)
 			if code/100 != 2 || st.Session == "" || st.Turn == "" {
 				t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 			}
 			waitFor(t, "the turn's first call", func() bool { return len(seen()) >= 1 })
 			mode := "direct"
-			if c.copy {
-				mode = "copy"
+			if c.scratch {
+				mode = "" // with no folder it has none
 			}
 			var sv struct {
 				Session struct {
@@ -180,7 +183,7 @@ func TestXProcSteer(t *testing.T) {
 
 			// The running turn got it as a note naming the person, at the end
 			// of a call; no turn ran the message as its own prompt.
-			wantStart := event.NoteMark + " with a message from the person, sent to this session while you work (message " + msg.Message + ")."
+			wantStart := "[AgentBus notice: note, from AgentBus]\n\nA message from the person, sent to this session while you work (message " + msg.Message + ")."
 			carried, own := 0, strings.Replace(c.first, "@PROMPT@", steerX, 1)
 			for _, b := range seen() {
 				if b == own {

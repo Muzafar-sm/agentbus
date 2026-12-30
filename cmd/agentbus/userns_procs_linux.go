@@ -20,7 +20,7 @@ import (
 	"io"
 	"net"
 	"os"
-	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -75,28 +75,54 @@ func serveProcs(conn io.ReadWriteCloser, list func() ([]proctag.Proc, error)) {
 	}
 }
 
+// procsLimit is how long the parent has to answer one read. A listing takes
+// milliseconds; a parent that is paused answers none, and what ends a turn or
+// stops the service must not wait on it.
+const procsLimit = 5 * time.Second
+
 // procsThrough is the child's read of the processes: one ask to the parent
-// on conn at a time. Once the parent fails to answer, every read fails:
-// a read that found nothing is never taken for no process running.
-func procsThrough(conn io.ReadWriter) func() ([]proctag.Proc, error) {
-	var mu sync.Mutex
+// on conn at a time. A read with no answer within procsLimit, its wait for
+// an earlier ask included, fails as one the parent could not make. That ask
+// goes on alone and takes its answer when it comes, so a late answer is never
+// taken for a later read's. Once the connection fails, every read does: a
+// read that found nothing is never taken for no process running. after is
+// time.After, or a stand-in in tests.
+func procsThrough(conn io.ReadWriter, after func(time.Duration) <-chan time.Time) func() ([]proctag.Proc, error) {
+	asking := make(chan struct{}, 1) // holds one while an ask is out; guards dec and broken
 	dec := json.NewDecoder(conn)
 	broken := false
-	return func() ([]proctag.Proc, error) {
-		mu.Lock()
-		defer mu.Unlock()
+	ask := func() (rep procsReply) {
 		if broken {
-			return nil, errProcsUnread
+			return procsReply{}
 		}
-		var rep procsReply
 		if _, err := conn.Write([]byte{procsAsk}); err != nil || dec.Decode(&rep) != nil {
 			broken = true
+			return procsReply{}
+		}
+		return rep
+	}
+	return func() ([]proctag.Proc, error) {
+		limit := after(procsLimit)
+		select {
+		case asking <- struct{}{}:
+		case <-limit:
 			return nil, errProcsUnread
 		}
-		if !rep.OK {
+		answer := make(chan procsReply, 1)
+		go func() {
+			rep := ask()
+			<-asking
+			answer <- rep
+		}()
+		select {
+		case rep := <-answer:
+			if !rep.OK {
+				return nil, errProcsUnread
+			}
+			return rep.Procs, nil
+		case <-limit:
 			return nil, errProcsUnread
 		}
-		return rep.Procs, nil
 	}
 }
 

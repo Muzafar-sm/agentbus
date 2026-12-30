@@ -6,7 +6,1121 @@ Changes not yet released are files in [changes/](changes/). They join this file
 at release.
 
 Versions 0.2.0, 0.5.3, 0.6.8, 0.6.9 and 0.6.13 were never released. 0.2.0 was
-tagged but shipped as 0.3.0.
+tagged but shipped as 0.3.0. 0.7.2 was tagged but never published: its work
+ships in 0.7.3.
+
+## 0.7.7 (2026-12-29)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.7.7)
+
+### Breaking
+
+- **An agent with a home of its own never uses your sign-in** (#852). If you
+  have a Claude Code or Codex agent with `home: agent` on a subscription, sign
+  its home in once on each machine it runs on. Until then its turns there end,
+  and say which line to run on which machine. The first turn on a new machine
+  ends that way too. Its sessions go on once the home is signed in. Agents on
+  a key and agents with `home: person` need nothing.
+- **Update every runner with AgentBus itself.** A runner of 0.7.6 or older gets
+  no work from 0.7.7, since it can still lend your sign-in to such an agent. Its
+  row on the Machines page says to update it.
+- **An asked agent gets a scratch of its own.** When a turn in a folder or in a
+  scratch asks an agent and names no place, the agent works in a new, empty
+  scratch on the asker's machine. In 0.7.6 it worked where the asker worked. Now
+  it does not see the asker's files or work that is not pushed. To share them,
+  name the folder, send `scratch: asker`, or push a branch first. An API key's ask is unchanged.
+- **The agents AgentBus ships are Direct.** Claude, Codex, Antigravity,
+  OpenCode, Builder, Reviewer, Designer, Steward and Gap Scout edit the folder
+  you start them on at once. The general four keep a limit: their keys forbid
+  `permissions`.
+- **Builder hands its work over as a pull request.** It pushes a branch and
+  opens a pull request through the GitHub integration, and never merges. Its key
+  now allows write on `Integration::github`, and only there.
+- **The API of a copy's changes is gone.** These answer 404: a turn's
+  `/diff` and `/changes`; a workspace's `/changes`, `/outcome`, `/apply`,
+  `/discard`, `/update` and `/close`; and `POST /api/v0/updates`. To see what a
+  turn did, read `/api/v0/turns/{id}/tools` (its edits and commands) or
+  `/record`, which lists no files any more.
+- **The tool `update_files` is gone.** An agent another one asks is now pointed
+  at that turn's tool calls.
+- **A workspace no longer has `sandbox`, `asked`, `head_turn`, `applied_turn`,
+  `discarded_at`, `closed` or `last_action`.** `mode` says what `sandbox` said.
+  What was applied or discarded of an old copy is still in its sessions' events.
+- **A session no longer has `sandbox` or `copy`.** Read its `mode`, and its
+  workspace's `folder_ref` and `machine`.
+- **`policy` on a turn's events** is absent for a turn with no folder. It said
+  `copy`.
+- **The setting `put_away_after_minutes` is gone.** A stored value is kept and
+  not read.
+- **The runner protocol moves no files.** Its blob routes and
+  `POST /api/v0/runner/removed` answer 404. Files that old changes were made of
+  stay where they are, in control's `blobs` folder and each runner's
+  `blob-cache`. AgentBus does not read or remove them.
+- A key whose lines name one of these actions, such as `applyWorkspace`, still
+  loads. Such a line matches nothing now, and no key may do more than before.
+- **Copy is retired. Before you upgrade, finish with your copies on 0.7.6.** Let
+  the turns that work in a copy end, and let running Applies finish. Then apply
+  or discard what each copy holds. After the upgrade AgentBus can do neither.
+- **A session that worked in a copy takes no more turns.** A turn or a command
+  sent to it is refused. What still waited in the queue, an apply too, ends
+  failed. Nothing runs, and your folder is unchanged. Start a new session.
+- **AgentBus touches no copy any more.** The copies made before stay whole on
+  their machine's disk, in `~/.local/share/agentbus-runner/work/copies` (or
+  `work/copies` in your `AGENTBUS_RUNNER_HOME`). AgentBus does not show them or
+  remove them. Once you need nothing in them, you can delete that folder
+  yourself.
+- **An agent's mode is set when it is made, and never changed.** No agent is
+  made in Copy mode. One you saved in it is refused on a folder: make a new
+  agent from Packages. You can still rename it, edit it or remove it, and its
+  key keeps every line it had.
+- **`POST /api/v0/workspaces` makes one kind of workspace: `mode: direct`, on
+  one folder.** Any other mode, or none, is refused with 400, and so are
+  `folders` and `from`, which are no fields any more. `start_agent` has no
+  `mode`. A command on a folder needs a workspace: make one on the folder and
+  run the command in a session there.
+- A request sent before the upgrade and sent again after it with the same
+  `idempotency_key` can be refused with 409. It never runs twice.
+- **`review_turn` is gone.** To have work checked, an agent asks a reviewer with
+  `ask_agent`, and a script starts a turn on the reviewer. Either names what to
+  review, such as "review PR #12 at commit abc123". The reviewer reads it with the GitHub integration's tools, or with
+  git. Its result comes back as any asked agent's does.
+- **`POST /api/v0/sessions` no longer takes `reviews`**, and its reply no longer
+  has `reviews_workspace`. A request that sends `reviews` is refused with 400,
+  as any unknown field is. A new `session.created` no longer has
+  `reviews_turn` or `reviews_workspace`. Sessions recorded with them still
+  read, unchanged. A key line that names `review_turn` still loads and still
+  matches nothing.
+- **A cockpit sign-in is a login of a key, not a key.** It has no policy and
+  owns nothing: what you do in the browser is done by its key, and the record
+  names that key, with the sign-in beside it (`by.signin`). Ending a sign-in
+  signs that browser out and ends nothing else; ending the key ends its
+  sign-ins. `GET /api/v0/keys` no longer lists sign-ins: `GET
+  /api/v0/keys/{id}/signins` lists a key's, and `DELETE
+  /api/v0/keys/{id}/signins/{signin}` ends one. `GET /api/v0/keys/me` names the
+  calling sign-in. New events `signin.created` and `signin.ended` record each
+  one, and who ended it.
+- **Sign in again** in every browser after the upgrade, with a new link from
+  `agentbus open`: a sign-in made before 0.7.7 no longer works. Work made
+  through it goes on, now under its key.
+- **Policy lines and timers that named a sign-in's key match nothing now.** Name
+  the key the browser signs in with instead, and sign in again.
+- Up to 10 sign-ins per key; an eleventh ends the one used longest ago. Use is
+  kept to the minute, and in the same minute one never used goes first (thanks
+  to #708).
+- A key's name may now start with the word cockpit.
+
+### Added
+
+- **`ask_agent` takes a `folder`,** so an agent can ask another to work on a
+  folder it names.
+- **An ask can give the new session an empty scratch of its own:** `scratch`
+  `own` on `POST /api/v0/turns`, `POST /api/v0/sessions` and `ask_agent`. From a
+  turn it opens on the asking turn's machine, and only that machine runs it.
+  `scratch` `asker` names the asker's own scratch.
+- **An integration's tools can be read again without saving its token.** When
+  the token gets more rights at the service, or the service offers more of the
+  package's tools, `POST /api/v0/integrations/{id}/tools` reads the list again
+  with the token kept (#826). A call of a tool the package offers and the list
+  lacks reads it once more before it is refused, at most once in 10 minutes for
+  each integration. The integration's answer names such tools in `unserved`.
+- **The record names what was refused in the box.** Each tool call whose result
+  says "Operation not permitted" or "Read-only file system" is a `wall.refused`
+  event with the call's id, its tool and its command, on macOS and Linux. On
+  macOS it also has the path, when the result names a write the wall reported.
+  When AgentBus saw only the words, the event says so (`refused.unconfirmed`):
+  the system may have refused it, not the box. The turn's note names the same
+  calls. A turn keeps 20 refused writes and 20 more calls, and counts the rest
+  (`refused.more`, `refused.more_calls`).
+- **A Claude tool result that AgentBus added a note after is in the record.** It
+  had no `tool.completed` before.
+- **A runner's service restarts without stopping its turns.** With `agentbus
+  runner -finish-within 3h`, SIGTERM makes the runner take no new turn, let the
+  running ones finish (at most 3 hours, then they are stopped) and leave; the
+  next runner takes what was queued. A second SIGTERM or Ctrl-C stops them at
+  once. The README's systemd unit uses it (#845). The first restart after the
+  upgrade still stops turns: the runner that stops is the old one.
+- **A machine whose runner is being replaced says so.** When `agentbus up`
+  restarts on a new build, or `agentbus runner -finish-within` gets SIGTERM,
+  the runner finishes its running turns first and takes no new ones. Its row
+  in `GET /api/v0/runners` now has `finishing`, with how many turns it still
+  runs, and a turn waiting for that machine says why in `wait_reason` and
+  `wait_why`: the runner is being replaced, and new turns start when its
+  running turns end (#851).
+- **Git works in a scratch of its own:** when the first agent of a `scratch`
+  `own` runs in the box, clone, config, hooks and commit work there as in any
+  folder. Everything in that scratch runs in the box from then on, your own
+  commands too; an agent of `"box": "none"` is refused there, and the refusal
+  says to ask it with `scratch` `own`. Every other scratch, and your folder,
+  keep the wall's guard of `.git/hooks` and `.git/config` as before.
+- **A session's row says whether your key started it:** `mine` on
+  `GET /api/v0/sessions` and `GET /api/v0/sessions/{id}`, true for a session
+  your key, a key below it that is not an agent's, or a browser sign-in of
+  either began, false for one a turn, an automation or a command began. No key
+  id comes with it.
+- **A one-time timer starts one turn at one time.** `POST /api/v0/ons` takes
+  `at` (a time with its offset) beside `every` and `cron`. At that time, or
+  when AgentBus is back if it was away, it starts the turn once and is over.
+
+### Changed
+
+- **Each agent keeps one warm build cache on each machine.** Every turn of it in
+  the box uses it, whatever session or folder it works in, and so does a command
+  it hands over. Before, a turn outside a copy started with an empty cache.
+- The runner clears an agent's cache after 24 hours with no turn, when the disk
+  is tight, and when the agent is removed. No other agent reads or writes it.
+- **A boxed turn whose Claude Code sign-in ran out says what to do** (#545):
+  run `claude` once in a terminal on that machine, then send again. A box
+  still never writes your own sign-in, so such a turn cannot renew it. An
+  agent with a home of its own also gets that home's sign-in line; a turn
+  on that home's sign-in says the home is signed out, with its line. On a
+  Mac, sign such an agent in again by hand each time its Claude Code sign-in
+  expires, after about 8 hours. This stays so until 0.7.8.
+- **Model calls go to the vendor over HTTP/1.1**, as every agent sends them,
+  on your own sign-in and on a key, where they went over HTTP/2 before. Calls
+  to an integration's service do too.
+- **From before 0.7.6, install 0.7.6 first** and run its `upgrade076` on your
+  data folder. This release has no upgrade program. It refuses an older folder
+  and changes nothing in it. From 0.7.6 the data needs no step.
+  If you used Copy, finish with your copies first: see "Copy is retired".
+- **An agent refused a session hears the one reason.** When an agent may not
+  send work to a session, the refusal now names the rule that applied, not
+  every rule. A session opened before AgentBus recorded who owns a session has
+  no owner, so no agent may send it work: the refusal says so, and to open a
+  new session instead. For a session its key may not read, it hears only the
+  general rule.
+
+### Removed
+
+- **AgentBus no longer ships a git of its own.** Only copies used it. An agent
+  runs your machine's git, as before; on a machine with no git it has none. The
+  other tools beside `agentbus` stay. The folder of tools an older version
+  installed is left as it is.
+
+### Fixed
+
+- **In the box, a long Claude Code turn can shorten its conversation again.**
+  Before, the box refused the folder Claude Code saves its sessions in, so each
+  summary it made was dropped, and a very long turn ended failed with "Prompt is
+  too long" (#877). A boxed turn now saves no session of Claude Code's own.
+  Where own replay does not carry the earlier turns (`-replay=false`), its next
+  turn gets them as text.
+- **A session begun in a terminal, not by AgentBus, takes no Claude Code or
+  OpenCode turn in the box,** and the turn ends failed saying why.
+- **The line that signs an agent's home in to Claude Code is shown whole.** An
+  error cut it off after `"ANTHROPIC_API_KEY":""`, as if a key followed, so it
+  could not be copied and run. An empty value in compact JSON now hides nothing.
+- **A session whose agent was removed says so, and the way on.** A turn there
+  was refused with "pick another", which no session allows. It now says to
+  start a new session and ask its agent to continue from the old one (#410).
+- **`agentbus up` refuses a runner folder that belongs to another install.**
+  Two installs on one machine that differ only in `AGENTBUS_HOME` share the
+  default runner folder. The second one took it: the first one's runner
+  retired, and its control's work was no longer taken. `agentbus up` now says
+  so and names `AGENTBUS_RUNNER_HOME` instead of starting.
+- **A turn handed to a runner as it is told to stop runs at once.** A restart
+  of `agentbus up`, or of `agentbus runner -finish-within`, could hand the
+  runner one more turn in that same moment; the runner dropped it, and the
+  turn waited half a minute for its lease to run out. That runner now runs
+  it, once, before it leaves.
+- **A session's scratch folder that has gone is no longer made again without a
+  word.** When the folder is missing from its machine though its sessions are
+  not archived, the next turn does not start. Its reason says the folder and its
+  files are gone, and how to go on.
+- **On Ubuntu 24.04 with no AppArmor profile, the start says what is wrong.** It
+  said that Copy was slow. In truth no turn in the box can run there, and it now
+  says that, with the command that adds the profile.
+- **A turn on Linux no longer fails to start because a Codex ended.** A log
+  file Codex takes away as it ends could go while another turn's wall was being
+  checked, and that turn then ended failed.
+- **A turn whose wall was not built says why.** Every cause but a few said "its
+  settings could not be written", also when the check of the settings had
+  refused them.
+
+## 0.7.6 (2026-12-29)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.7.6)
+
+### Security
+
+- **A command acts with its caller's key.** `run_command` and a "!" line
+  have no key of their own now, so a command can do nothing its caller could not.
+  It stays in its caller's box. Lines on `Agent::shell` match nothing: use
+  `runCommand` and `runShell`.
+- **A turn whose key has ended sends nothing more out through AgentBus**: no call
+  of an integration, no git, and no model call that control relays. It belongs to
+  its agent's key and to every key of whoever asked for it, all the way up: when
+  A asks B and B asks C, the end of A's key reaches B's turn and C's. It starts
+  nothing new either, its timers and other ons end, and one that waits does not
+  start. A turn that runs is not stopped: it
+  may finish and hand in its work.
+- **A cockpit sign-in's end cancels no waiting folder job**, such as an apply:
+  what is asked through a sign-in belongs to the key it holds.
+- **An event of an on or an automation tells who did it only to who may read
+  that.** `by` is left out for a reader who may not read the session, turn,
+  agent or key it names, and the event is sent all the same. The list of ons
+  leaves out its maker alike. So it is with the key an automation belongs to
+  (`key`, and `key_id` on its events), the key a run acts with, and the key an
+  on asks with, a timer's too: each is named to whoever acts with it and to who
+  may read it. A refusal because a key has ended names
+  that key alike; one that is kept, as a turn's error, names none.
+- **Why a run, a step or a start failed is told whole or not at all.** What
+  AgentBus wrote of it may name keys, agents and sessions. It is for who may
+  read the automation and the key it acted with, and for that key itself; any
+  other reader gets a fixed sentence. What an agent, a service or a model's
+  vendor said is content, as a step's result is. The event says which of the two
+  it is (`error_of`). A request AgentBus's gateway refused is AgentBus's own
+  reason, though the agent repeats it, when it is the last thing the turn tried.
+- **A key changes and ends only what is its own or below it.** Before, one that
+  could revoke keys could revoke any, those above it too, and one that could
+  remove agents, automations or ons could remove those of any key.
+- **A message joins a running turn only when each key it was asked with reaches
+  that turn.** Any other message is a turn of its own, so it stops with its key.
+- **Once a key ends, work that belongs to it makes, changes and ends nothing
+  through AgentBus.** A step of an automation could still make a key or an agent,
+  stop a turn or remove a machine after its automation's key had ended, or after
+  its run was stopped. A turn whose asking key had ended could still stop a turn,
+  rename a session or remove a tool. Each is now refused.
+- **A session an agent opens is made whole or not at all.** A key that ended at
+  that moment could leave a session that told nobody of its results.
+- **A stopped turn sends nothing more out through AgentBus**, from the moment of
+  the stop and not only once its agent has ended: no call of an integration, no
+  git, and no model call that control relays.
+
+### Breaking
+
+- **A tool's name alone is no agent.** A turn that names `claude` needs an agent
+  of that name; without one it is refused, and the refusal names the package that
+  makes one.
+- **Run `upgrade076` once** on a data folder of 0.7.4 or 0.7.5, with agentbus
+  stopped. It makes no agents: it says which names you used, and which package
+  to add. Old sessions on such a name take no more turns, and keys and agents
+  they made stop. `upgrade074` is no longer in the release.
+- It stops, changing nothing, when the shell's own key had ended or held lines,
+  since commands could then do more than before. It says what to do.
+- It also stops while a turn or a command runs or waits. Let it end or stop it
+  first. It names the workspaces made for a command whose copy was never made,
+  and goes on.
+- **Every runner must be on 0.7.6.** An older one gets no new work, and its row
+  says "older AgentBus". It may still end what it holds. What keeps a copy's work
+  safe beside commands and updates is in the runner now, so an older one would
+  work without it.
+
+### Added
+
+- **A turn asks an agent with one call.** `POST /api/v0/turns` with an agent and
+  a prompt, sent by a turn, now does what `POST /api/v0/sessions` and then
+  `POST /api/v0/turns` did: the new session opens where the asking turn works,
+  or in a copy of its own for an agent that may do less, and the asker hears the
+  result once. `report` (done, every or none) on the same call says when. The
+  asking turn's key must allow `createSession` as well as `startTurn`, unless
+  the call names a folder.
+- **The list of automations holds what a page of them shows.** Each has its last
+  run, when it is next due, the last start it skipped, and what no longer
+  starts it and why (`ended_starts`); the answer for one has the last
+  three too. A run in a list says what started it. A turn that a step or a
+  run's result started, and the session it opened, say its automation's title.
+  Where your key may not read the runs, `runs_hidden` says so, so that it is
+  not taken for none.
+- **Automations.** An automation is a file of steps, each one call of one tool,
+  run in the order written: `POST /api/v0/automations` adds one, with `dry_run`
+  to see its plan first, and `POST /api/v0/automations/{name}/runs` runs it. A
+  step reads what an earlier one ended with. Each step's call is made with the
+  key of whoever started the run, a run goes on where it was after a restart,
+  and its result comes back once to the session whose turn started it. Stopping
+  a run stops everything made below its steps, at any depth: turns, waiting jobs,
+  timers and other ons, and runs.
+- **Automations: steps side by side, and integration tools.**
+  A step's `needs` names the steps that must have ended before it starts; with
+  `needs: []` it starts at once, beside the others. When a step fails, those at
+  work finish, and nothing more starts. A step may use an integration's tool,
+  such as `github/list_pull_requests`: the call is made with the run's key,
+  recorded as any integration call, and never sent twice.
+- **Automations start on a schedule or an event.** `on.schedule` takes `every`,
+  or `cron` with `timezone`; `on.event` starts a run when a turn ends, filtered
+  by agent, session or the automation that asked. `with` gives the inputs as you
+  add it. An automation belongs to the key that added it, and such a run acts with
+  that key: the dry run shows what it asks of it, and an add your key does not
+  allow is refused. Its result comes back to the session it was added from. A
+  start while the last run works is skipped, and an automation never starts for
+  work it is on the way to: `on.skipped` says why.
+- **Ending a key ends its automations**, and those of the keys below it: nothing
+  starts them again, and their open runs end and start no further step. So does a
+  run started with such a key. A turn of it that runs may finish. `GET /api/v0/keys/{id}/made` lists them first
+  (`ends.automations`).
+- **Automations: a step may run another automation.** The step ends when that
+  run does, with its outputs, and a stop reaches it.
+- **Agents find and run automations.** `GET /api/v0/automations?q=` lists those
+  your key may run, and the tool `run_automation`, there on
+  every install, runs one.
+- **A step that failed by itself says so in a run stopped after it**, with its
+  reason.
+- **An automation that starts by itself may run a command.** A `run_command`
+  step on a schedule or an event was refused as it was added. The dry run now
+  shows the line it asks of your key, `runShell` for an API key's and
+  `runCommand` for a turn's, as when you call it.
+- **The first two automations come as packages.** `gap_scan` finds what your
+  agents had to work around and files issues for it. `daily_prs_issues` goes
+  over a repository's open pull requests and new issues each day. Each is added
+  with `from`, once its agents and the GitHub integration are there.
+- **Two agent packages for them:** `gap_scout`, whose key only reads turns and
+  workspaces, and `steward`, whose key only reads GitHub and publishes issues
+  and comments there. The Steward cannot merge, close, push or start an agent.
+  With `forbid send` on its key it only reports.
+- **Packages for `claude`, `codex`, `agy` and `opencode`:** general agents with
+  no role, one call each to add (`POST /api/v0/agents` with `from`).
+- An agent can have `box: asker`: it runs in the box of whoever asks it.
+- **GitHub: issues.** Version 11 of the package lists, reads, searches and
+  creates issues, and comments on an issue or a pull request. The two that
+  publish text are at the level send, so a key that forbids `send` may not use
+  them. Give the token the permission Issues, read and write. Closing an issue
+  is not offered. With the integration there already, set its token again after
+  that, so that AgentBus reads the new tools.
+- **A turn can start on a schedule.** `POST /api/v0/ons` takes `every`, or
+  `cron` with `timezone`, and the turn to start. Each time it is due, control
+  starts the turn with the key you name. The record says when a due time was
+  skipped, and why.
+- **A tool can be a package:** a name, a description, its inputs and one call on
+  the API, in one small file. `agentbus packages check` checks it, and
+  `POST /api/v0/tools` with `from` adds it. It makes its call with the caller's
+  own key.
+- `ask_agent` is now such a package. It takes the agent's name as well as its
+  id, and its answer always names the workspace. `report` sent with `session`
+  is now refused: a session you continue reports as it was opened to.
+- `POST /api/v0/turns` answers with the turn's `workspace`.
+- **A turn names its machine.** `GET /api/v0/turns` and
+  `GET /api/v0/turns/{id}` give `machine`: the machine the turn ran on, or the
+  one that will run it when that is already fixed. Absent means not known.
+
+### Changed
+
+- **A turn's `POST /api/v0/turns` with no folder opens the new session where
+  the asking turn works.** In 0.7.5 it got an empty scratch when the asking turn
+  worked in a folder. It also needs `createSession` on the asking turn's key
+  now: a key that forbids that gets 403. A call made with an API key still works
+  in scratch.
+- **`run_command` runs on your session's own files**, once the turn that called
+  it has ended, and makes no copy of them. What it writes is there for later
+  turns. The session's next turns still run beside it, and may edit the files
+  under it: run a gate in a copy of them, or leave them alone until it ends. A
+  second command on the same files waits for the first. Its answer names the
+  turn in `turn`; `command` is gone.
+- **A command keeps no list of changed files of its own.** What it wrote in a copy
+  is in the changes of the next turn, and an apply takes it from then on. Until
+  then the copy is not put away. A person's `!` line lists its changes as before.
+- **An update never drops work no turn recorded**, such as a command's or that of a
+  turn whose runner was lost: it saves the copy as it stands first.
+- **An update that stops part way loses nothing.** The next update or turn finishes
+  it, and records its conflicts too. A path it cannot write, such as a nested
+  repository in the way, is left as it is and named, and an apply refuses it.
+  Until it is recorded, nothing of the workspace is applied (409).
+- **A file your folder stops ignoring is not applied by itself.** When the copy
+  holds one, such as a log, the update names it, and an apply refuses it until a
+  turn changes it. An update that would name more than 200 is refused.
+- **An apply with nothing to apply says when a command's work is still unrecorded**
+  (409), and so does a preview. The next turn records it.
+- **One call runs a command:** `POST /api/v0/turns` with `command` in place of
+  `agent` and `prompt`. `run_command` is a tool package over that call.
+- **Every build carries the registry's packages,** one made from source too.
+- **`POST /api/v0/sessions` opens a session with no folder too.** Send `agent`
+  alone. It was refused for an API key, and only a first turn could do it. Both
+  now follow the same rules, and both take the agent by its id or its name.
+- **A session belongs to keys,** written once as it is made (`owners` on
+  `session.created`): the key that opened it, or every key of the turn that did.
+  An agent sends work only to its own session and to those that belong to its
+  own key, from any of its sessions. Work that began in a copy goes only to
+  sessions opened from a copy.
+- **An agent no longer sends to a session that an agent below it opened while
+  answering you.** That was your work, not the first agent's.
+- **An agent cannot go on with a session opened before 0.7.6,** other than its
+  own. API keys can.
+- **A session opened with `report: none`, or by a step of an automation, is
+  below none.** An archive of the session that opened it leaves it alone.
+
+### Removed
+
+- `POST /api/v0/workspaces` with `from` needs a `checkpoint`: a copy of your own
+  turn's work as it is now is no longer made. Only `run_command` used it.
+- The four policy presets (`read_only`, `builder`, `poster`, `organiser`) are
+  gone from the package list. Nothing read them. A role's lines are in its
+  agent package.
+- The package kind `program` and the registry folder `programs/` are gone. Tools
+  and automations took their place.
+
+### Fixed
+
+- **A step that runs a command ends with the command's output,** as its result:
+  the next step, the run's result and an automation above it can read it. It was
+  empty. The last 16 KiB are kept, and a line says when it wrote more. A command
+  that fails still fails its step, and its output stays with its own turn.
+- **A word such as `credentials:` in one entry of an integration's answer no
+  longer hides the entries after it.** In an answer that is JSON, such as a list
+  of pull requests, AgentBus hides to the end of the string the word stands in,
+  or the value of a field with such a name (#827). When the string ends with the
+  word, all that follows is still hidden.
+
+## 0.7.5 (2026-12-26)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.7.5)
+
+### Security
+
+- **A secret AgentBus knows is hidden in JSON too, however JSON writes it.** A
+  tool's structured answer and the logs now show `[hidden]` in its place.
+  Text that holds no secret is unchanged.
+
+### Added
+
+- **`read_api`**, a tool that makes one GET and is marked read-only, stands
+  beside `call_api`. Both are now listed for a key as well as for a turn, so an
+  assistant outside reaches all of AgentBus with a key and its tool server,
+  `POST /api/v0/mcp`.
+- **One guide for agents inside a turn and assistants outside**, at
+  `/docs/llms.txt`. It is written anew around starting work, following it and
+  asking another agent, and its first line names the version.
+- **An agent and a prompt start work.** `POST /api/v0/turns` needs no folder:
+  the turn opens a session that runs in scratch, a folder its runner makes, on
+  the first free runner that has the agent's harness. The session stays on that
+  runner, and its row names it as `runner`, with no workspace and no mode. A
+  session it opens by asking shares the scratch, which goes when the last open
+  session that works in it is archived. Every runner must be on this release to
+  take such a turn; an older one keeps taking the others.
+
+### Changed
+
+- **Archiving a session archives the sessions it opened,** at any depth, and
+  the commands it handed over. The rules are the same for each: running turns
+  finish first, its own files go with any work you did not apply, its history
+  stays, and you can bring each back on its own, without those files. Turns
+  already queued normally run first too. One that waits for a full disk or for
+  a later start time can be passed, and then ends failed. A copy or scratch that
+  an open session outside them uses stays. The upgrade archives nothing. A session's row names the one that opened
+  it: `opened_by`.
+- **A result no longer brings an archived session back.** When work it asked for
+  ends later, the result stays in the record and starts no turn. A message still
+  brings the session back.
+- **Everything AgentBus adds to a turn has one first line**, such as
+  `[AgentBus notice: result, from agent Reviewer]`. It says what it is (a
+  result, a command result, a retry, a note or context) and who it is from. A
+  program that looked for `[AgentBus] This message is from AgentBus` or
+  `[AgentBus] A note` looks for `[AgentBus notice:` instead. Notices already in
+  the record stay as they were.
+- **A turn in your folder or in scratch is told where it works and on which
+  runner**, in place of its mode. A turn in a copy is still told that it works in
+  one.
+
+### Fixed
+
+- **Searching a long session is fast.** A page of
+  `GET /api/v0/sessions/{id}/search` no longer reads every call of the
+  session, on the first page or a later one. The hits and their order
+  are the same, and a cursor from before still works. After the upgrade, AgentBus prepares older sessions in
+  the background; until it reaches one, searching it takes as long as before.
+- **A web page cannot sign in, or ask for a machine to join, through the tool
+  server.** Those two routes refuse a page of another origin, and the join
+  route any page. A call made with `call_api` did not say a page had made it,
+  so they took it. It now does.
+
+## 0.7.4 (2026-12-26)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.7.4)
+
+### Breaking
+
+- **A key decides who uses an integration.** The action is `use` on
+  `Integration::<name>`, such as `Integration::github`. It covers the tools, the
+  HTTP paths and git. A key you have not narrowed uses every integration, as
+  before.
+- **Each call has a level: read, write, send or delete.** The package says which.
+  A push and opening a pull request are `write`. A key that forbids `send` does
+  not list a sending tool, and cannot call one.
+- **An agent you made from Builder, Designer or Reviewer before keeps the lines
+  it had.** New ones may not write through an integration, so they neither push
+  nor open a pull request. To hold an older one to that, add `forbid write` on
+  `Integration::*` to its key.
+- **A key you gave `read` alone no longer pushes.** It still fetches and reads.
+- **No integration call waits for you.** An Allow, Ask or Forbid that named one,
+  such as `tool:github_git_push`, does nothing now. Put a line on the agent's key
+  instead.
+- **A key's tool list has the integrations' tools it may use.** Only a turn's
+  list had them before.
+- **A refused call is an `action.refused`** with the line, the tool and its kind.
+  It was a `tool.refused`.
+- **The record names a tool that a service has and its package does not,** once,
+  as `integration.tool_unoffered`. No agent is offered it.
+- **If you write packages:** `tool:write` is a new kind, for a tool that makes or
+  changes something and does not post in public. The policy presets `builder` and
+  `poster` name an integration now, and `poster`'s input is `integration`.
+- **An agent's mode only says where its edits land:** in your folder, or in a
+  copy. What the agent may do is up to the lines on its key.
+- **A new Copy agent gets two lines on its key:** `forbid permissions` and
+  `forbid applyWorkspace`. The reply to the create shows them in `policy`. If you
+  send your own `policy`, or the package has one, the key gets only that. Add the
+  two lines to it if you want them.
+- **Changing an agent from Direct to Copy adds the two lines.** Changing it back
+  takes none off. The reply says so.
+- **A Copy agent can now read, stop and rename other sessions,** and remove their
+  triggers. Before, it could only do that to its own work. To stop it, write a
+  line, such as `{"forbid": [{"action": "stopTurn"}]}`. It still updates,
+  discards and closes only its own copies.
+- **A Direct agent can now apply any copy,** not only the ones its own session
+  made. To stop it, write `{"forbid": [{"action": "applyWorkspace"}]}`.
+- **An asked agent keeps its full key in a copy.** Before, a Direct agent asked
+  by a Copy agent lost its permissions in the copy. Now it does not. If a Copy
+  agent should not ask it, forbid `startTurn` on it.
+- **A list with no `session` now holds every session the agent may read,** for a
+  turn in a copy too. This holds for `GET /api/v0/turns` and `GET /api/v0/events`.
+- **No tool call waits for you.** A call runs or is refused at once. Approvals
+  are gone: `GET /api/v0/approvals` and `POST /api/v0/approvals/{id}` answer
+  404, and a turn is never `waiting-for-approval`. To see something before it
+  goes out, let the agent end its turn with a draft, and ask an agent that may
+  send it.
+- **The rules list is gone.** Allow, Ask and Forbid in Settings decide nothing
+  now, and their routes, `/api/v0/settings/permissions`, answer 404. Rules you
+  stored stop applying. The upgrade prints them once. If you had any, write the
+  limit as a line on the agent's key:
+  `{"forbid": [{"action": "startTurn", "on": "Agent::**"}]}`.
+- **AgentBus reads no shell command.** A Forbid on `git push`, say, has no
+  successor for a push with your own credentials: the box limits what an agent
+  writes, not what it runs.
+- **Sandbox is gone.** A Sandbox agent, and a Sandbox workspace, is now Copy, in
+  the same wall. A request with `"mode": "sandbox"` gets 400.
+- **In the box each tool's own permission checks are off.** The box is the
+  limit. Before, a Sandbox turn kept them on.
+- **Agents may apply is gone.** A line on an agent's key says it now:
+  `forbid applyWorkspace`.
+- **Three settings stay and have no route:** `home_files`, the history budget
+  and the minutes before a copy is put away. They keep the values you set. To
+  change one, do it before you upgrade.
+- **Upgrade when no turn runs.** The upgrade refuses while a turn or a command
+  runs. Old approvals in the record can still be read.
+- **The cost cap, the idle days and the instructions text left Settings.** No
+  cost stops work now: `GET /api/v0/costs` says what it cost. No session is
+  archived by itself: you archive one. What you want an agent to be told is its
+  description, or your folder's `AGENTS.md`. `GET` and `PUT
+  /api/v0/settings/instructions` are gone, and so are `limits` and
+  `archive_idle_days`.
+- **A turn an agent or AgentBus starts stops at 180 minutes,** or at the
+  `timeout_minutes` its request names, up to 240. No setting changes the 180.
+  Your own turns have no limit, as before.
+- **The upgrade prints your own instructions text if you wrote one.** The new
+  release tells it to no turn and has no route that shows it. A turn limit you
+  set above 180 minutes, or turned off, no longer applies either.
+- **A new Direct agent runs in the box,** a wall around your folder: it writes
+  there and nowhere else. Save the agent with `"box": "none"` to run it with no
+  wall, as before. The upgrade does that for each Direct agent you have.
+- **An agent's key decides if it may run with no box.** The line is
+  `{"action": "box", "on": "Box::none"}`. Your root key holds it, and so does
+  every key you did not narrow. Without it, a turn that asks for no box ends
+  failed and names the line. `forbid permissions` takes it away too, unless you
+  add `"except": ["box"]`.
+- **Update your runners.** A turn in the box in your folder itself waits while
+  its machine's runner is of 0.7.3 or older.
+- **AgentBus's own tools now have one plain name everywhere, such as
+  `mcp__agentbus__ask_agent`.** Before, the name had random digits in it, and it
+  changed each time the runner restarted. A session lost its tools' names at each
+  restart, and a prompt, a permission or a script could not name a tool. Nothing
+  random protects the tools: each call is checked with the turn's key, as before.
+  The first turn of a session after the upgrade loads the tools again, and the
+  model reads the session once at the full input price. You have nothing to do,
+  with one exception: if a config of yours has an MCP server named `agentbus`,
+  rename it. That name is AgentBus's own. A turn does not use a server of yours
+  named `agentbus`, and Codex will not start if yours runs a command. A longer
+  name, such as `agentbus_reports`, is yours. Outside the box, OpenCode still
+  follows your own rules for it, because AgentBus allows only its own tools, each
+  by its full name. One case to avoid there: OpenCode joins the server's name and
+  the tool's name with `_`, and writes a dot or a space in them as `_` too. So a
+  server `agentbus_ask` or `agentbus.ask` with a tool `agent` has the same full
+  name as AgentBus's `ask_agent`, and OpenCode cannot tell them apart.
+- **Upgrade your data once.** Let your turns end, or stop them. Stop agentbus.
+  Run `upgrade074`, which comes with this release, with your data folder:
+  `upgrade074 ~/.local/share/agentbus`. Read what it prints, then start again.
+  Until you run it, this release does not start on the folder.
+- **From before 0.7.3, install 0.7.3 first** and run its `upgrade073`. That
+  program is not in this release. The install script leaves an old one where it
+  is.
+- **Your agents run as before.** A Direct agent still runs with no box, and the
+  keys above it are changed to allow it where they did not. A Copy agent's key
+  gets `forbid permissions` and `forbid applyWorkspace`, which its mode did
+  before.
+- **What a Copy agent made keeps what it had.** Its keys and agents move up to
+  the key above. Removing the Copy agent then no longer ends them. If the Copy
+  agent's key had lines of its own, what it made stays there and loses those two
+  things too. The upgrade names each one.
+- **The upgrade says what changes for you:** the settings that stop applying,
+  your instructions text, and what an agent may do now that it could not.
+- **The way back.** The upgrade first copies `jobs.db` beside itself and prints
+  the copy's name. Stop agentbus. Move `jobs.db` out of the folder, and
+  `jobs.db-wal` and `jobs.db-shm` if they are there. Copy the copy to `jobs.db`,
+  and start 0.7.3 here and on every runner. What you did since the upgrade is not in it.
+
+### Added
+
+- **An agent can set a time limit when it asks another.** `ask_agent` and
+  `start_agent` take `timeout_minutes`, from 1 to 240, as the API does. Without
+  it the limit stays 180 minutes. A value out of bounds is refused before
+  anything is made, for `run_command` too.
+- **One read says why a turn's model calls failed.** Each call in
+  `GET /api/v0/turns/{id}/calls` now has its error, and says when the model or
+  the tools changed from the call before. `GET /api/v0/turns/{id}` counts the
+  failed calls by error, in `failed_calls`. Both work for past turns.
+  From this release on, a failed call also has the vendor's error type and
+  request id, and a call says what AgentBus left out of the session's history.
+- **An integration can have its server on the runner's machine.** Its package
+  names an address there, such as `http://127.0.0.1:9010/mcp`. The runner of the
+  turn that asks makes the call. AgentBus decides and records it first, as every
+  call.
+- **No package for such a server comes with this release.** You write your own,
+  for a server you run, and build AgentBus with it:
+  `tools/pack-registry.sh --from <your registry>`.
+- **Adding one asks no machine.** Its tools are listed once a turn runs where the
+  server is. Where nothing answers, a call fails and names the address and the
+  runner.
+- **An API key cannot call one.** Only a turn runs on a machine.
+- **Update your runners too.** The runner protocol is 20. On an older runner such
+  a call fails and says so. All else works as before.
+- **If you write packages:** `http` is for an MCP server on loopback that takes
+  no credential (`auth: none`). Every other address is `https`.
+
+### Fixed
+
+- **Antigravity's own reports on background tasks** no longer read as a message
+  from you.
+- **The total of `GET /api/v0/costs` says it is incomplete** (`cost_complete` is
+  false) when a session lost every reply it had in the range. It read as a
+  complete total before, `$0` when no other session had a call.
+- **A push that breaks half way is recorded as broken.** When a turn's git went
+  away during a push, the record could say that the integration's service
+  answered with something that is not git's. It now always says that the request
+  ended before it was whole.
+- **Codex turns on gpt-5.6-luna** now count toward the total cost.
+- **A command started after a stop is stopped too.** A script that catches the
+  stop can start another command. That command heard nothing until the turn was
+  forced to end, and could use up the whole wait. It is now asked to stop soon
+  after it starts.
+- **A package's link takes no `'`,** as it takes no other quote.
+- **A message sent as a turn ends is taken.** For a moment it could be refused
+  with "a turn is already running in this session".
+- **A Claude Code session with many tools no longer fails its next turn's first
+  calls.** After AgentBus was restarted, or a tool server was removed, the API
+  could refuse every call with "Tool definitions/code execution functions cannot
+  be mixed with other content". Claude Code then went on without tool search, and
+  sometimes on another model.
+  The last call Claude Code then tries was refused too, for an effort setting on
+  an earlier message, and no longer is.
+- **The service log goes on after a rotation that fails.** Before, when
+  `logs/service.log` was full and its new file could not be opened, nothing
+  more was logged until a restart.
+
+## 0.7.3 (2026-12-25)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.7.3)
+
+### Security
+
+- **Slack app-level tokens** (`xapp-1-...`) are hidden in error text, as `xox?-`
+  tokens already were.
+
+### Breaking
+
+- **Upgrade your data once.** Stop agentbus. Run `upgrade073`, which comes with
+  this release, with your data folder: `upgrade073 ~/.local/share/agentbus`.
+  Then start again. It gives every agent a key and keeps every key as it was.
+  An `on` whose key had been revoked is turned off: 0.7.1 refused what it
+  delivered. The upgrade removes no files. Until you run it, this release does
+  not start on the folder.
+- **The way back.** The upgrade first copies `jobs.db` beside itself and prints
+  the copy's name. Stop agentbus, put that copy in the place of `jobs.db`, and
+  start the older version.
+- **Every agent has a key of its own,** made with it. The agent's turns act with
+  it, and every turn's record names it. It has no value, so nothing can use it
+  from outside. `GET /api/v0/keys` lists it, and an agent's reply has `key_id`.
+- **A revoke is simple.** The key and every key made below it are refused from
+  their next use. Turns the key asked for still run, those that wait too: a turn
+  acts with its agent's key. Stop them yourself after a leak (`SECURITY.md`).
+- **A turn whose agent's key ended asks for no more work.** It finishes, but a
+  turn, an apply or another folder job it asks for gets 403.
+- **Your first key is the root.** Revoking it ends every key and every agent.
+- **Removing an agent ends its key,** and every key and agent made below it. A
+  turn that names it gets 403, not 400.
+- **`made_by` is always a key.** For what an agent's turn made, it is that
+  agent's key.
+- **A key has a policy, and it decides.** A key starts with everything the key
+  that makes it may do. Its policy only takes away: `allow` keeps only what it
+  names, `allow: []` keeps nothing, and `forbid` wins. Every request must pass
+  every key up to the root key, your first one.
+- **Nothing you use changes by the upgrade.** Every key and every agent may do
+  after it what it could before. Narrow them yourself, when you want to.
+- **A refused call says why.** The 403 names the action, the line that refused
+  it, whose act it was and the keys that decided. The record keeps it as
+  `action.refused`, refused reads too.
+- **A running turn keeps the lines it started with.** A change to its
+  agent's key, or its end, reaches the agent's next turn. Press Stop to end a turn now.
+- **`by_turn` names the turn** that asked for a key, beside `made_by`.
+- **An agent's name may not hold `*`**, since a policy reads it as a pattern.
+- **The event stream leaves out what a key may not read.** An event of no
+  session, such as a key's change, goes only to a key that may read what it
+  holds. A key with no lines taken away sees every event, as before.
+- **A revoked key's open event stream closes,** within 15 seconds, and sends
+  nothing recorded after the revoke. A changed policy holds on an open stream.
+- **A refusal repeated within a minute is counted, not recorded.** The next one
+  says how many were left out, in `repeats`.
+
+### Added
+
+- **See what work cost** with `GET /api/v0/costs?by=…`: by the key a turn acted
+  with (`acting_key`), the key that started the work (`starting_key`), agent,
+  session or turn, the most expensive first, over any time range. Calls with no
+  known price are listed by model, never counted as 0. The first start after the
+  upgrade builds an index for it: about 7 seconds on a record of 5 GB.
+- **Claude Opus 5.6 and Sonnet 5.6 have prices.** Calls recorded before this
+  release stay without one.
+- **Change a key's policy** with `PATCH /api/v0/keys/{id}` and the version you
+  read; a stale one answers 409. A key may only narrow itself, and a key above
+  it may give back what it took away.
+- **Read one key** with `GET /api/v0/keys/{id}`, the one you call with at
+  `/keys/me`, and what a revoke would end, and which turns go on, at
+  `/keys/{id}/made`.
+- **Signing in to the cockpit again ends nothing.** What you make in the browser
+  belongs to the key the sign-in acts with.
+- **Make an agent that may do less** with `policy` on `POST /api/v0/agents`: its
+  own key takes the lines.
+- **A cockpit sign-in takes no policy.** Change the key it holds; the refusal
+  names it.
+- **A package says what it needs and how to get it.** An integration package says
+  which token to make, with which rights, and where. A package can also name what
+  a runner must have, such as `codex`, and how to install it. `GET
+  /api/v0/packages` and `GET /api/v0/integrations` show each need, and whether it
+  is met now. Beside its `how`, a need can have a `short` line of a few words
+  and the `url` of the page where a person meets it.
+- **Saved agents show `ready` and `why`,** as integrations do. `why` is the first
+  need that is not met, in the package's own words. A turn on a machine without
+  the agent's program ends with those words too, when its package has them.
+- **An unmet need never stops an add.** You can add first and set up after.
+  AgentBus installs nothing. Until an integration's needs are met, its calls are
+  refused and not sent.
+- **If you write packages:** an integration package whose service takes a secret
+  must now have `needs.secret.how`. One whose service takes none may not.
+- **A package says what its agent may do.** An agent package can list the
+  policy lines its role needs, under `needs.policy`. `GET /api/v0/packages`
+  shows them before you make the agent, and the agent's own key gets them. Your
+  key must hold each `allow` line. Send `policy` to use your own lines instead.
+- **Agents you already have keep their keys as they are**, whatever a newer
+  package lists.
+- **Add an integration, then set its token.** Add GitHub from its package with
+  `POST /api/v0/integrations`, then save a GitHub token as the secret
+  `integration/github`. There is no second form and no repository to name. Until
+  the token is set, the integration is not ready, says what it needs, and sends
+  nothing. If GitHub refuses the token or does not answer within 30 seconds, the
+  token stays saved and the answer says why.
+- **A policy line decides each step:** `createIntegration` for the add and
+  `setSecret` for the token. A Direct agent has both.
+- **A token goes only to its package's own addresses.** The package fixes them,
+  and no request can name another. A service at another address is another
+  package.
+- **The token decides which repositories agents reach.** GitHub's own rules
+  limit pull requests, as they limit pushes. AgentBus keeps agents to no
+  repository and no branch. This replaces what the 0.7.2 list says of pull
+  requests (one repository, from `agent/*` onto `main`), which no release had.
+  It also replaces three more lines of that list: an add is from a package
+  only, the token is set after the add, and a Direct agent may do both.
+- **`GET /api/v0/integrations` says whether each one is ready**, or why not, and
+  lists the ones you can add.
+- **Each call through an integration is recorded** with its repository, when it
+  names one: a tool's call as well as git's.
+
+### Fixed
+
+- **A stopped turn's script does not go on to its next line.** When a turn ended
+  or was stopped, a script's running command could be stopped a moment before
+  the script itself, which then started its next command. AgentBus now stops the
+  script first. A script that ignores the stop still runs until it is forced to
+  end, 5 seconds later.
+- **A secret an agent sets through `call_api` stays out of the record** when a
+  rule holds or refuses the call. Before, that record held the value.
+- **A Claude Code turn no longer fails with the 400 that asks for the
+  `inline-tools` beta** (`tool_addition blocks require anthropic-beta`). A
+  request that does not carry the beta is sent without the earlier turns'
+  tool announcements, and they stay out for the rest of that turn.
+- **A Copy or Direct turn waits for no one again.** A command named by a
+  variable, such as `$DIR/tool`, was held for a person and then refused, though
+  no rule asked, and `run_command` refused it too. It now runs, unless one of
+  your Forbid rules could be it.
+- **The runner that `agentbus up` starts leaves when `up` stops during a
+  restart.** It could stay behind and keep trying to reach the stopped `up`.
+  Since 0.7.1 a restarted runner waits for a control that does not answer.
+  The one `up` starts now stops instead, and an `up` that still runs starts
+  the next one.
+
+## 0.7.2 (2026-12-23)
+
+Tagged, never published. Everything here ships in 0.7.3.
+
+### Security
+
+- **A Copy or Sandbox turn no longer reads the secrets' list**:
+  `GET /api/v0/secrets` is now at level permissions, as setting and removing
+  a secret are, and answers such a turn 403 (it answered 200 with the names).
+  An API key and a Direct turn read it as before.
+
+### Breaking
+
+- **A Forbid rule applies in every mode**: Direct and Copy turns still allow
+  every command and tool, but no longer what you forbid. An OpenCode or
+  Antigravity turn with a forbidden command now refuses to start in Copy and
+  Direct too, as it does in Sandbox. So does an OpenCode or Antigravity Copy
+  turn when you forbid `tool:edit`: with its own checks off it could not
+  keep edits off.
+- **Archiving a session now removes its files.** Its own home and its
+  workspace's copy go from every machine that holds them, with any work in
+  the copy you did not apply. Nothing checks for such work first: apply what
+  you want to keep. Your folder is never touched, and what happened stays in
+  the record. A turn that runs then finishes first, and a machine that is off
+  removes them when it is back. A copy that another open session of the
+  workspace shares stays until that session is archived too.
+- **AgentBus can archive idle sessions for you. It is off unless you turn it
+  on.** Set `[workspaces] archive_idle_days` in Settings (Permissions) to a
+  number of days. AgentBus then looks once a day, and archives each session
+  with no turn or message for that long. Its home and copy go, with any work
+  you did not apply. 0, the default, is off: no session goes by itself.
+- **Only you archive a session by hand.** An agent's turn, in any mode, can no
+  longer archive one; it can still rename one or bring one back.
+- **A message to an archived session brings it back**, as `archived: false`
+  does. Its next turn runs in a fresh copy of your folder and goes on from
+  the record; an agent that kept its history in the session's home, such as
+  Antigravity, gets the earlier turns as text.
+- **Removing a saved agent removes its own home** (`home: agent`) from every
+  machine it ran on, with the files it keeps there.
+- The record says what went: each machine writes `files.removed` with the
+  home, the copy, their bytes, the reason and the event that decided it.
+
+  **Upgrade:** upgrade control and every machine together. An older runner
+  refuses the removal, and the record says so. Sessions you archived and
+  agents you removed before this release keep their files; to clear such a
+  session, bring it back and archive it again.
+
+### Added
+
+- **Integrations**: add another service's MCP tools at the tools edge
+  (`POST /api/v0/integrations`), from a package or by hand, with a person's
+  own API key only: never a turn's token, nor a key a turn made. Control
+  adds its secret (`integration/<name>`) to each call; no turn holds it,
+  and removing the integration removes the secret. Set the secret before
+  you add one. Setting it again later is taken at once; a call that had not
+  left yet then fails, and is made again.
+- **GitHub through the edge**: the `github` package offers GitHub's reading
+  tools and pull requests from `agent/*` branches of one repository onto
+  `main` (no merge, no edits to pull requests), and git's own clone, fetch
+  and push.
+- **What a push may do is GitHub's to say.** Its rulesets and the token's own
+  rights are what limit a push. AgentBus limits no branch and refuses no tag,
+  delete or forced push. Set the rulesets and choose the token's rights
+  before you add the integration, and check that the token cannot bypass
+  them.
+- **git is passed through.** A turn's git reaches the service through
+  control, which adds the token and passes git's bytes on as they come,
+  without reading them. A refused push shows the service's own reason. No
+  header of the service reaches the turn, and its error pages are replaced
+  by fixed words. No size or time limit, and a small fixed buffer of memory
+  for each request. A turn or a key has at most 16 git requests under way at
+  once, and all of them 128.
+- Your rules decide git by two names, `<name>_git_read` and
+  `<name>_git_push`: allow, ask or forbid. An ask shows the repository. A
+  push over 1 MiB asks twice, because git sends it as two requests.
+- Each git request is recorded with its turn, repository, status and the
+  bytes each way. A status of 200 on a push does not say the service took
+  it: only git's own answer says that.
+- Integrations stay a generic pass-through, never an adapter per service. An
+  HTTP form never passes git's smart HTTP: that is the git form.
+- **The record tells of machines asking to join and coming back**:
+  `runner.asked` when a machine asks to join, `runner.declined` when that
+  request is refused, withdrawn or expires, and `runner.back` when a runner
+  that was gone asks for work again. A cockpit follows its Machines page on
+  the event stream instead of polling. `agentbus join` withdraws its request
+  on Ctrl-C (`DELETE /api/v0/runner/login`). `runner.gone` is now found from
+  control's queue, so a restart of control neither repeats nor loses one;
+  a runner's `runner.gone` and `runner.back` always take turns.
+- **Policy packages**: a package of kind `policy` holds a key's or an
+  agent's rules (allow, forbid, budget), and `POST /api/v0/packages/check`
+  checks one, naming any unknown level, action or resource. Every build lists
+  five presets: `default`, `read_only`, `builder`, `poster` and `organiser`.
+  Nothing reads them yet: no preset limits anything in this release.
+- **The event stream says when a turn is asked and taken, and when an on comes
+  or goes.** `GET /api/v0/events` has four new kinds: `turn.asked` (a turn
+  appeared in `GET /api/v0/turns`), `turn.taken` (a runner started on it, and
+  makes its copy next), `on.registered` and `on.removed` (with why). A client
+  can follow them in place of polling `GET /api/v0/turns` and
+  `GET /api/v0/ons`. Each is stored once, and carries ids and reasons, never a
+  prompt. A message a running turn takes in as a note is no turn, and gets no
+  `turn.asked`. Turns and ons from before the upgrade get none.
+- **Every operation names its level** in `openapi.json`, as
+  `x-agentbus-level`: read, write, delete, send or permissions. It decides
+  nothing yet; the classes still do.
+- **A queued turn says when it may start.** `not_before` on a turn is the time
+  it starts no earlier than, such as when AgentBus continues a turn after its
+  vendor could not be reached. It is gone once a runner takes the turn.
+- **A turn knows AgentBus's address**: every agent's environment holds
+  `AGENTBUS_URL` beside `AGENTBUS_TOKEN`, the address its runner reaches
+  control at, never plain http to another machine. An integration's `remote`
+  is now a path a turn joins to it.
+- **Wait for a turn to end with one read.** `GET /api/v0/turns/{id}?wait=25`
+  answers as soon as the turn ends, or after that many seconds (25 at most) with
+  the turn as it stands. A script or an assistant calls it in a loop, with no
+  sleeps of its own.
+
+### Changed
+
+- **A long list of changed files is folded.** In a turn's result message, a
+  list of more than 20 files shows a folder with many as one line, with how
+  many files were added, modified and deleted. The note that your folder
+  changed folds the same way. The record, the changes route and the diff are
+  as before.
+
+### Fixed
+
+- **A turn set up while control restarts goes on once control is back.** It
+  ended failed ("control's record of this session could not be read"), and
+  so did a session's next turn when the runner still held an earlier turn's
+  end to send first. The setup now waits for control, through a proxy's 502
+  too, and a stop meanwhile ends the turn as stopped.
+- **A turn queued while control restarts starts within 5 s of control's
+  return.** A runner whose takes failed while control was away waited up to
+  30 s between them, so such a turn could start a minute after control
+  stopped. The runner now tries again at most 5 s apart.
+- **An agent is told when a discard reset its session's copy.** The changes
+  nobody applied are dropped, but the conversation still shows them. The next
+  agent turn is now told so, once. When the copy was also removed since, it
+  reads one text that says both.
+- **A turn that gets the earlier turns as text is no longer told that dropped
+  files are there.** On every such turn, the text says after which turn the
+  working folder was removed or reset, and claims only the files changed since.
+- **A finished preview is never answered "not found" to its runner.** When the
+  one who asked read a preview the moment it ended, the runner could be told
+  that its job was unknown, though its end was saved. A cancel had the same gap.
+- **An integration says when the service refused its token.** Adding one with
+  a wrong token used to say the service could not be reached. Now the add, an
+  agent's later calls and git each say which it was: the token was refused
+  (401), the request was refused (403, which can also be a rate limit), the
+  service could not be reached, or it answered in a way AgentBus does not read.
+- **After a machine is lost during a turn, the session's next message runs.**
+  When it was already waiting, it could fail with "a turn is already running
+  in this session": the queue let it go a moment before the record showed the
+  lost turn as ended.
+- **An agent is told when its session runs in a new copy.** An archive, a
+  close or AgentBus's own put-away removes a session's copy, and its next turn
+  runs in a new one. The first agent turn there is now told so, and that work
+  the earlier turns did, commands included, and nobody applied is not in it.
+  Before, the agent could still report files from the old copy. The record
+  keeps the words in the turn's `context.added`, or in `context` on its
+  `turn.started` when they go before the prompt, as for Antigravity.
+- **A runner no longer makes an empty `.isolation` folder where it was
+  started.** It did so when it asked git for its version.
+- **On Linux, when the machine runs out of memory, the kernel picks a turn's
+  process before the runner.** Every process of a turn or command is ahead of
+  the runner for the kernel's own memory killer; a service such as
+  systemd-oomd or earlyoom picks by rules of its own. A failed turn says when the
+  kernel stopped a process for memory while it ran. A runner run by systemd
+  needs `OOMPolicy=continue` in its unit; the README shows one.
+- **A session's body may leave `workspace` out in the OpenAPI document**, as
+  the field's description says: with `agent` and `folder` or `folder_ref`,
+  AgentBus picks the workspace (#379).
+- The OpenAPI document lists the 500 that `GET /api/v0/harnesses`,
+  `GET /api/v0/folders` and `POST /api/v0/packages/check` send when the store
+  cannot be read, as it already did for `GET /api/v0/runners`.
+- **OpenRouter's cache writes are counted.** A Chat Completions reply's cache
+  write tokens are now recorded as such, no longer as plain input. Its video
+  and image token counts no longer raise a warning about an unknown field.
+- **A runner behind a proxy with a body limit gets its turns' ends and
+  records through.** A proxy such as nginx answers 413 to a body over its
+  limit (1 MB by default). A turn's record now goes in smaller batches until
+  they get through, and grows back to larger batches after a run of them goes
+  through, so a limit that was raised is used again; a finish too big for the
+  proxy goes again with its changes' diffs and contents left out, and marked
+  as left out. Before, such a turn ended as lost, and every next turn of its
+  session failed for up to 7 days.
+  Not covered yet: a single changed file larger than the proxy's limit, since
+  a file is uploaded whole, and a limit under about 350 KB. Raising the
+  proxy's limit to 10 MB avoids most of these (nginx: `client_max_body_size`).
+- **A proxy's 404 while control restarts no longer stops a running turn.** A
+  runner read any 404 to its heartbeat as "this turn is no longer yours" and
+  stopped the turn, and other refusals from a proxy in front of control could
+  end a turn's setup, its changes or a restarted runner's sign-in. A runner now
+  takes a status as control's only when control marked the reply as its own,
+  and waits out any other as it waits out control being away.
+- **One call that never gets through no longer holds a turn.** When control
+  answers a runner but one call of a turn does not reach it (a proxy that
+  refuses a big record batch with 413, or answers one route 503), the runner
+  stops waiting after three tries in a row: the turn's end goes without what
+  did not get through, and a record batch kept for later is tried less and
+  less often instead of every two seconds. The turn's finish itself is tried
+  for at least the attempt's lease first, so a proxy with one bad backend
+  does not make a turn that finished well end as lost.
+- **A turn's large events reach the record.** An event too big for one record
+  batch, such as a long reply or a tool's whole output, now reaches control
+  whole and in its place, sent in parts. Before, an event over about 1.5 MB
+  was left out with only a line in the runner's log, on any runner, and one
+  over a proxy's body limit held back the rest of its turn's record. When
+  control is busy taking other large events, a turn's end waits for them, for
+  about half a minute at most, and then goes without the rest of its record.
+  What names a model call follows later; an event that names none, sent after
+  the turn's end, is not stored. A turn that cannot start because a proxy
+  refused its session's earlier turns as too large, or because control had no
+  room for them, now says which.
+  Still left out for their size: an event over 16 MiB, which a
+  `record.left_out` in its place names with its kind and size; and every event
+  over about 1.5 MB of a runner older than this release, as before. Behind a
+  proxy whose limit is under about 350 KB, an event larger than that limit
+  stays in the runner's outbox and holds back the rest of its turn's record.
+  Behind a proxy with a body limit, turn changes now go in smaller packs too.
+- **A runner's report reaches control as soon as control is back.** A report
+  that met a stopped control (a new runner's first one, or one that changed:
+  a login that ran out, a tool that appeared) now goes once control answers
+  again, where it waited for the next probe, a minute later; until then a new
+  runner was routed no turn.
+- **Sign-in's 503 reply is described** in the OpenAPI document, so clients
+  can handle sign-in being unavailable here.
+- **A copy of a folder in a partly checked-out repository follows all of the
+  repository's ignore rules.** When a sparse checkout left a `.gitignore` off
+  the disk, above the folder, in it or below it, or in a repository's top, the
+  copy did not see it, so files a turn generated, such as Python's caches,
+  counted as its changes. The copy now reads that file from the repository's
+  index, as git does. Where a partly downloaded repository never fetched an
+  ignore file for a folder you have on disk, the copy, or its update, is
+  refused with a message saying so; running `git status` in the folder
+  fetches it. For a folder not on your disk nothing is refused: if a turn
+  makes it, its files count as changes, as before. With git older than 2.35,
+  a repository's top with a sparse index opens as before, without these
+  rules.
+- **Every end of a turn or command has one deadline.** A process that ignores
+  SIGTERM could get a second grace period, or a third, when a turn or command
+  was stopped, its runner stopped, or a turn ran on after its result. Now all
+  it started gets SIGTERM when the end begins, also a process that detached
+  itself, and SIGKILL when the one grace period ends. The end of a
+  command begins when its shell exits, also when a process it left still holds
+  its output; that process had a grace period of its own before.
+- **The end of a turn cannot hang on a paused parent process** where the runner
+  runs in its own user namespace on Linux. It waits for a listing of processes
+  until 5 seconds after its deadline at most. When none came, the runner's log
+  says so on a `run.unswept` line, and the runner's sweep looks again within
+  about a minute.
+- **A turn's end does not wait on a process that has already ended** where
+  nothing reaps it, as in a container with no init process. It waited 5
+  seconds.
+- **On Linux, a process whose main thread has ended is still stopped** while
+  its other threads run. It read as ended, so a turn's end could leave it.
+- **A restarted runner on Linux stops what an ended turn left running again.**
+  A runner in its own user namespace could not read the turn tags of
+  processes its earlier start left, so its sweep stopped none of them. Its
+  parent, outside the namespace, now reads them for it.
+- **A turn whose take met a record write that failed starts on the next
+  take.** Control kept the job it had claimed, so the turn waited out a 30 s
+  lease before any runner could take it again. Control now gives the claim
+  back at once.
+- **A turn or command that ends leaves nothing running.** One that left a
+  process which ignores SIGTERM could be reported ended a moment before that
+  process was. AgentBus now waits until it is gone, for a second at most.
+- **One usage field of the wrong type no longer loses a reply.** The text and
+  tool calls are recorded, that count is left unknown, the call's cost is
+  marked incomplete, and `schema.unexpected` names the field.
 
 ## 0.7.1 (2026-12-23)
 

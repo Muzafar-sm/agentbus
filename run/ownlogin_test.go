@@ -63,7 +63,7 @@ func ownLoginWallAfter(t *testing.T, ownLogin bool, access, standIn string, afte
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	req := Request{Harness: "claude", Folder: folder, Copy: true, Temp: t.TempDir(), Prompt: "hi", Access: access,
+	req := Request{Harness: "claude", Folder: folder, Boxed: true, Prompt: "hi", Access: access,
 		OwnLogin: ownLogin, StandIn: standIn, Token: "abt_turn", APIURL: "http://127.0.0.1:1"}
 	if after {
 		// The first turn ran on claude's own login, in the real home: it

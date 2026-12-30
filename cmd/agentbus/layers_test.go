@@ -31,20 +31,17 @@ const module = "github.com/staysup/agentbus"
 // codebase. Control
 // (api, jobs, queue, agents, store, the gateway, replay, settings) keeps the
 // record, the queue, the settings and the saved agents, and never touches a
-// person's folder: it knows a folder by its reference only. The folder side
-// (folders, connector) reads and writes the person's folders. The runner
-// side (runner, run, isolation) works in copies, and never imports the
-// folder side: each machine's runner reaches it through interfaces the
-// command wires (plans/IDENTITIES.md and plans/ARCHITECTURE.md in the
-// notes).
+// person's folder: it knows a folder by its reference only. The runner side
+// (runner, run) knows its machine's folders by path. It checks, lists and makes
+// one through package folders alone, and writes in one only as a Direct turn's
+// agent does (plans/IDENTITIES.md and plans/ARCHITECTURE.md in the notes).
 //
 // Within that: harness, what differs per harness, settings, the person's
 // settings, and tokenshape, the shapes of AgentBus's tokens, are at the
 // bottom and use nothing of the module; the gateway and the record know
 // nothing about jobs; run, which starts one turn, knows nothing about queues
 // or saved agents; agents, the saved agents, may use run and nothing of the
-// queue side; isolation, the session's copies, may use workspace and
-// nothing of the turn or queue side; the queue may use run and workspace,
+// queue side; the queue may use run and workspace,
 // never the reverse. folders, a machine's folders by path, uses nothing
 // of the module, and the control side (api, jobs, queue, agents, store, the
 // gateway, replay, settings) never uses it: control knows a folder by its
@@ -64,45 +61,49 @@ func TestPackageLayers(t *testing.T) {
 		// of the module: the gateway's guard and the secret store's Sender
 		// both read it, and credentials sits below the gateway.
 		{[]string{"tokenshape"}, anything},
+		// agentrow, a saved agent as control's database keeps it, uses
+		// nothing of the module: the queue stores it and agents reads it, and
+		// neither may use the other.
+		{[]string{"agentrow"}, anything},
 		{[]string{"gateway", "adapter", "event", "cost", "replay", "store", "body", "logfile"},
-			append([]string{"run", "agents", "workspace", "isolation", "api"}, jobSide...)},
-		{[]string{"run"}, append([]string{"agents", "workspace", "isolation", "api"}, jobSide...)},
-		{[]string{"agents"}, append([]string{"workspace", "isolation", "api"}, jobSide...)},
+			append([]string{"run", "agents", "workspace", "api"}, jobSide...)},
+		{[]string{"run"}, append([]string{"agents", "workspace", "api"}, jobSide...)},
+		{[]string{"agents"}, append([]string{"workspace", "api"}, jobSide...)},
 		// packages, the package record and its one check, may use agents
 		// for the agent kind's check, and nothing of the queue side, the
 		// API or a folder.
-		{[]string{"packages"}, append([]string{"workspace", "isolation", "api", "folders", "connector"}, jobSide...)},
-		{[]string{"workspace"}, append([]string{"run", "agents", "isolation", "api"}, jobSide...)},
-		{[]string{"isolation"}, append([]string{"run", "agents", "api", "gateway", "adapter", "event", "cost", "replay",
-			"store", "body", "logfile", "harness", "settings"}, jobSide...)},
+		{[]string{"packages"}, append([]string{"workspace", "api", "folders"}, jobSide...)},
+		{[]string{"workspace"}, append([]string{"run", "agents", "api"}, jobSide...)},
 		{[]string{"queue"}, []string{"jobs", "runner", "api"}},
 		{[]string{"jobs"}, []string{"runner", "api"}},
 		{[]string{"runner"}, []string{"api"}},
 		{[]string{"folders"}, anything},
-		{controlSide, []string{"folders", "connector", "isolation", "runner"}},
-		// The folder side uses the queue's types for its answers (and
-		// through them harness), and nothing of the runner side or of the
-		// record.
-		{[]string{"connector"}, []string{"run", "agents", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "jobs", "runner"}},
-		{[]string{"isolation", "run"}, []string{"folders", "connector"}},
-		{[]string{"runner"}, []string{"connector"}},
-		// applied, a workspace's applied state and its fold, uses nothing of
-		// the module: the record folds it, the queue holds it, and the folder
-		// side, which uses the queue's types, must not reach the record.
-		{[]string{"applied"}, anything},
+		{controlSide, []string{"folders", "runner"}},
+		{[]string{"run"}, []string{"folders"}},
+		// owndirs, the folders a runner makes for itself, uses nothing of the
+		// module.
+		{[]string{"runner/owndirs"}, anything},
+		// notice, the one shape of what AgentBus adds to a turn, uses nothing
+		// of the module: the queue, the runner side and replay write or read
+		// it, and the folder side must not reach the record through it.
+		{[]string{"notice"}, anything},
 		// credentials, where control's gateway gets a credential, uses
 		// nothing of the module but redact, clock and tokenshape: the
 		// redactor learns each secret it keeps, so the secret is hidden in
 		// any text, and the Sender sends no AgentBus token to a vendor.
-		{[]string{"credentials"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs"}, jobSide...)},
+		{[]string{"credentials"}, append([]string{"harness", "run", "agents", "workspace", "api", "gateway", "adapter", "event",
+			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders"}, jobSide...)},
+		// integrationrow, a change of an integration as control's database
+		// keeps it, uses nothing of the module, as agentrow: the queue stores
+		// it and integration writes it, and neither may use the other.
+		{[]string{"integrationrow"}, anything},
 		// integration, the integrations block, uses credentials (the one
-		// place a secret goes on a call) and redact, and nothing of the
+		// place a secret goes on a call), redact and policy (a kind's level),
+		// and nothing of the
 		// turn, queue, record or folder side: it is control's edge to
 		// another service.
-		{[]string{"integration"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "toolreg", "packages"}, jobSide...)},
+		{[]string{"integration"}, append([]string{"harness", "run", "agents", "workspace", "api", "gateway", "adapter", "event",
+			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "toolreg", "packages"}, jobSide...)},
 		// models, the lists of models control reads, uses nothing of the
 		// module.
 		{[]string{"models"}, anything},
@@ -112,14 +113,13 @@ func TestPackageLayers(t *testing.T) {
 		// homefiles, which copies the policy's home_files into a session's
 		// home, uses nothing of the module.
 		{[]string{"homefiles"}, anything},
-		{[]string{"blobs"}, anything},
 		// wall, the wall around a turn's processes, uses nothing of the
 		// module but proctag (a turn's tag passes the wall), and only the
 		// runner side uses it: control knows a wall by its level and the
 		// runner's report, never builds one.
-		{[]string{"wall"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
-			"homefiles", "applied", "models", "ids"}, jobSide...)},
+		{[]string{"wall"}, append([]string{"harness", "run", "agents", "workspace", "api", "gateway", "adapter", "event",
+			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "credentials", "netjail",
+			"homefiles", "models", "ids"}, jobSide...)},
 		{controlSide, []string{"wall"}},
 		// testwait, the one way a test waits, proctest, how a test reads a
 		// process's state, racetest, the race setting of a test's
@@ -138,10 +138,6 @@ func TestPackageLayers(t *testing.T) {
 		// clock, the one way product code reads the time, uses nothing of
 		// the module, so every package may use it.
 		{[]string{"clock"}, anything},
-		// gitmirror, the git adapter, uses nothing of the module: it names
-		// a remote, a credential handle (an HTTP client the edge makes)
-		// and the rules, never a host or a secret.
-		{[]string{"gitmirror"}, anything},
 	} {
 		for _, top := range c.pkgs {
 			pkgs := packagesUnder(t, top)
@@ -173,7 +169,7 @@ func TestPackageLayers(t *testing.T) {
 var anything = []string{"*"}
 
 // controlPackages are the control side: they never touch a person's folder.
-var controlPackages = []string{"api", "jobs", "queue", "agents", "packages", "store", "gateway", "replay", "settings", "credentials", "models", "integration", "gitmirror"}
+var controlPackages = []string{"api", "jobs", "queue", "agents", "packages", "store", "gateway", "replay", "settings", "credentials", "models", "integration"}
 
 // The calls that touch files or start programs. A control package makes
 // none of them, but where an entry of controlAllowed names it: its own data
@@ -189,9 +185,6 @@ var touchCalls = map[string][]string{
 	// The same calls through x/sys, which a package may use in place of
 	// syscall (the login's terminal opens /dev/ptmx that way).
 	"golang.org/x/sys/unix": {"Exec", "Open", "Openat", "Stat", "Lstat", "Unlink", "Rmdir", "Mkdir", "Rename", "Renameat", "Clonefile", "Clonefileat"},
-	// A folder go-git's storage reads and writes by its path. go-billy on
-	// an os.Root (osfs.FromRoot) opens no path, and is not one.
-	"github.com/go-git/go-billy/v6/osfs": {"New"},
 }
 
 // controlAllowed are "file function package.call" in control packages that
@@ -220,13 +213,6 @@ var controlAllowed = []string{
 	"credentials/secrets.go Files.temp os.Chmod",
 	"credentials/secrets.go Files.temp os.CreateTemp",
 	"credentials/secrets.go Files.temp os.Remove",
-	"settings/files.go Files.write filepath.EvalSymlinks",
-	"settings/files.go Files.write os.CreateTemp",
-	"settings/files.go Files.write os.Remove",
-	"settings/files.go Files.write os.Rename",
-	"settings/files.go Files.write os.Stat",
-	"settings/files.go isDir os.Stat",
-	"settings/files.go makeStarter os.OpenFile",
 	"settings/files.go readFile os.Lstat",
 	"settings/files.go readFile os.ReadFile",
 	"store/store.go Open os.OpenFile",
@@ -236,12 +222,35 @@ var controlAllowed = []string{
 	// os.Root the command hands it.
 }
 
-// Only the git adapter speaks git: no package but gitmirror imports go-git,
-// its tests neither (his rule, 2026-12-21: one adapter, never git code
-// spread through the core). The rule must see gitmirror's own imports.
-func TestOnlyGitMirrorImportsGoGit(t *testing.T) {
+// gitLibrary says path is a library that reads git's own formats: its
+// protocol, packs or objects. By a part of the path that names git, so one
+// not known today is seen too; a host such as github.com is not such a part.
+func gitLibrary(path string) bool {
+	for _, part := range strings.Split(path, "/") {
+		if p := strings.ToLower(part); p == "git" || strings.HasPrefix(p, "go-git") || strings.HasPrefix(p, "git-") || strings.HasPrefix(p, "git2go") ||
+			strings.HasPrefix(p, "gitprotocol") || strings.HasPrefix(p, "go-billy") {
+			return true
+		}
+	}
+	return false
+}
+
+// No package of the module imports a git library, its tests neither (his
+// decision, 2026-12-23): a turn's git reaches a git host through a plain
+// pass-through, and the host decides what is allowed. AgentBus never reads
+// git's protocol. go.mod is held to it too, so none waits there unused.
+func TestNoPackageImportsAGitLibrary(t *testing.T) {
 	t.Parallel()
-	seen := false
+	for path, want := range map[string]bool{
+		"github.com/go-git/go-git/v6/plumbing": true, "github.com/go-git/go-billy/v6": true, "github.com/libgit2/git2go/v34": true,
+		"gopkg.in/src-d/go-git.v4": true, "code.gitea.io/gitea/modules/git": true, "github.com/git-lfs/pktline": true,
+		module + "/integration": false, "github.com/staysup/agentbus/gateway": false, "net/http": false,
+	} {
+		if gitLibrary(path) != want {
+			t.Errorf("gitLibrary(%s) is %v", path, !want)
+		}
+	}
+	seen := 0
 	for _, pkg := range packagesUnder(t, ".") {
 		dir := filepath.Join(root(t), filepath.FromSlash(strings.TrimPrefix(strings.TrimPrefix(pkg, module), "/")))
 		for _, goos := range []string{"linux", "darwin"} {
@@ -257,19 +266,24 @@ func TestOnlyGitMirrorImportsGoGit(t *testing.T) {
 				t.Fatalf("%s: %v", pkg, err)
 			}
 			for _, imp := range slices.Concat(bp.Imports, bp.TestImports, bp.XTestImports) {
-				if !strings.HasPrefix(imp, "github.com/go-git/") {
-					continue
+				seen++
+				if gitLibrary(imp) {
+					t.Errorf("%s imports %s: no package reads git's protocol; the edge passes it on (integration/git.go)", strings.TrimPrefix(pkg, module+"/"), imp)
 				}
-				if pkg == module+"/gitmirror" {
-					seen = true
-					continue
-				}
-				t.Errorf("%s imports %s: only gitmirror, the git adapter, speaks git", strings.TrimPrefix(pkg, module+"/"), imp)
 			}
 		}
 	}
-	if !seen {
-		t.Fatal("gitmirror imports no go-git: the rule sees nothing")
+	if seen == 0 {
+		t.Fatal("no import was read: the rule sees nothing")
+	}
+	mod, err := os.ReadFile(filepath.Join(root(t), "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(mod), "\n") {
+		if f := strings.Fields(line); len(f) > 1 && strings.Contains(f[0], ".") && gitLibrary(f[0]) {
+			t.Errorf("go.mod requires %s, a git library", f[0])
+		}
 	}
 }
 
@@ -322,14 +336,14 @@ func TestControlTouchesNoFolder(t *testing.T) {
 		}
 	}
 	calls = append(calls, storeTouches(t)...)
-	for _, e := range touchFailures(calls, controlAllowed) {
+	for _, e := range touchFailures(calls, controlAllowed, storeOf) {
 		t.Error(e)
 	}
 }
 
 // touchFailures are the calls allowed does not list, and the entries of
 // allowed no call needs: the list only shrinks.
-func touchFailures(calls, allowed []string) []string {
+func touchFailures(calls, allowed []string, storeOf func(pkg string) string) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, call := range calls {
@@ -343,7 +357,7 @@ func touchFailures(calls, allowed []string) []string {
 		if storeOf(module+"/"+path.Dir(strings.Fields(call)[0])) != "" {
 			out = append(out, call+": a store touches a file by path, or by what is not its folder; go through the os.Root the command hands it (stores)")
 		} else {
-			out = append(out, call+": a control package touches files or starts a program; the folder side does that, a store keeps control's own state (stores), or add it to controlAllowed if it is the data folder's own")
+			out = append(out, call+": a control package touches files or starts a program; the runner side does that, a store keeps control's own state (stores), or add it to controlAllowed if it is the data folder's own")
 		}
 	}
 	for _, a := range allowed {
@@ -354,18 +368,47 @@ func touchFailures(calls, allowed []string) []string {
 	return out
 }
 
-// The check itself must see a call: the folder side makes many.
+// The runner writes in a person's folder only as a Direct turn's agent does. Its
+// own code reaches one through package folders alone, whose one write there is a
+// new, empty folder the person asked for (Make). Its other writes are the list it
+// keeps, in the runner's own folder.
+func TestTheRunnerWritesNoPersonsFolder(t *testing.T) {
+	t.Parallel()
+	reads := []string{"os.Stat", "os.Open", "os.ReadFile", "filepath.EvalSymlinks"}
+	var writes []string
+	for _, c := range touches(t, module+"/folders") {
+		if !slices.Contains(reads, strings.Fields(c)[2]) {
+			writes = append(writes, c)
+		}
+	}
+	want := []string{
+		"folders/browse.go Make os.Mkdir",
+		"folders/folders.go Registry.update os.WriteFile",
+		"folders/folders.go Registry.update os.Rename",
+		"folders/folders.go lockFile os.OpenFile",
+	}
+	if !slices.Equal(writes, want) {
+		t.Errorf("package folders writes %q, want %q", writes, want)
+	}
+	for _, c := range touches(t, module+"/runner") {
+		if strings.HasPrefix(c, "runner/folders.go ") {
+			t.Errorf("%s: a folder job touches files; package folders does that", c)
+		}
+	}
+}
+
+// The check itself must see a call: the folder list makes many.
 func TestControlTouchesSeesCalls(t *testing.T) {
 	t.Parallel()
-	calls := touches(t, module+"/connector")
+	calls := touches(t, module+"/folders")
 	found := false
 	for _, c := range calls {
-		if strings.HasSuffix(c, " os.OpenRoot") {
+		if strings.HasSuffix(c, " os.Stat") {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("the connector's calls %v lack os.OpenRoot", calls)
+		t.Fatalf("package folders' calls %v lack os.Stat", calls)
 	}
 }
 
@@ -781,14 +824,13 @@ func TestB(t *testing.T) {
 // Control keeps state only through stores (DESIGN_store_adapters.md in the
 // notes): a store is one package that owns one folder of control's data
 // folder, and is the only code that reads or writes it. The command opens
-// that folder once, as an os.Root (openStoreRoot), and hands the store the
+// that folder once, as an os.Root, and hands the store the
 // handle; os.Root refuses any name that leaves it, links too. The check
 // holds a store to the ways of touching a file by path it lists: os's
-// functions, syscall, unix, exec, ioutil, filepath's walks, go-billy's and
-// go-git's by a path (storeDenied), but those controlAllowed still lists,
-// and that list only shrinks. It does not see other libraries that open a
-// path themselves (sql.Open, zip.OpenReader, http.Dir and the like). Every
-// file of a store's folder must be one it read. The check reads the store's code type-checked, for each
+// functions, syscall, unix, exec, ioutil and filepath's walks (storeDenied),
+// but those controlAllowed still lists, and that list only shrinks. It does
+// not see other libraries that open a path themselves (sql.Open,
+// zip.OpenReader, http.Dir and the like). Every file of a store's folder must be one it read. The check reads the store's code type-checked, for each
 // system a release is built for, so it sees a call by the object it names,
 // whatever the code calls it: an import renamed or dotted, a function kept
 // as a value, a method promoted from an embedded field. A call into another
@@ -797,12 +839,12 @@ func TestB(t *testing.T) {
 //
 // The folder is named here by the command's own constant, so it is named
 // once, in the command.
-var stores = []struct{ pkg, dir string }{
-	// The git adapter's mirrors of the integrations' repositories.
-	{"gitmirror", mirrorsDir},
-	// The integrations control keeps, written whole by rename.
-	{"integration", integrationsDir},
-}
+//
+// None today. The integrations were the first, and are rows of jobs.db since
+// 0.7.3 (queue/integrations.go), so package integration touches no file at all
+// and is held to that as every control package is. A store added here is held
+// to the rule above.
+var stores []struct{ pkg, dir string }
 
 // storeOf is the folder of the store that is package pkg, or "".
 func storeOf(pkg string) string {
@@ -824,11 +866,6 @@ var storeDenied = map[string][]string{
 	"golang.org/x/sys/unix": {"*"},
 	"io/ioutil":             {"*"},
 	"plugin":                {"*"},
-	// go-billy by a path, or on the whole machine; on an os.Root
-	// (osfs.FromRoot) it opens no path.
-	"github.com/go-git/go-billy/v6/osfs": {"New", "Default"},
-	// go-git's own storage by a path.
-	"github.com/go-git/go-git/v6": {"PlainInit", "PlainInitWithOptions", "PlainOpen", "PlainOpenWithOptions", "PlainClone", "PlainCloneContext"},
 }
 
 // osPure are the functions of package os a store may call: they look no
@@ -867,6 +904,9 @@ func storeDenies(o types.Object) bool {
 // another build (import "C", a build tag), which a plain build may compile.
 func storeTouches(t *testing.T) []string {
 	t.Helper()
+	if len(stores) == 0 {
+		return nil // go list with no package named would list this folder's
+	}
 	var pkgs []string
 	for _, s := range stores {
 		pkgs = append(pkgs, module+"/"+s.pkg)
@@ -1121,7 +1161,7 @@ func TestStoresList(t *testing.T) {
 func TestStoreCheckSeesEachWayAround(t *testing.T) {
 	t.Parallel()
 	tr := typeTree(t, root(t), runtime.GOOS, "os", "io/fs", "errors", "io/ioutil", "os/exec", "syscall", "path/filepath", "plugin",
-		"golang.org/x/sys/unix", "github.com/go-git/go-billy/v6/osfs", "github.com/go-git/go-git/v6")
+		"golang.org/x/sys/unix")
 	for _, c := range []struct {
 		name, src string
 		want      []string
@@ -1161,10 +1201,6 @@ func (s S) f() { s.Start() }`, []string{"init exec.Cmd", "S.f exec.Cmd.Start"}},
 func f() { syscall.Open("x", 0, 0) }`, []string{"f syscall.Open"}},
 		{"x/sys/unix", `import "golang.org/x/sys/unix"
 func f() { unix.Openat(0, "x", 0, 0) }`, []string{"f unix.Openat"}},
-		{"go-billy by a path", `import "github.com/go-git/go-billy/v6/osfs"
-func f() { osfs.New("/"); _ = osfs.Default }`, []string{"f osfs.New", "f osfs.Default"}},
-		{"go-git by a path", `import git "github.com/go-git/go-git/v6"
-func f() { git.PlainOpen("/") }`, []string{"f git.PlainOpen"}},
 		{"a name that only looks like os", `type fake struct{}
 func (fake) ReadFile(string) ([]byte, error) { return nil, nil }
 func f() { os := fake{}; os.ReadFile("x") }`, nil},
@@ -1172,7 +1208,6 @@ func f() { os := fake{}; os.ReadFile("x") }`, nil},
 	"errors"
 	"io/fs"
 	"os"
-	"github.com/go-git/go-billy/v6/osfs"
 )
 func f(r *os.Root) error {
 	if _, err := r.ReadFile("x"); errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
@@ -1183,7 +1218,6 @@ func f(r *os.Root) error {
 		return err
 	}
 	w.Close()
-	osfs.FromRoot(r)
 	return r.Rename(".x", "x")
 }`, nil},
 	} {
@@ -1212,16 +1246,22 @@ func TestTouchFailures(t *testing.T) {
 	t.Parallel()
 	store := "integration/store.go Open os.ReadFile"
 	other := "api/x.go f os.Stat"
-	if got := touchFailures([]string{store, store}, []string{store}); len(got) != 0 {
+	storeOf := func(pkg string) string {
+		if pkg == module+"/integration" {
+			return "integrations"
+		}
+		return ""
+	}
+	if got := touchFailures([]string{store, store}, []string{store}, storeOf); len(got) != 0 {
 		t.Errorf("an allowed store call: %q", got)
 	}
-	if got := touchFailures([]string{store}, nil); len(got) != 1 || !strings.Contains(got[0], "a store touches a file by path") {
+	if got := touchFailures([]string{store}, nil, storeOf); len(got) != 1 || !strings.Contains(got[0], "a store touches a file by path") {
 		t.Errorf("a store's call by path: %q", got)
 	}
-	if got := touchFailures([]string{other}, nil); len(got) != 1 || !strings.Contains(got[0], "a control package touches files") {
+	if got := touchFailures([]string{other}, nil, storeOf); len(got) != 1 || !strings.Contains(got[0], "a control package touches files") {
 		t.Errorf("a control package's call: %q", got)
 	}
-	if got := touchFailures(nil, []string{store}); len(got) != 1 || !strings.Contains(got[0], "which no call needs any more") {
+	if got := touchFailures(nil, []string{store}, storeOf); len(got) != 1 || !strings.Contains(got[0], "which no call needs any more") {
 		t.Errorf("an entry no call needs: %q", got)
 	}
 }

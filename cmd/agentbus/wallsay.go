@@ -8,7 +8,7 @@ import (
 )
 
 // startWallSay has up say, where the person started it, what each online
-// runner's wall probe found: that Copy and Sandbox turns cannot start on that
+// runner's wall probe found: that turns in the box cannot start on that
 // machine and why, as soon as the runner reports it, and again when that
 // changes. up probes nothing itself: it reads the report each runner sent to
 // control (queue.Capabilities.Wall), the one GET /api/v0/runners lists and a
@@ -50,7 +50,7 @@ func (s *service) startWallSay(logf func(string, ...any)) {
 
 // wallSay is what up says when the wall report of the runner named name
 // moves from said (nil before the first) to w: the runner's own problem,
-// word for word, when it is new; that Copy and Sandbox can start, when a
+// word for word, when it is new; that they can start, when a
 // problem it said is gone; and once, that its walls close Unix sockets.
 // Nothing when nothing a person acts on changed.
 func wallSay(name string, said, w *queue.WallReport) []string {
@@ -58,11 +58,11 @@ func wallSay(name string, said, w *queue.WallReport) []string {
 	switch {
 	case w.Problem != "":
 		if said == nil || said.Problem != w.Problem {
-			out = append(out, "Copy and Sandbox turns cannot start on "+name+": "+w.Problem+". Direct turns still run")
+			out = append(out, "Turns in the box cannot start on "+name+": "+w.Problem+". Turns with no box still run")
 		}
 		return out
 	case said != nil && said.Problem != "":
-		out = append(out, "Copy and Sandbox turns can start on "+name+" now")
+		out = append(out, "Turns in the box can start on "+name+" now")
 	}
 	if w.NoSockets && (said == nil || !said.NoSockets) {
 		out = append(out, name+": "+wall.SocketsClosed)

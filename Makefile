@@ -1,4 +1,4 @@
-.PHONY: test gate gate-fast gate-rest gate-group gate-groups launch-check
+.PHONY: test gate gate-fast gate-rest gate-group gate-groups launch-check real-box-list
 
 # Unit tests: seconds. Tests that start child processes or wait on real time
 # carry the integration build tag and run in the gate.
@@ -40,12 +40,12 @@ gate:
 	go test -race $(RACE_SKIP) -tags integration -timeout 40m $(TEST_LOAD) ./...
 	# The launch golden again with the temp folder at /tmp, as on Linux: a mask
 	# that differs there fails here too (c86277a passed on the Mac, failed in CI).
-	# A Copy turn's wall does not allow writing /tmp: there it is left to CI,
+	# A boxed turn's wall does not allow writing /tmp: there it is left to CI,
 	# whose Linux gate runs every test with /tmp as its temp folder.
 	@if d=$$(mktemp -d /tmp/agentbus-gate.XXXXXX 2>/dev/null); then rmdir "$$d"; \
 		echo "TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden\$$' ./cmd/agentbus"; \
 		TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden$$' ./cmd/agentbus; \
-	else echo "make gate: skipped the launch golden with TMPDIR=/tmp: /tmp is not writable here (a Copy turn's wall); CI's Linux gate runs it with /tmp as the temp folder"; fi
+	else echo "make gate: skipped the launch golden with TMPDIR=/tmp: /tmp is not writable here (a boxed turn's wall); CI's Linux gate runs it with /tmp as the temp folder"; fi
 	go build ./cmd/agentbus
 
 # make gate-fast is make gate with SQLite's own code, modernc.org/sqlite and
@@ -74,6 +74,8 @@ gate-fast: gate
 # (alone, with -p 1 -parallel 2: api 416s, queue 374s, runner 235s, store
 # 196s, replay 195s, jobs 116s; every other package 50s or less). wall and
 # run stay in gate-rest, which macos.yml runs with AGENTBUS_WALL_REQUIRED=1.
+# Every part runs the real-box tests too, where srt is missing and they skip;
+# REAL_BOX below is where they run with srt.
 # tools/gatecheck runs these targets and checks every test runs exactly once.
 TEST_GROUPS := 8
 GROUPED := ./cmd/agentbus ./api ./runner ./queue ./store ./replay ./jobs
@@ -88,7 +90,7 @@ gate-rest:
 	@if d=$$(mktemp -d /tmp/agentbus-gate.XXXXXX 2>/dev/null); then rmdir "$$d"; \
 		echo "TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden\$$' ./cmd/agentbus"; \
 		TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden$$' ./cmd/agentbus; \
-	else echo "make gate-rest: skipped the launch golden with TMPDIR=/tmp: /tmp is not writable here (a Copy turn's wall); CI's Linux gate runs it with /tmp as the temp folder"; fi
+	else echo "make gate-rest: skipped the launch golden with TMPDIR=/tmp: /tmp is not writable here (a boxed turn's wall); CI's Linux gate runs it with /tmp as the temp folder"; fi
 	go build ./cmd/agentbus
 
 gate-group:
@@ -104,13 +106,28 @@ gate-groups:
 	@failed=; for g in $$(seq 1 $(TEST_GROUPS)); do $(MAKE) --no-print-directory gate-group G=$$g || failed="$$failed $$g"; done; \
 		if [ -n "$$failed" ]; then echo "make gate-groups: group(s)$$failed failed"; exit 1; fi
 
+# The tests that need the real box (srt, and on Linux bwrap in a user
+# namespace), the one list of them: ci.yml's wall job runs each entry through
+# tools/ci-realbox.sh with srt and AGENTBUS_WALL_REQUIRED=1, so a missing srt
+# or a skip fails it. An entry is a package, all its tests, or
+# package=pattern, the tests -run selects. tools/gatecheck fails when a test
+# that reads AGENTBUS_WALL_REQUIRED is in no entry, when a test skips naming
+# srt without reading it, and when a pattern selects another test or none.
+# (2026-12-28: cmd/agentbus's three TestXProcRealWall* ran nowhere with srt,
+# and one had been wrong on Linux for a while.)
+REAL_BOX := ./wall ./run ./cmd/agentbus=^TestXProcRealWall
+
+real-box-list:
+	@printf '%s\n' $(REAL_BOX)
+
 # The launch check (tools/launch-check.sh) on this checkout: a release folder
-# packed from it, installed with its own install.sh, then a first session, a
-# review and an apply through the public API, with a fake claude. CI runs it in
+# packed from it, installed with its own install.sh, then a first Direct
+# session, a review of its turn, and a Copy workspace refused (Copy is retired,
+# 0.7.7) through the public API, with a fake claude. CI runs it in
 # its wall job, so a changed route or flag fails the change that made it. The
 # wall's tools must be on PATH (tools/ci-srt.sh installs srt), or this
 # platform's tools bundle in build/tools (tools/pack-tools.sh). Not from an
-# agent's Copy or Sandbox turn: its wall cannot start inside another.
+# agent's turn in the box: its wall cannot start inside another.
 LAUNCH_CHECK_VERSION := 0.0.0-checkout
 launch-check:
 	sh tools/pack-checkout.sh build/launch-check $(LAUNCH_CHECK_VERSION)

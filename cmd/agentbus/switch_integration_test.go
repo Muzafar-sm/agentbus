@@ -53,7 +53,7 @@ func TestSwitchAgentPerMessage(t *testing.T) {
 	home := t.TempDir()
 	svc := openRouterService(t, home, up.URL+"/api")
 	tok := readToken(t, home)
-	routed := map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
+	routed := map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"}
 	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", routed)
 	if code != http.StatusCreated {
@@ -73,7 +73,7 @@ func TestSwitchAgentPerMessage(t *testing.T) {
 
 	// Turn 1: Claude Code on OpenRouter, one model call.
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "1")
-	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ds, "folder": folder, "isolate": false, "prompt": "first question"})
+	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ds, "folder": folder, "prompt": "first question"})
 	if code != http.StatusAccepted {
 		t.Fatalf("turn 1: %d %s", code, raw)
 	}

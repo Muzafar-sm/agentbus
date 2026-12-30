@@ -42,10 +42,10 @@ import (
 )
 
 // Inventory is what a runner can run at once, per class. The classes stay
-// apart so an apply never waits behind turns (folderKinds).
+// apart so a folder check never waits behind turns (folderKinds).
 type Inventory struct {
 	Turns      Class `json:"turns" doc:"Turns agents start, at once, by default: the machine's own default, which its runner works out (half its CPUs, at least 2 and at most 8) and reports. A value set on the machine's row replaces it (capacity in GET /api/v0/runners). 0 from a runner that reports none: its machine runs no delegated turn until it does."`
-	FolderJobs Class `json:"folder_jobs" doc:"Folder jobs (an apply, a preview, a folder's check), at once."`
+	FolderJobs Class `json:"folder_jobs" doc:"Folder jobs (a folder's check, a machine's folder list), at once."`
 	CPUs       int   `json:"cpus,omitempty" doc:"The machine's logical CPUs, as the runner counts them: what its default turns at once is worked out from, on the machine. Absent from a runner before 0.6.11."`
 }
 

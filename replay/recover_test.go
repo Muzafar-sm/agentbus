@@ -24,7 +24,7 @@ func replayTurn(t *testing.T, src *fakeSource, r *Replayer, id, prompt, reply, s
 		t.Fatalf("%s: base: %v", id, err)
 	}
 	src.addTurn(id, prompt, plan.Turn)
-	rw := r.Rewrite("s", id, []byte(t2First(prompt)))
+	rw := r.Rewrite("s", id, []byte(t2First(prompt)), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("%s: refused or unchanged: %+v", id, rw.Events)
 	}
@@ -459,7 +459,7 @@ func TestUnknownLayoutIsNotNotActedOn(t *testing.T) {
 		t.Fatalf("base err %v, want a refusal naming the layout", err)
 	}
 	src.addTurn("t3", "did you fix it?", "t2")
-	if rw := r.Rewrite("s", "t3", []byte(t2First("did you fix it?"))); rw.Refuse == nil || !strings.Contains(rw.Events[0].Error, "layout the gateway does not know") {
+	if rw := r.Rewrite("s", "t3", []byte(t2First("did you fix it?")), allBetas); rw.Refuse == nil || !strings.Contains(rw.Events[0].Error, "layout the gateway does not know") {
 		t.Errorf("t3 spliced %s, want replay.failed", rw.Body)
 	}
 

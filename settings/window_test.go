@@ -1,6 +1,8 @@
 package settings
 
-import "testing"
+import (
+	"testing"
+)
 
 // The windows are Anthropic's Context windows page, read 2026-11-28, which
 // names every 1M model and says the rest hold 200k: the 4.5 generation holds

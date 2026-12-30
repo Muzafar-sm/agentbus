@@ -33,6 +33,10 @@ func (s *Store) ReturnFreePages() (int64, error) {
 	if err := s.w.QueryRow(`SELECT (SELECT page_count FROM pragma_page_count), (SELECT page_size FROM pragma_page_size)`).Scan(&before, &pageSize); err != nil {
 		return 0, fmt.Errorf("store: read the free pages: %w", err)
 	}
+	// VACUUM may give rows new rowids.
+	if err := s.resetSearch(s.w); err != nil {
+		return 0, fmt.Errorf("store: return the free pages: %w", err)
+	}
 	if _, err := s.w.Exec(`VACUUM`); err != nil {
 		return 0, fmt.Errorf("store: return the free pages: %w", err)
 	}

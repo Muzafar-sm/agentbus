@@ -8,34 +8,6 @@ import (
 	"testing"
 )
 
-// Every Get reads its workspace's head (workspaceOf): each of its four
-// parts searches jobs_workspace, never every job's JSON (2026-11-28: 4 ms a
-// read at 1,000 jobs, and 870 reads at a start, 2.8 s of it).
-func TestWorkspaceHeadUsesItsIndex(t *testing.T) {
-	q, _ := open(t)
-	rows, err := q.db.Query("EXPLAIN QUERY PLAN "+workspaceHeadSQL, DefaultTeam, "ws", DefaultTeam, "ws", DefaultTeam, "ws", DefaultTeam, "ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var plan []string
-	for rows.Next() {
-		var id, parent, unused int
-		var detail string
-		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-			t.Fatal(err)
-		}
-		plan = append(plan, detail)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	all := strings.Join(plan, " | ")
-	if n := strings.Count(all, "USING INDEX jobs_workspace (team=? AND <expr>=? AND kind=?)"); n != 4 || len(scansOf(all, workspaceHeadSQL, "jobs")) > 0 {
-		t.Errorf("%d of the four parts search jobs_workspace:\n%s", n, all)
-	}
-}
-
 // The triggers that give each end its number read the highest one given, at
 // every end. The read searches its partial index from the top, never every
 // job (CodeRabbit on 0.6.14 part B: with no IS NOT NULL term SQLite could not
@@ -173,6 +145,35 @@ func TestTurnListQueueReadsUseTheirIndexes(t *testing.T) {
 	}
 }
 
+// The turn list's waiting turns find the one machine that may take them by
+// turn and by copy, never by reading every job or copy.
+func TestFixedMachinesUseTheirIndexes(t *testing.T) {
+	q, _ := open(t)
+	rows, err := q.db.Query("EXPLAIN QUERY PLAN "+fixedMachinesSQL, `["t_1"]`, DefaultTeam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(plan, " | ")
+	for _, want := range []string{"SEARCH j USING INDEX jobs_turn (turn=?)", "SEARCH s USING INDEX sqlite_autoindex_copies_1 (id=?)", "SEARCH f USING INDEX sqlite_autoindex_copies_1 (id=?)"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("plan %q lacks %q", all, want)
+		}
+	}
+}
+
 // A close or put-away's end ends the turns it passed (endClosedTx) in End's
 // writer. The update searches jobs_queue for the team's queued jobs, never
 // every job the queue ever held (Agy review of the disk step: SCAN jobs on
@@ -278,5 +279,19 @@ func TestScansOfNamesEveryAlias(t *testing.T) {
 	plan := "SCAN j | SEARCH a USING INDEX attempts_job (job=?) | SCAN lb USING COVERING INDEX jobs_queue | SCAN o | SCAN jobs | SCAN json_each VIRTUAL TABLE INDEX 1:"
 	if got := scansOf(plan, q, "jobs"); !slices.Equal(got, []string{"SCAN j", "SCAN lb USING COVERING INDEX jobs_queue", "SCAN jobs"}) {
 		t.Fatalf("scans of jobs: %q", got)
+	}
+}
+
+// A removal's look for first turns runs in the write transaction that hands the
+// removal out: it reads the workspace's jobs, never every job there was.
+func TestFirstAskedReadsOnlyItsWorkspace(t *testing.T) {
+	q, _ := open(t)
+	plan := planOf(t, q, firstAskedSQL, DefaultTeam, "ws", 5)
+	if !strings.Contains(plan, "SEARCH j USING INDEX jobs_workspace (team=? AND <expr>=? AND kind=?)") || !strings.Contains(plan, "(team=? AND session=? AND kind=?)") || strings.Contains(plan, "SCAN") {
+		t.Errorf("the plan:\n%s", plan)
+	}
+	plan = planOf(t, q, turnWaitsSQL, DefaultTeam, "ws", 5, "s")
+	if !strings.Contains(plan, "SEARCH j USING INDEX jobs_workspace (team=? AND <expr>=? AND kind=?)") || strings.Contains(plan, "SCAN") {
+		t.Errorf("the plan of the turns that wait:\n%s", plan)
 	}
 }

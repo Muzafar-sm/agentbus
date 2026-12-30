@@ -52,7 +52,7 @@ func TestAnsweringIsFixedWhenMade(t *testing.T) {
 	s := ask.Session
 	in := func(l Links) Job {
 		t.Helper()
-		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Session: ids.SessionID(s), Folder: "/x", Isolate: true, Prompt: "hi"}, l, testLimits, nil)
+		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(s), Folder: "/x", Prompt: "hi"}, l, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,7 +108,7 @@ func TestDeliveryRepliesToTheAsk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	did, why, err := q.deliverResult(DefaultTeam, "on_1", parent.Session, Maker{Session: parent.Session, Turn: parent.Turn}, child, nil, nil, nil, nil, nil)
+	did, why, err := q.deliverResult(DefaultTeam, "on_1", parent.Session, Maker{Session: parent.Session, Turn: parent.Turn}, child, nil, nil, nil, nil)
 	if err != nil || why != "" || did == "" {
 		t.Fatalf("deliver: %q %q %v", did, why, err)
 	}

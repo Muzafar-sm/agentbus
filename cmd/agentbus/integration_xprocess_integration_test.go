@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/cgi"
@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,9 +35,10 @@ type fakeGitHub struct {
 	root string // GIT_PROJECT_ROOT
 
 	mu      sync.Mutex
-	mcp     int      // MCP requests
-	headers []string // every header value sent to it
-	calls   []string // tools/call names
+	silent  func(w http.ResponseWriter, r *http.Request) // answers git in the backend's place, when set
+	mcp     int                                          // MCP requests
+	headers []string                                     // every header value sent to it
+	calls   []string                                     // tools/call names
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -49,7 +51,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	git := &cgi.Handler{Path: filepath.Join(strings.TrimSpace(string(backend)), "git-http-backend"),
 		Env: []string{"GIT_PROJECT_ROOT=" + g.root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + g.root}}
 	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+ghMarked))
-	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	g.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		for _, vs := range r.Header {
 			g.headers = append(g.headers, vs...)
@@ -64,6 +66,15 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			}
 			r2 := r.Clone(r.Context())
 			r2.URL.Path = strings.TrimPrefix(r.URL.Path, "/git")
+			// net/http/cgi takes no chunked body; git http-backend does.
+			r2.TransferEncoding = nil
+			g.mu.Lock()
+			silent := g.silent
+			g.mu.Unlock()
+			if silent != nil {
+				silent(w, r2)
+				return
+			}
 			git.ServeHTTP(w, r2)
 		case r.URL.Path == "/mcp/":
 			g.serveMCP(w, r)
@@ -192,20 +203,20 @@ func mustEdgeGit(t *testing.T, dir string, args ...string) string {
 }
 
 // The test of 0.7.2 item 1, across processes: control and a separate
-// runner. The person sets the secret integration/github and adds the github
-// package's integration pointed at a fake GitHub. A turn whose rules allow
-// the github_* tools lists them and opens a pull request: the call reaches
+// runner. The person saves the secret integration/github, which adds the
+// github package's integration, pointed at a fake GitHub. A turn whose key narrows
+// nothing lists its tools and opens a pull request: the call reaches
 // the fake with the secret and without the turn's token, and the record
-// holds integration.requested before integration.completed, kind tool:send,
-// secret integration/github. A turn whose rules do not allow them does not
+// holds integration.requested before integration.completed, kind tool:write,
+// secret integration/github. A turn whose key forbids it does not
 // list them. git's own push through the edge lands a commit with a deleted,
-// a binary and an executable file on agent/*; main, a tag and a
-// non-fast-forward are refused at the edge. With the secret removed a call
+// a binary and an executable file (TestXProcGitOperations does the rest of
+// git). With the secret removed a call
 // is refused and nothing leaves. The token is in no answer, event, log or
 // file of control's (but its secret file) or the runner's.
 // edgeFixture is control and a separate runner process, a fake GitHub with
 // the repository o/r (main with keep.txt and gone.txt), the secret
-// integration/github set and the github package's integration added.
+// integration/github set for the github package's integration, added before it.
 type edgeFixture struct {
 	x               *xproc
 	gh              *fakeGitHub
@@ -216,7 +227,85 @@ type edgeFixture struct {
 	fs              []xFolder
 }
 
-func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
+// registryAt is a copy of the tests' registry whose github package has the
+// service at base.
+func registryAt(t *testing.T, base string) string {
+	t.Helper()
+	return registryOf(t, "../../packages/testdata/registry", base)
+}
+
+// registryOf is registryAt for the registry in from.
+func registryOf(t *testing.T, from, base string) string {
+	t.Helper()
+	reg := t.TempDir()
+	if err := os.CopyFS(reg, os.DirFS(from)); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(reg, "integrations", "github.yaml")
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	for from, to := range map[string]string{"endpoint: https://api.githubcopilot.com/mcp/\n": base + "/mcp/", "endpoint: https://github.com\n": base + "/git"} {
+		if strings.Count(text, from) != 1 {
+			t.Fatalf("the github package has no %q", from)
+		}
+		text = strings.Replace(text, from, "endpoint: "+to+"\n", 1)
+	}
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return reg
+}
+
+// certFile is a PEM file with srv's certificate.
+func certFile(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "cert.pem")
+	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// savedSecret is what the tests read of a secret's save.
+type savedSecret struct {
+	Integration *struct {
+		Name  string `json:"name"`
+		Ready bool   `json:"ready"`
+		Why   string `json:"why"`
+	} `json:"integration"`
+}
+
+// saveSecret sets the secret name, whatever is kept, as the person does.
+func (x *xproc) saveSecret(t *testing.T, name, value string) (out savedSecret) {
+	t.Helper()
+	req, _ := http.NewRequest("PUT", x.base+"/api/v0/secrets/"+name, strings.NewReader(`{"value":"`+value+`"}`))
+	req.Header.Set("Authorization", "Bearer "+x.tok)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", "*")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || strings.Contains(string(b), value) || json.Unmarshal(b, &out) != nil {
+		t.Fatalf("set the secret: %d %s", resp.StatusCode, strings.ReplaceAll(string(b), value, "[value]"))
+	}
+	return out
+}
+
+// addedEdgeFixture is an edgeFixture whose integration has no secret yet.
+func addedEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
+	t.Helper()
+	return edgeFixtureVia(t, nil, nil, agentEnv...)
+}
+
+// edgeFixtureVia is addedEdgeFixture whose control has serverEnv too, and whose
+// runner reaches control at the address via gives for control's own, when set.
+func edgeFixtureVia(t *testing.T, serverEnv []string, via func(base string) string, agentEnv ...string) *edgeFixture {
 	t.Helper()
 	f := &edgeFixture{gh: newFakeGitHub(t)}
 	seed := t.TempDir()
@@ -229,75 +318,80 @@ func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 	mustEdgeGit(t, f.gh.root, "clone", "-q", "--bare", seed, f.bare)
 	mustEdgeGit(t, f.bare, "config", "http.receivepack", "true")
 
-	reg, err := filepath.Abs("../../packages/testdata/registry")
-	if err != nil {
-		t.Fatal(err)
-	}
+	reg := registryAt(t, f.gh.srv.URL)
 	folder := t.TempDir()
-	f.x = startServerEnv(t, []string{"AGENTBUS_TEST_PACKAGES=" + reg}, "claude")
+	f.x = startServerEnv(t, append([]string{"AGENTBUS_TEST_PACKAGES=" + reg, "AGENTBUS_TEST_INTEGRATION_ROOTS=" + certFile(t, f.gh.srv)}, serverEnv...), "claude")
 	f.report = filepath.Join(t.TempDir(), "report")
 	f.release = filepath.Join(t.TempDir(), "go")
 	f.x.setAgentEnv("ABTEST_FAKE_OUT="+f.report, "ABTEST_FAKE_WAIT="+f.release, "ABTEST_FAKE_STDOUT=done")
 	f.x.setAgentEnv(agentEnv...)
-	f.x.addRunner("far", folder)
-
-	// The secret, then the integration from the package.
-	req, _ := http.NewRequest("PUT", f.x.base+"/api/v0/secrets/integration/github", strings.NewReader(`{"value":"`+ghMarked+`"}`))
-	req.Header.Set("Authorization", "Bearer "+f.x.tok)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("If-None-Match", "*")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("set the secret: %v %v", err, resp)
+	at := f.x.base
+	if via != nil {
+		at = via(at)
 	}
-	resp.Body.Close()
-	code, raw := f.x.post("/api/v0/integrations", map[string]any{"from": map[string]any{"package": "github"},
-		"with": map[string]any{"mcp_endpoint": f.gh.srv.URL + "/mcp/", "git_endpoint": f.gh.srv.URL + "/git", "repo": "o/r"}})
-	if code != 201 {
+	f.x.addRunnerVia(at, "far", folder)
+
+	if code, raw := f.x.post("/api/v0/integrations", map[string]any{"from": map[string]any{"package": "github"}}); code != 201 {
 		t.Fatalf("add the integration: %d %s", code, raw)
 	}
-	var added struct {
-		Remote   string   `json:"remote"`
-		Unlisted []string `json:"unlisted"`
-	}
-	json.Unmarshal(raw, &added)
-	f.remote, f.unlisted = added.Remote, added.Unlisted
 	f.fs = f.x.folders()
 	return f
 }
 
-// setRules sets the policy's allow list to allow, with no tool:* and no
-// tool:github_* rule of before, and its forbid list to forbid.
-func (f *edgeFixture) setRules(t *testing.T, allow, forbid []string) {
+// newEdgeFixture is addedEdgeFixture with the secret set.
+func newEdgeFixture(t *testing.T, agentEnv ...string) *edgeFixture {
 	t.Helper()
-	code, raw := f.x.get("/api/v0/settings/permissions")
-	if code != 200 {
-		t.Fatalf("permissions: %d %s", code, raw)
+	f := addedEdgeFixture(t, agentEnv...)
+	saved := f.x.saveSecret(t, "integration/github", ghMarked)
+	if saved.Integration == nil || !saved.Integration.Ready || saved.Integration.Name != "github" {
+		t.Fatalf("set the secret: %+v", saved.Integration)
 	}
-	var p map[string]any
-	json.Unmarshal(raw, &p)
-	delete(p, "not_applying")
-	list := []any{}
-	if a, ok := p["allow"].([]any); ok {
-		for _, r := range a {
-			// tool:*, the default, allows every tool, these too: the
-			// rules here name each tool or none.
-			if s, _ := r.(string); !strings.HasPrefix(s, "tool:github_") && s != "tool:*" {
-				list = append(list, r)
-			}
+	code, raw := f.x.get("/api/v0/integrations/github")
+	var added struct {
+		Remote string `json:"remote"`
+		MCP    struct {
+			Tools []struct {
+				Name   string         `json:"name"`
+				Inputs map[string]any `json:"inputs"`
+			} `json:"tools"`
+		} `json:"mcp"`
+	}
+	if code != 200 || json.Unmarshal(raw, &added) != nil {
+		t.Fatalf("read the integration: %d %s", code, raw)
+	}
+	f.remote = added.Remote
+	for _, tool := range added.MCP.Tools {
+		if tool.Inputs == nil {
+			f.unlisted = append(f.unlisted, tool.Name)
 		}
 	}
-	for _, r := range allow {
-		list = append(list, r)
+	return f
+}
+
+// agent saves an agent of mode whose own key holds the lines spec, and answers
+// its id.
+func (f *edgeFixture) agent(t *testing.T, name, mode string, spec map[string]any) string {
+	t.Helper()
+	agentBody := map[string]any{"name": name, "mode": mode, "harness": "claude", "access": "subscription", "policy": spec}
+	code, raw := f.x.post("/api/v0/agents", agentBody)
+	var a struct{ ID string }
+	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
+		t.Fatalf("save agent %s: %d %s", name, code, raw)
 	}
-	p["allow"] = list
-	p["forbid"] = forbid
-	if forbid == nil {
-		p["forbid"] = []string{}
+	return a.ID
+}
+
+// forbids is a policy that forbids each line, an action and its object.
+func forbids(lines ...[2]string) map[string]any {
+	var out []any
+	for _, l := range lines {
+		r := map[string]any{"action": l[0]}
+		if l[1] != "" {
+			r["on"] = l[1]
+		}
+		out = append(out, r)
 	}
-	if code, raw := f.x.do("PUT", "/api/v0/settings/permissions", p); code != 200 {
-		t.Fatalf("set permissions: %d %s", code, raw)
-	}
+	return map[string]any{"forbid": out}
 }
 
 // turn starts a turn in a workspace of mode and waits for its agent's
@@ -305,9 +399,21 @@ func (f *edgeFixture) setRules(t *testing.T, allow, forbid []string) {
 // is written.
 func (f *edgeFixture) turn(t *testing.T, mode string) (turnStart, fakeReport) {
 	t.Helper()
+	return f.turnOf(t, "claude", mode)
+}
+
+// turnOf is turn, of a saved agent.
+func (f *edgeFixture) turnOf(t *testing.T, agent, mode string) (turnStart, fakeReport) {
+	t.Helper()
+	return f.started(t, map[string]any{"agent": agent, "folder_ref": f.fs[0].Ref, "machine": f.fs[0].Machine, "prompt": "work", "mode": mode})
+}
+
+// started starts the turn of body and waits until its agent runs.
+func (f *edgeFixture) started(t *testing.T, body map[string]any) (turnStart, fakeReport) {
+	t.Helper()
 	os.Remove(f.report)
 	os.Remove(f.release)
-	code, st := f.x.startTurnX(map[string]any{"agent": "claude", "folder_ref": f.fs[0].Ref, "machine": f.fs[0].Machine, "prompt": "work", "mode": mode})
+	code, st := f.x.startTurnX(body)
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
@@ -338,6 +444,50 @@ func hasName(list []string, n string) bool {
 	return false
 }
 
+// Adding and configuring are two steps, across control and a runner's turn: with
+// no token set, the turn's call and its git are refused with the fixed reason and
+// nothing reaches the service; once the person sets it, the same turn's call goes.
+func TestXProcAnIntegrationAddedThenConfigured(t *testing.T) {
+	t.Parallel()
+	f := addedEdgeFixture(t)
+	st, rep := f.turnOf(t, saveAgentOf(t, f.x, "Copier", "boxed"), "direct")
+	call := func() (string, bool) {
+		return callText(mcpCall(t, rep.ToolsBase, rep.ToolsToken, "tools/call", map[string]any{"name": "github_get_me", "arguments": map[string]any{}}))
+	}
+	if text, isErr := call(); !isErr || !strings.Contains(text, "it is not ready; the person can see why in AgentBus") || strings.Contains(text, "secret") {
+		t.Fatalf("a call with no token: %v %s", isErr, text)
+	}
+	if hasName(listedTools(t, rep.ToolsBase, rep.ToolsToken), "github_get_me") {
+		t.Error("a tool of an integration with no token is listed")
+	}
+	req, _ := http.NewRequest("GET", f.x.base+"/api/v0/integrations/github/git/o/r.git/info/refs?service=git-upload-pack", nil)
+	req.Header.Set("Authorization", "Bearer "+rep.ToolsToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(b), "it is not ready") {
+		t.Fatalf("git with no token: %d %s", resp.StatusCode, b)
+	}
+	f.gh.mu.Lock()
+	if n := len(f.gh.headers); n != 0 {
+		t.Errorf("with no token, the service was sent %d headers", n)
+	}
+	f.gh.mu.Unlock()
+	if saved := f.x.saveSecret(t, "integration/github", ghMarked); saved.Integration == nil || !saved.Integration.Ready {
+		t.Fatalf("set the token: %+v", saved.Integration)
+	}
+	if text, isErr := call(); isErr {
+		t.Fatalf("a call once it is set: %s", text)
+	}
+	if !hasName(listedTools(t, rep.ToolsBase, rep.ToolsToken), "github_get_me") {
+		t.Error("its tool is not listed once the token is set")
+	}
+	f.endTurn(t, st)
+}
+
 func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	t.Parallel()
 	f := newEdgeFixture(t)
@@ -348,12 +498,8 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	added := struct{ Remote string }{f.remote}
 	release := f.release
 
-	// The rules: builders may open pull requests and push agent/* without
-	// asking (his answer 4), by name: the stopgap until policy on keys.
-	allow := []string{"tool:github_get_me", "tool:github_create_pull_request", "tool:github_git_read", "tool:github_git_push"}
-	setRules := func(allow []string) { f.setRules(t, allow, nil) }
-	setRules(allow)
-	turn := func() (turnStart, fakeReport) { return f.turn(t, "sandbox") }
+	copier := saveAgentOf(t, x, "Copier", "boxed")
+	turn := func() (turnStart, fakeReport) { return f.turnOf(t, copier, "direct") }
 	has := hasName
 	st, rep := turn()
 	tok := rep.ToolsToken
@@ -361,26 +507,10 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	if !has(listed, "github_create_pull_request") || !has(listed, "github_get_me") || has(listed, "github_merge_pull_request") || has(listed, "github_push_files") || has(listed, "github_create_branch") || has(listed, "github_update_pull_request") {
 		t.Fatalf("the allowed turn lists %v", listed)
 	}
-	// A pull request from main, or into another repository, is refused at
-	// the edge by the package's checks, and nothing reaches the fake.
-	for _, args := range []map[string]any{
-		{"owner": "o", "repo": "r", "head": "main", "base": "main", "title": "t"},
-		{"owner": "o", "repo": "other", "head": "agent/s1", "base": "main", "title": "t"},
-		{"owner": "o", "repo": "r", "head": "agent/s1", "base": "release", "title": "t"},
-	} {
-		v := mcpCall(t, rep.ToolsBase, tok, "tools/call", map[string]any{"name": "github_create_pull_request", "arguments": args})
-		if text, isErr := callText(v); !isErr || !strings.Contains(text, "refused at the edge") {
-			t.Fatalf("a pull request %v: %v %s", args, isErr, text)
-		}
-	}
-	gh.mu.Lock()
-	if len(gh.calls) != 0 {
-		t.Fatalf("a refused pull request reached the fake: %v", gh.calls)
-	}
-	gh.mu.Unlock()
-	// It opens a pull request.
+	// It opens a pull request, in any repository and between any branches:
+	// that is the service's to allow.
 	v := mcpCall(t, rep.ToolsBase, tok, "tools/call", map[string]any{"name": "github_create_pull_request",
-		"arguments": map[string]any{"owner": "o", "repo": "r", "head": "agent/s1", "base": "main", "title": "t"}})
+		"arguments": map[string]any{"owner": "o", "repo": "other", "head": "topic", "base": "release", "title": "t"}})
 	text, isErr := callText(v)
 	if isErr || !strings.Contains(text, `"number":7`) || strings.Contains(text, ghMarked) {
 		t.Fatalf("create_pull_request: %v %q", isErr, strings.ReplaceAll(text, ghMarked, "[marked]"))
@@ -416,39 +546,6 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	if b := mustEdgeGit(t, bare, "cat-file", "-p", "agent/s1:bin.dat"); !strings.Contains(b, "x") {
 		t.Fatalf("bin.dat: %q", b)
 	}
-	mainTip := mustEdgeGit(t, bare, "rev-parse", "main")
-	// main and a tag are refused at the edge, with git showing why.
-	for _, ref := range []string{"HEAD:refs/heads/main", "HEAD:refs/tags/v1"} {
-		out, ok := edgeGit(t, work, "-c", auth, "push", remote, ref)
-		if ok || !strings.Contains(out, "updates only refs/heads/agent/*") {
-			t.Fatalf("push %s: %v %s", ref, ok, out)
-		}
-	}
-	if mustEdgeGit(t, bare, "rev-parse", "main") != mainTip {
-		t.Fatal("main moved")
-	}
-	if out, _ := edgeGit(t, bare, "tag", "-l"); strings.TrimSpace(out) != "" {
-		t.Fatalf("a tag landed: %s", out)
-	}
-	// A non-fast-forward (an amended commit, forced) is refused.
-	s1 := mustEdgeGit(t, bare, "rev-parse", "agent/s1")
-	mustEdgeGit(t, work, "commit", "-q", "--amend", "-m", "rewritten")
-	out, ok := edgeGit(t, work, "-c", auth, "push", "--force", remote, "HEAD:refs/heads/agent/s1")
-	if ok || !strings.Contains(out, "fast-forward") {
-		t.Fatalf("force push: %v %s", ok, out)
-	}
-	if mustEdgeGit(t, bare, "rev-parse", "agent/s1") != s1 {
-		t.Fatal("agent/s1 was rewritten")
-	}
-	// A plain fast-forward on agent/s1 still goes.
-	mustEdgeGit(t, work, "reset", "-q", "--hard", s1)
-	os.WriteFile(filepath.Join(work, "more.txt"), []byte("more\n"), 0o644)
-	mustEdgeGit(t, work, "add", "-A")
-	mustEdgeGit(t, work, "commit", "-q", "-m", "more")
-	if out, ok := edgeGit(t, work, "-c", auth, "push", remote, "HEAD:refs/heads/agent/s1"); !ok {
-		t.Fatalf("fast-forward: %s", out)
-	}
-
 	// The record: requested before completed, by name, kind and secret.
 	var events []map[string]any
 	testwait.Until(t, "the integration events in the session's record", func() bool {
@@ -464,7 +561,7 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 				n++
 			}
 		}
-		return n >= 6
+		return n >= 6 // a pull request, a clone's 3 requests and a push's 2
 	})
 	var req1, done1 int = -1, -1
 	for i, e := range events {
@@ -475,17 +572,10 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 		case "integration.requested":
 			req1 = i
 		case "integration.completed":
-			if e["error"] != nil {
-				// One the package's checks refused: nothing was sent.
-				if e["status"] != nil || !strings.Contains(fmt.Sprint(e["error"]), "nothing was sent") {
-					t.Errorf("a refused pull request's integration.completed: %v", e)
-				}
-				continue
-			}
 			done1 = i
 			by, _ := e["by"].(map[string]any)
-			if e["integration_kind"] != "tool:send" || e["secret"] != "integration/github" || e["integration"] != "github" || e["status"] != float64(200) ||
-				by["kind"] != "agent" || by["turn"] != st.Turn {
+			if e["integration_kind"] != "tool:write" || e["secret"] != "integration/github" || e["integration"] != "github" || e["status"] != float64(200) ||
+				e["repository"] != "o/other" || e["error"] != nil || by["kind"] != "agent" || by["turn"] != st.Turn {
 				t.Errorf("integration.completed: %v", e)
 			}
 		}
@@ -493,14 +583,18 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	if req1 < 0 || done1 < req1 {
 		t.Fatalf("requested at %d, completed at %d", req1, done1)
 	}
-	var refusedPush bool
+	var pushed bool
 	for _, e := range events {
-		if e["kind"] == "integration.completed" && e["tool_name"] == "github_git_push" && strings.Contains(fmt.Sprint(e["error"]), "refs/heads/main") {
-			refusedPush = true
+		by, _ := e["by"].(map[string]any)
+		if e["kind"] == "integration.completed" && e["tool_name"] == "github_git_push" && e["repository"] == "o/r" && e["status"] == float64(200) &&
+			e["integration_kind"] == "tool:write" && by["turn"] == st.Turn {
+			sent, _ := e["integration_sent_bytes"].(float64)
+			got, _ := e["integration_bytes"].(float64)
+			pushed = sent > 100 && got > 0
 		}
 	}
-	if !refusedPush {
-		t.Error("no integration.completed says the push to main was refused")
+	if !pushed {
+		t.Error("no integration.completed holds the push: its turn, repository, status and the bytes each way")
 	}
 
 	// With the secret removed, a call is refused and nothing leaves.
@@ -520,7 +614,7 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	gh.mu.Unlock()
 	v = mcpCall(t, rep.ToolsBase, tok, "tools/call", map[string]any{"name": "github_get_me", "arguments": map[string]any{}})
 	text, isErr = callText(v)
-	if !isErr || !strings.Contains(text, "no secret integration/github is set") {
+	if !isErr || !strings.Contains(text, "it is not ready; the person can see why in AgentBus") {
 		t.Fatalf("with no secret: %v %s", isErr, text)
 	}
 	gh.mu.Lock()
@@ -534,15 +628,14 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 		return strings.Contains(string(b), `"state":"completed"`) || strings.Contains(string(b), `"state":"failed"`)
 	})
 
-	// A turn whose rules do not allow the github tools does not list them.
-	setRules(nil)
-	os.Remove(release)
-	st2, rep2 := turn()
+	// Set again, a turn whose agent's key may not use it lists none of its tools.
+	x.saveSecret(t, "integration/github", ghMarked)
+	no := f.agent(t, "Nothing there", "direct", forbids([2]string{"use", "Integration::github"}))
+	st2, rep2 := f.turnOf(t, no, "direct")
 	if listed := listedTools(t, rep2.ToolsBase, rep2.ToolsToken); has(listed, "github_create_pull_request") || has(listed, "github_get_me") {
-		_, perm := x.get("/api/v0/settings/permissions")
-		t.Fatalf("a turn the rules do not allow lists %v (rules %s; first token %v)", listed, perm, rep2.ToolsToken == tok)
+		t.Fatalf("a turn whose key forbids it lists %v", listed)
 	}
-	os.WriteFile(release, nil, 0o600)
+	f.endTurn(t, st2)
 	_, b := x.get("/api/v0/sessions/" + st2.Session + "/events")
 	var page struct {
 		Store string `json:"store"`
@@ -577,42 +670,77 @@ func TestXProcGitHubThroughTheEdge(t *testing.T) {
 	}
 }
 
-// A forbid applies in every mode (review P1 1; his decision, 2026-12-21:
-// policy alone decides, and forbid wins). With the default allow of tool:*
-// and the github tools forbidden by name, a Copy turn and a Direct turn on
-// a separate runner list none of them, a call of one is refused, and git
-// through the edge is refused too: nothing reaches the fake GitHub.
-func TestXProcForbidReachesCopyAndDirect(t *testing.T) {
+// An agent's own key decides what its turns do through an integration, in every
+// mode, with the turn on a separate runner: control reads the lines, whatever the
+// runner is. With the lines of the agent packages an agent reads, pushes and opens
+// pull requests, as with none. One that may not write there lists the read tools
+// alone, clones and does not push; one that may not use it does nothing there.
+// Each refusal is one action.refused with its line, none waits for a person, and
+// nothing refused reaches the service.
+func TestXProcAnAgentsKeyDecidesItsIntegrations(t *testing.T) {
 	t.Parallel()
 	f := newEdgeFixture(t)
-	forbid := []string{"tool:github_get_me", "tool:github_create_pull_request", "tool:github_git_read", "tool:github_git_push"}
-	f.setRules(t, []string{"tool:*"}, forbid)
-	for _, mode := range []string{"copy", "direct"} {
-		st, rep := f.turn(t, mode)
+	const gh = "Integration::github"
+	packaged := forbids([2]string{"delete"}, [2]string{"send"}, [2]string{"permissions"}, [2]string{"applyWorkspace"})
+	for _, c := range []struct {
+		name, mode  string
+		spec        map[string]any
+		read, write string // the line that refuses it; "" when it goes
+	}{
+		{"Packaged", "direct", packaged, "", ""},
+		{"Reads there", "direct", forbids([2]string{"write", gh}), "", "forbid write on " + gh},
+		{"Direct reader", "direct", forbids([2]string{"write", gh}), "", "forbid write on " + gh},
+		{"Not there", "direct", forbids([2]string{"use", gh}), "forbid use on " + gh, "forbid use on " + gh},
+	} {
+		id := f.agent(t, c.name, c.mode, c.spec)
+		key := agentKeyOf(t, f.x, id)
+		st, rep := f.turnOf(t, id, c.mode)
 		listed := listedTools(t, rep.ToolsBase, rep.ToolsToken)
-		if hasName(listed, "github_get_me") || hasName(listed, "github_create_pull_request") || !hasName(listed, "call_api") {
-			t.Fatalf("%s: a turn lists %v", mode, listed)
+		if hasName(listed, "github_get_me") != (c.read == "") || hasName(listed, "github_create_pull_request") != (c.write == "") || !hasName(listed, "call_api") {
+			t.Errorf("%s: a turn lists %v", c.name, listed)
 		}
-		v := mcpCall(t, rep.ToolsBase, rep.ToolsToken, "tools/call", map[string]any{"name": "github_get_me", "arguments": map[string]any{}})
-		if text, isErr := callText(v); !isErr || !strings.Contains(text, "tool:github_get_me") {
-			t.Fatalf("%s: a forbidden call: %v %s", mode, isErr, text)
+		var want []string // the refusals it is due, each a call and its kind
+		check := func(what, line, kind string, ok bool, out string, sent func() int, before int) {
+			t.Helper()
+			if ok != (line == "") || line != "" && (!strings.Contains(out, key+" "+line) || sent() != before) {
+				t.Errorf("%s: %s: %v %s; %d reached the service", c.name, what, ok, out, sent()-before)
+			}
+			if line != "" {
+				want = append(want, what+" "+kind+" "+key+" "+line)
+			}
 		}
-		// git's fetch, by the same rule's name.
+		headers := func() int { f.gh.mu.Lock(); defer f.gh.mu.Unlock(); return len(f.gh.headers) }
+		for _, call := range []struct{ tool, line, kind string }{{"github_get_me", c.read, "tool:read"}, {"github_create_pull_request", c.write, "tool:write"}} {
+			before := headers()
+			text, isErr := callText(mcpCall(t, rep.ToolsBase, rep.ToolsToken, "tools/call", map[string]any{"name": call.tool, "arguments": map[string]any{}}))
+			check(call.tool, call.line, call.kind, !isErr, text, headers, before)
+		}
+		remote, auth := f.x.base+f.remote+"o/r.git", "http.extraHeader=Authorization: Bearer "+rep.ToolsToken
 		work := filepath.Join(t.TempDir(), "w")
-		out, ok := edgeGit(t, filepath.Dir(work), "-c", "http.extraHeader=Authorization: Bearer "+rep.ToolsToken, "clone", "-q", f.x.base+f.remote+"o/r.git", work)
-		if ok || !strings.Contains(out, "403") {
-			t.Fatalf("%s: a forbidden clone: %v %s", mode, ok, out)
+		before := headers()
+		out, ok := edgeGit(t, filepath.Dir(work), "-c", auth, "clone", "-q", remote, work)
+		check("github_git_read", c.read, "tool:read", ok, out, headers, before)
+		if !ok {
+			mustEdgeGit(t, filepath.Dir(work), "clone", "-q", f.bare, work)
 		}
+		mustEdgeGit(t, work, "commit", "-q", "--allow-empty", "-m", "x")
+		before = headers()
+		out, ok = edgeGit(t, work, "-c", auth, "push", remote, "HEAD:refs/heads/agent/"+id)
+		check("github_git_push", c.write, "tool:write", ok, out, headers, before)
 		f.endTurn(t, st)
-	}
-	f.gh.mu.Lock()
-	defer f.gh.mu.Unlock()
-	if len(f.gh.calls) != 0 {
-		t.Errorf("a forbidden call reached the fake GitHub: %v", f.gh.calls)
-	}
-	for _, h := range f.gh.headers {
-		if strings.Contains(h, "x-access-token") || strings.HasPrefix(h, "Basic ") {
-			t.Error("git reached the fake GitHub")
+		var got []string
+		for _, e := range f.x.refusedOnControl() {
+			if e.By != nil && e.By.Turn == st.Turn {
+				got = append(got, e.ToolName+" "+e.IntegrationKind+" "+e.Rule)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: refused in the record %q, want %q", c.name, got, want)
+		}
+		for _, k := range f.x.recordKinds(st.Session) {
+			if k == "approval.requested" || k == "tool.refused" {
+				t.Errorf("%s: the record holds %s", c.name, k)
+			}
 		}
 	}
 }
@@ -635,8 +763,7 @@ func TestXProcTurnPushesByItsURL(t *testing.T) {
 	if f.remote != remote {
 		t.Fatalf("the add's remote: %q, want the path %q", f.remote, remote)
 	}
-	f.setRules(t, []string{"tool:github_git_read", "tool:github_git_push"}, nil)
-	st, rep := f.turn(t, "sandbox")
+	st, rep := f.turnOf(t, saveAgentOf(t, f.x, "Copier", "boxed"), "direct")
 	var url string
 	for _, kv := range rep.Env {
 		if k, v, _ := strings.Cut(kv, "="); k == "AGENTBUS_URL" {
@@ -693,4 +820,44 @@ func TestXProcTurnPushesByItsURL(t *testing.T) {
 			return nil
 		})
 	}
+}
+
+// Turn and Workspace are no types of a line any more. A key that holds one is kept
+// with a warning, control starts on it, and the line gives nothing: an allow on one
+// allows nothing, and a forbid that skips one still forbids all.
+func TestXProcALineOnARetiredTypeGivesNothing(t *testing.T) {
+	t.Parallel()
+	x := startServerEnv(t, nil, "claude")
+	type made struct {
+		ID, Key  string
+		Warnings []string
+	}
+	key := func(name, policy string) (k made) {
+		t.Helper()
+		code, raw := x.post("/api/v0/keys", map[string]any{"name": name, "policy": json.RawMessage(policy)})
+		if code != 201 || json.Unmarshal(raw, &k) != nil || len(k.Warnings) == 0 {
+			t.Fatalf("make %s: %d, warnings %v", name, code, k.Warnings)
+		}
+		return k
+	}
+	keys := []made{
+		key("allows a turn", `{"allow":[{"action":"read","on":"Turn::t_1"},{"action":"use","on":"Workspace::ws_1"}]}`),
+		key("skips a workspace", `{"forbid":[{"action":"read","except":["Workspace::ws_1","Turn::t_1"]}]}`),
+	}
+	check := func(when string) {
+		t.Helper()
+		for _, k := range keys {
+			for _, path := range []string{"/api/v0/sessions", "/api/v0/turns/t_1", "/api/v0/workspaces/ws_1", "/api/v0/integrations"} {
+				if code, raw := doAs(t, x, k.Key, "GET", path, nil); code == http.StatusOK {
+					t.Errorf("%s: %s reads %s: %s", when, k.ID, path, raw)
+				}
+			}
+			if code, raw := doAs(t, x, k.Key, "GET", "/api/v0/integrations", nil); code != http.StatusForbidden || !strings.Contains(string(raw), k.ID) {
+				t.Errorf("%s: %s: %d %s", when, k.ID, code, raw)
+			}
+		}
+	}
+	check("made")
+	x.whileStopped(func() {})
+	check("after another start")
 }

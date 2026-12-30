@@ -99,9 +99,9 @@ func TestXProcStreamTellsOfTurnsAskedAndOns(t *testing.T) {
 	}
 
 	// The session the ons deliver to, and a turn that runs until released.
-	hears := start(map[string]any{"agent": "claude", "folder_ref": f.Ref, "machine": f.Machine, "prompt": "listen", "isolate": false})
+	hears := start(map[string]any{"agent": "claude", "folder_ref": f.Ref, "machine": f.Machine, "prompt": "listen"})
 	x.waitTurnEnd(hears.Turn, "completed")
-	holds, ws := sessionIn(t, x, f, "direct")
+	holds, ws := sessionIn(t, x, f)
 	running := start(map[string]any{"session": holds, "agent": "claude", "prompt": "hold"})
 	waitFor(t, "the first turn to start", func() bool {
 		return slices.ContainsFunc(heard(), func(e event.Event) bool { return e.Kind == event.TurnStarted && e.Turn == running.Turn })

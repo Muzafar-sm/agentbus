@@ -15,9 +15,6 @@
 # the cockpit's built files, packed at release time (tools/pack-cockpit.sh)
 /cockpit/dist/*
 !/cockpit/dist/.keep
-# the registry's packages, packed at release time (tools/pack-registry.sh)
-/packages/dist/*
-!/packages/dist/.keep
 
 # local, internal-only agent rules (CLAUDE.local.md is a symlink to AGENTS.local.md)
 /AGENTS.local.md

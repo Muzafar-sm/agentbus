@@ -80,7 +80,7 @@ func TestMachineFactsAreRecordedOnce(t *testing.T) {
 	move := func(d time.Duration) { mu.Lock(); at = at.Add(d); mu.Unlock() }
 	path := filepath.Join(t.TempDir(), "jobs.db")
 	open := func() *queue.Queue {
-		q, err := queue.Open(path, now, "own_0123456789abcdef")
+		q, err := openQueue(path, now, "own_0123456789abcdef")
 		if err != nil {
 			t.Fatal(err)
 		}

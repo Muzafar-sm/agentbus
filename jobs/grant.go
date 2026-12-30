@@ -4,31 +4,29 @@ import (
 	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/settings"
 )
 
-// PolicyOf is the policy a turn job runs under: its mode (queue.TurnMode,
-// held to its agent's mode when it was made, queue.ModeRefusal). Both of its
-// limits are read from it through policy.LimitsOf: the grant its token
-// carries (TurnGrant) and the wall the runner sets up around it
-// (runner.wallOf). A job that is no turn has no policy AgentBus knows, so it
-// may do nothing.
-func PolicyOf(j queue.Job) policy.Policy {
-	return policy.Of(queue.TurnMode(j.Kind, j.Spec))
+// modeOf is the mode the record says turn job j ran under: direct in a folder of
+// the person's, none for a session with no folder, and copy for a turn of a copy
+// an older release queued. What its token may do is its key's chain's, and its box
+// is not read from it (queue.WallOf).
+func modeOf(j queue.Job) string {
+	switch {
+	case j.Kind != queue.KindTurn || j.Spec.Scratch != "":
+		return ""
+	case queue.InFolder(j.Kind, j.Spec):
+		return policy.Direct
+	}
+	return policy.Copy
 }
 
 // TurnGrant is the authority a turn's job gives its token, the one function
-// that builds it: the job's owner, its policy (PolicyOf, the same policy
-// that sets its wall), its place in its request tree, the agent it runs as,
-// and the rules attempt a took at its start. Its classes are FromPolicy of
-// the policy, with no exception: a Direct turn holds the person's. Its reach
-// is the API's to work out, from the grant alone.
-func TurnGrant(j queue.Job, a queue.Attempt) run.Grant {
-	g := run.Grant{Owner: j.Owner, Session: j.Session, Turn: j.Turn, Root: j.Tree, Policy: PolicyOf(j),
-		Agent: j.Spec.AgentID, Harness: j.Spec.Harness, Rules: settings.Version(a.Rules)}
-	if a.Started != nil {
-		g.RulesAt = *a.Started
-	}
+// that builds it: the job's owner, whether it works in a folder, its place in its
+// request tree and the agent it runs as. Its chain (queue.Chain) is the API's to
+// read at its door.
+func TurnGrant(j queue.Job) run.Grant {
+	g := run.Grant{Owner: j.Owner, Session: j.Session, Turn: j.Turn, Root: j.Tree, InFolder: queue.InFolder(j.Kind, j.Spec),
+		Agent: j.Spec.AgentID, Acts: j.Spec.AgentKey, Harness: j.Spec.Harness}
 	if c := j.Links.Chain; c != nil {
 		g.Depth = c.Depth
 	}

@@ -151,7 +151,7 @@ func TestCommandThatNamesAFile(t *testing.T) {
 	req := `{"model":"claude-x","messages":[{"role":"user","content":[` + readCall + `]},` +
 		`{"role":"user","content":[` + readResult + `,` + reminder + `,{"type":"text","text":` + jsonQuote(cmd) + `},{"type":"text","text":"Say hello to @a.go.\n"}]},` +
 		`{"role":"system","content":[{"type":"text","text":"` + sys2 + `","cache_control":` + bp1h + `}]}],` + top + `,"stream":true}`
-	rw := r.Rewrite("s", "t2", []byte(req))
+	rw := r.Rewrite("s", "t2", []byte(req), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}
@@ -176,7 +176,7 @@ func TestSpliceWhenThePromptRunsACommand(t *testing.T) {
 	r := New(src)
 
 	first := commandRequest(helloBlock, helloText, `{"role":"system","content":[{"type":"text","text":"`+sys2+`","cache_control":`+bp1h+`}]}`)
-	rw := r.Rewrite("s", "t2", []byte(first))
+	rw := r.Rewrite("s", "t2", []byte(first), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}
@@ -190,7 +190,7 @@ func TestSpliceWhenThePromptRunsACommand(t *testing.T) {
 	// Its tool loop goes on the same way.
 	call := `{"role":"assistant","content":[{"type":"tool_use","id":"toolu_2","name":"Bash","input":{},"caller":{"type":"direct"}}]}`
 	result := `{"role":"user","content":[{"tool_use_id":"toolu_2","type":"tool_result","content":"x","is_error":false}]}`
-	rw = r.Rewrite("s", "t2", []byte(commandRequest(helloBlock, helloText, `{"role":"system","content":"`+sys2+`"}`, call, result)))
+	rw = r.Rewrite("s", "t2", []byte(commandRequest(helloBlock, helloText, `{"role":"system","content":"`+sys2+`"}`, call, result)), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("tool loop refused or unchanged: %+v", rw.Events)
 	}
@@ -215,7 +215,7 @@ func TestCommandInTheReminderLayout(t *testing.T) {
 	env := `{"type":"text","text":"<system-reminder>\n` + sys2 + `\n</system-reminder>"}`
 	req := `{"model":"claude-x","messages":[{"role":"user","content":[` + env + `,` + reminder +
 		`,{"type":"text","text":` + jsonQuote(helloBlock) + `},{"type":"text","text":` + jsonQuote(helloText) + `}]}],` + top + `,"stream":true}`
-	rw := r.Rewrite("s", "t2", []byte(req))
+	rw := r.Rewrite("s", "t2", []byte(req), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}
@@ -241,14 +241,14 @@ func TestTurnAfterACommandHasItsHistory(t *testing.T) {
 	src.addTurn("t1", "/hello world", "")
 	r := New(src)
 	t1 := commandRequest(helloBlock, helloText, `{"role":"system","content":"`+sys1+`"}`)
-	for _, e := range r.Rewrite("s", "t1", []byte(t1)).Events {
+	for _, e := range r.Rewrite("s", "t1", []byte(t1), allBetas).Events {
 		if e.Kind == event.HistoryCompacted {
 			t.Fatal("a first turn that runs a command was recorded as compacted")
 		}
 	}
 	src.addCall(t, "t1", "x-1", t1, t1Reply, "end_turn")
 	src.addTurn("t2", "which word?", "t1")
-	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")))
+	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}

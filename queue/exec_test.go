@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -11,9 +12,9 @@ import (
 // session, as POST /api/v0/commands does.
 func commandIn(t *testing.T, q *Queue, ws ids.WorkspaceID, session, asking, line string) Job {
 	t.Helper()
-	c, created, err := q.CreateCommand(DefaultTeam, "", Spec{Session: ids.SessionID(session), Workspace: ws, Machine: conA, Isolate: true,
+	c, created, err := q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(session), Workspace: ws, Machine: conA,
 		Command: line, CommandTimeout: 60},
-		Links{Chain: &Chain{Root: session, Depth: 1, By: asking}}, Limits{},
+		Links{Chain: &Chain{Root: session, Depth: 1, By: asking}},
 		&Delivery{Session: session, Maker: Maker{Session: session, Turn: asking}})
 	if err != nil || !created {
 		t.Fatalf("CreateCommand: %v", err)
@@ -33,15 +34,15 @@ func startTaken(t *testing.T, q *Queue, rn Runner) (Job, Attempt) {
 
 // H1's lane: a command waits for the turn that asked for it (and anything made
 // before it); once it runs, a turn the person sends does not wait for it, but a
-// close does; and a second command waits for the first.
+// removal does; and a second command waits for the first.
 func TestCommandLane(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+	runJob(t, q, rn, Result{})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
 
-	asking := makeJob(t, q, Spec{Session: ids.SessionID(sess)})
+	asking := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(sess)})
 	aj, aa := startTaken(t, q, rn)
 	if aj.ID != asking.ID {
 		t.Fatalf("took %s, want the asking turn", aj.ID)
@@ -63,7 +64,7 @@ func TestCommandLane(t *testing.T) {
 	if j, err := q.JobByCommand(DefaultTeam, c.Turn); err != nil || j.ID != c.ID {
 		t.Fatalf("JobByCommand: %v", err)
 	}
-	if _, err := q.End(rn.ID, aa.ID, aa.Number, Finish{Status: Finished, Result: mustResult(Result{Changeset: hexOf('2'), Checkpoint: "cp2"})}); err != nil {
+	if _, err := q.End(rn.ID, aa.ID, aa.Number, Finish{Status: Finished, Result: mustResult(Result{})}); err != nil {
 		t.Fatal(err)
 	}
 	cj, ca := startTaken(t, q, rn)
@@ -71,7 +72,7 @@ func TestCommandLane(t *testing.T) {
 		t.Fatalf("took %s (%s), want the command", cj.ID, cj.Kind)
 	}
 	// While it runs: the person's next turn does not wait for it.
-	next := makeJob(t, q, Spec{Session: ids.SessionID(sess)})
+	next := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(sess)})
 	if ahead, err := q.TurnsAhead(DefaultTeam, next.ID); err != nil || len(ahead) != 0 {
 		t.Fatalf("the person's turn waits for %+v (%v), want nothing", ahead, err)
 	}
@@ -83,11 +84,8 @@ func TestCommandLane(t *testing.T) {
 	if ahead, err := q.TurnsAhead(DefaultTeam, c2.ID); err != nil || len(ahead) != 2 {
 		t.Fatalf("the second command waits for %+v (%v), want the first command and the turn", ahead, err)
 	}
-	// A close waits for the running command.
-	cl, _, err := q.CloseWorkspace(DefaultTeam, ws, conA, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A removal waits for the running command.
+	cl := barrier(t, q, ws, nil)
 	ahead, err := q.TurnsAhead(DefaultTeam, cl.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +95,7 @@ func TestCommandLane(t *testing.T) {
 		waitsFor[id] = true
 	}
 	if !waitsFor[c.ID] || !waitsFor[c2.ID] {
-		t.Fatalf("the close waits for %+v, want both commands among them", ahead)
+		t.Fatalf("the removal waits for %+v, want both commands among them", ahead)
 	}
 	if _, err := q.End(rn.ID, ca.ID, ca.Number, Finish{Status: Failed, Reason: ReasonExit,
 		Result: mustResult(Result{ExitCode: ptr(2), Output: "FAIL TestX\n", OutputBytes: 9000, DurationMS: 61000})}); err != nil {
@@ -142,13 +140,12 @@ func TestCommandLane(t *testing.T) {
 func TestCommandsPastTheOldPerTurnCountRun(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+	runJob(t, q, rn, Result{})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
-	lim := Limits{}
 	mk := func() error {
-		_, _, err := q.CreateCommand(DefaultTeam, "", Spec{Session: ids.SessionID(sess), Workspace: ws, Command: "true"},
-			Links{Chain: &Chain{Root: sess, Depth: 1, By: first.Turn}}, lim, &Delivery{Session: sess, Maker: Maker{Session: sess, Turn: first.Turn}})
+		_, _, err := q.CreateCommand(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(sess), Workspace: ws, Command: "true"},
+			Links{Chain: &Chain{Root: sess, Depth: 1, By: first.Turn}}, &Delivery{Session: sess, Maker: Maker{Session: sess, Turn: first.Turn}})
 		return err
 	}
 	for i := range 12 {
@@ -166,8 +163,8 @@ func ptr[T any](v T) *T { return &v }
 func TestOwnerOnOverACommandDelivers(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "a_1", FolderRef: refX, Machine: conA, Isolate: true})
-	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "a_1", FolderRef: refX, Machine: conA})
+	runJob(t, q, rn, Result{})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
 	c := commandIn(t, q, ws, sess, first.Turn, "make gate")
 	if _, err := q.RegisterOn(DefaultTeam, OnCommandEnded, c.Turn, sess, "", Maker{}); err != nil {
@@ -207,15 +204,15 @@ func TestOwnerOnOverACommandDelivers(t *testing.T) {
 func TestCommandIsDelegatedInTheLane(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+	runJob(t, q, rn, Result{})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
 
-	asking := makeJob(t, q, Spec{Session: ids.SessionID(sess)})
+	asking := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(sess)})
 	_, aa := startTaken(t, q, rn)
 	c := commandIn(t, q, ws, sess, asking.Turn, "make gate")
-	person := makeJob(t, q, Spec{Session: ids.SessionID(sess)})
-	if _, err := q.End(rn.ID, aa.ID, aa.Number, Finish{Status: Finished, Result: mustResult(Result{Changeset: hexOf('2'), Checkpoint: "cp2"})}); err != nil {
+	person := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(sess)})
+	if _, err := q.End(rn.ID, aa.ID, aa.Number, Finish{Status: Finished, Result: mustResult(Result{})}); err != nil {
 		t.Fatal(err)
 	}
 	if ahead, err := q.TurnsAhead(DefaultTeam, c.ID); err != nil || len(ahead) != 1 || ahead[0] != person.ID {
@@ -228,10 +225,18 @@ func TestCommandIsDelegatedInTheLane(t *testing.T) {
 	if got := takes(t, q, rn); got != "" {
 		t.Fatalf("took %s beside the person's running turn, want the command to wait", got)
 	}
-	if _, err := q.End(rn.ID, pa.ID, pa.Number, Finish{Status: Finished, Result: mustResult(Result{Changeset: hexOf('3'), Checkpoint: "cp3"})}); err != nil {
+	if _, err := q.End(rn.ID, pa.ID, pa.Number, Finish{Status: Finished, Result: mustResult(Result{})}); err != nil {
 		t.Fatal(err)
 	}
 	if cj, _ := startTaken(t, q, rn); cj.ID != c.ID {
 		t.Fatalf("took %s, want the command once the person's turn ended", cj.ID)
 	}
+}
+
+func mustResult(r Result) []byte {
+	b, err := json.Marshal(r)
+	if err != nil {
+		panic(err)
+	}
+	return b
 }

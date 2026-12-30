@@ -14,6 +14,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -67,7 +68,7 @@ func dueNames(evs []event.Event) []string {
 func dueTurn(t *testing.T, q *queue.Queue, key, session string) queue.Job {
 	t.Helper()
 	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, key,
-		queue.Spec{Harness: "claude", Folder: "/x", Prompt: dueSecret, Session: ids.SessionID(session)}, queue.Links{})
+		queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: dueSecret, Session: ids.SessionID(session)}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +77,7 @@ func dueTurn(t *testing.T, q *queue.Queue, key, session string) queue.Job {
 
 func dueOn(t *testing.T, q *queue.Queue, key, over, to string) queue.On {
 	t.Helper()
-	o, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: over}, to, "", key, queue.Maker{}, nil, 0)
+	o, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: over}, to, "", key, queue.Maker{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func TestDueFactsAreRecordedOnceInOrder(t *testing.T) {
 func TestDueFactsSurviveAStop(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
 	open := func() *queue.Queue {
-		q, err := queue.Open(path, nil, "own_0123456789abcdef")
+		q, err := openQueue(path, nil, "own_0123456789abcdef")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,7 +225,7 @@ func TestDueFactsKeepTheirOrderPastAFailure(t *testing.T) {
 // insert (queue/retry.go), and has its turn.asked too, with its origin.
 func TestContinueIsAsked(t *testing.T) {
 	e := newRetryEnv(t)
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: dueSecret}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: dueSecret}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
 	first := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
@@ -284,16 +285,16 @@ func TestRunDueWritesAtOnce(t *testing.T) {
 // and saved agent, or the person, with the key.
 func TestOnRegisteredSaysWho(t *testing.T) {
 	q, st := openQS(t)
-	k, _, err := q.CreateKey(queue.DefaultTeam, "deploy", false, "direct", "", "h-deploy", time.Now())
+	k, err := q.CreateKey(queue.DefaultTeam, "deploy", policy.Root(), nil, "h-deploy", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "a_builder", Folder: "/x", Prompt: "x"}, queue.Links{})
+	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "a_builder", AgentBox: policy.BoxNone, Folder: "/x", Prompt: "x"}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for to, m := range map[string]queue.Maker{"s_agent": {Session: j.Session, Turn: j.Turn}, "s_person": {Key: k.ID}} {
-		if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: "s_w"}, to, "", "", m, nil, 0); err != nil {
+		if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: "s_w"}, to, "", "", m, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -329,7 +330,7 @@ func TestHiddenMessageIsAskedOnlyOnceItShows(t *testing.T) {
 			r := newRunner(t, q)
 			take := func(want string) queue.Attempt {
 				t.Helper()
-				j, a, ok, _, err := q.Take(r.ID, testLease, queue.LaneInteractive)
+				j, a, ok, err := q.Take(r.ID, testLease, queue.LaneInteractive)
 				if err != nil || !ok || j.ID != want {
 					t.Fatalf("take: %s %v %v, want %s", j.ID, ok, err, want)
 				}
@@ -349,10 +350,10 @@ func TestHiddenMessageIsAskedOnlyOnceItShows(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkDue(t, st, want)
-			fin := queue.Finish{Status: queue.Finished, Session: a.Session, Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: a.ID}}
+			fin := queue.Finish{Status: queue.Finished, Session: a.Session, Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: "fld_0123456789abcdef"}}
 			switch how {
 			case "taken in":
-				notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+				notes, err := q.AttemptNotes(r.ID, at.ID, at.Number)
 				if err != nil || len(notes) != 1 {
 					t.Fatalf("notes %+v %v", notes, err)
 				}
@@ -433,23 +434,33 @@ func TestDueFactsHaveOneWriter(t *testing.T) {
 	checkDue(t, st, []string{"turn.asked " + j.Turn})
 }
 
-// A take whose turn.asked cannot be written hands nothing over. The attempt
-// was never started, so once its lease runs out the job is taken again.
+// A take whose turn.asked cannot be written hands nothing over, and gives its
+// claim back at once: the next take runs the job, with no clock moved and no
+// sweep, not a lease later. The claim was never handed over and goes as its
+// lease running out would (queue.TestGiveBackQueuesAnUnstartedClaimAtOnce
+// holds that it never starts), and the job's turn.asked is written once.
+// (2026-12-23: the claim was kept, and the job waited out its 30 s lease.)
 func TestTakeHandsOverNothingUnrecorded(t *testing.T) {
-	e, rec, clock := newFailingEnv(t)
+	e, rec, _ := newFailingEnv(t)
 	j := dueTurn(t, e.q, "", "")
 	rec.set(1, 0)
 	var got TakenWork
 	if code := send(t, e.srv, e.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &got); code != 500 || got.Job != nil {
 		t.Fatalf("take with the record failing: %d %+v", code, got.Job)
 	}
-	clock.add(time.Hour)
-	if _, err := e.q.Sweep(); err != nil {
+	first, err := e.q.Get(queue.DefaultTeam, j.ID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if first.State != queue.Queued || first.Attempt != "" {
+		t.Fatalf("the job after the failed take: %s, attempt %q; want queued with none", first.State, first.Attempt)
 	}
 	got = TakenWork{}
 	if code := send(t, e.srv, e.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &got); code != 200 || got.Job == nil || got.Job.ID != j.ID {
 		t.Fatalf("take again: %d %+v", code, got.Job)
+	}
+	if got.Attempt.Number != 2 {
+		t.Fatalf("the second take's attempt is number %d, want 2: the claim given back was the first", got.Attempt.Number)
 	}
 	checkDue(t, e.st, []string{"turn.asked " + j.Turn})
 }
@@ -610,7 +621,7 @@ func TestAskOfAMessageIsWhenItWasFirstTaken(t *testing.T) {
 			t.Fatal(err)
 		}
 		at := clock.now()
-		j, a, ok, _, err := e.q.Take(r.ID, testLease, queue.LaneInteractive)
+		j, a, ok, err := e.q.Take(r.ID, testLease, queue.LaneInteractive)
 		if err != nil || !ok || j.ID != want {
 			t.Fatalf("take: %s %v %v, want %s", j.ID, ok, err, want)
 		}
@@ -621,7 +632,7 @@ func TestAskOfAMessageIsWhenItWasFirstTaken(t *testing.T) {
 		}
 		if j.Links.Steer != queue.SteerOffered {
 			if _, err := e.q.End(r.ID, a.ID, a.Number, queue.Finish{Status: queue.Finished, Session: j.Session,
-				Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: j.ID}}); err != nil {
+				Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: "fld_0123456789abcdef"}}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -671,4 +682,39 @@ func TestNoLogIsNoFault(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkDue(t, st, []string{"turn.asked " + good.Turn})
+}
+
+// A message offered as a note becomes a turn when a runner takes it, so the
+// claim itself makes its turn.asked due. A take that cannot write it gives
+// the claim back, and the turn stays shown: the next take runs it, and its
+// turn.asked and turn.taken are each written once, in order.
+func TestAGivenBackNoteIsAskedOnce(t *testing.T) {
+	e, rec, _ := newFailingEnv(t)
+	e.up(t)
+	a := dueTurn(t, e.q, "", "")
+	ja, base := e.take(t, queue.KindTurn)
+	b := dueTurn(t, e.q, "", a.Session)
+	if !b.Hidden() {
+		t.Fatalf("the message is not hidden: steer %q", b.Links.Steer)
+	}
+	// The session's copy is on this runner, so its next turn comes here.
+	if code := send(t, e.srv, e.tok, "POST", base+"/finish", FinishCall{Number: 1, Status: queue.Finished, Result: []byte(`{}`),
+		Session: string(a.Session), Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: "fld_0123456789abcdef"}}, nil); code != 200 {
+		t.Fatalf("finish: %d", code)
+	}
+	e.ended(t, a.ID)
+	e.turnEnded(t, ja)
+	rec.set(1, 0)
+	var got TakenWork
+	if code := send(t, e.srv, e.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &got); code != 500 || got.Job != nil {
+		t.Fatalf("take with the record failing: %d %+v", code, got.Job)
+	}
+	got = TakenWork{}
+	if code := send(t, e.srv, e.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &got); code != 200 || got.Job == nil || got.Job.ID != b.ID {
+		t.Fatalf("take again: %d %+v", code, got.Job)
+	}
+	if code := send(t, e.srv, e.tok, "POST", "/api/v0/runner/attempts/"+got.Attempt.ID+"/start", AttemptCall{Number: got.Attempt.Number}, nil); code != 200 {
+		t.Fatalf("start: %d", code)
+	}
+	checkDue(t, e.st, []string{"turn.asked " + a.Turn, "turn.taken " + a.Turn, "turn.asked " + b.Turn, "turn.taken " + b.Turn})
 }

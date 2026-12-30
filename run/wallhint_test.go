@@ -3,6 +3,9 @@ package run
 import (
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/redact"
+	"github.com/staysup/agentbus/replay"
 )
 
 const dontLine = "Don't try another path or tool to get around it; the wall refuses the same."
@@ -103,5 +106,25 @@ func TestWallNoteGeneralWhenNoNamedLineIsLeft(t *testing.T) {
 	}
 	if got := w.note(append(report, WallRefusal{Path: "/tmp/c", Operation: "file-write-create", Process: "sh"})); got != "" {
 		t.Errorf("the general note came twice: %q", got)
+	}
+}
+
+// The note names the calls whose results hold the refusal, a long list and a
+// long command cut short, and a known secret hidden.
+func TestWallNoteNamesTheCalls(t *testing.T) {
+	const secret = "FAKEnotecommandsecret0123456789"
+	redact.Known.Remember(secret)
+	e := &Engine{cfg: Config{}}
+	e.wallHints.set("s", "t_1", testHint())
+	calls := []replay.RefusedCall{
+		{ID: "k1", Tool: "Bash", Commands: []string{"TOKEN=" + secret + " touch /x\necho done"}},
+		{ID: "k2", Tool: "Write"}, {ID: "k3"}, {ID: "k4"}, {ID: "k5"}, {ID: "k6"}, {ID: "k7"}}
+	got := e.WallNote("s", "t_1", calls)
+	want := "\nThe refusal is in the result of: Bash call k1 (TOKEN=[hidden] touch /x echo done); Write call k2; call k3; call k4; call k5; and 2 more."
+	if !strings.HasSuffix(got, want) || !strings.Contains(got, "If it was this turn's wall") {
+		t.Fatalf("the note:\n%s\nwant it to end %q", got, want)
+	}
+	if got := e.WallNote("s", "t_1", calls); got != "" {
+		t.Errorf("a second note came for a kind already given: %q", got)
 	}
 }

@@ -141,14 +141,13 @@ func TestAgentModelChangeKeepsClaudeHistory(t *testing.T) {
 	t.Parallel()
 	upstream, bodies := recordingUpstream(t, streamedReply)
 	home := t.TempDir()
-	oldToolDefaults(t, home)
 	svc := runServiceWith(t, home, nil, 0, upstream.URL, false)
 	tok := readToken(t, home)
-	fields := map[string]any{"mode": "direct", "name": "Chief", "harness": "claude", "access": "subscription", "model": "claude-x"}
+	fields := map[string]any{"mode": "direct", "box": "none", "name": "Chief", "harness": "claude", "access": "subscription", "model": "claude-x"}
 	agent := saveAgentModel(t, svc, tok, fields)
 
 	ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
-	session, _ := startRunDirect(t, svc, tok, agent, claudeResultA)
+	session, _ := startRun(t, svc, tok, agent, claudeResultA)
 	first := firstTurnOf(t, svc, session)
 	setAgentModel(t, svc, tok, agent, fields, "claude-y")
 
@@ -194,7 +193,7 @@ func TestAgentModelChangeKeepsCodexHistory(t *testing.T) {
 	home := t.TempDir()
 	svc := runServiceVendors(t, home, nil, 0, "http://127.0.0.1:1", chatgpt.URL, false)
 	tok := readToken(t, home)
-	fields := map[string]any{"mode": "direct", "name": "Builder", "harness": "codex", "access": "subscription", "model": "gpt-x"}
+	fields := map[string]any{"mode": "direct", "box": "none", "name": "Builder", "harness": "codex", "access": "subscription", "model": "gpt-x"}
 	agent := saveAgentModel(t, svc, tok, fields)
 
 	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", freshCodexBody(th1, "one"))
@@ -241,7 +240,7 @@ func TestAgentModelChangeKeepsOpencodeHistory(t *testing.T) {
 	home := t.TempDir()
 	svc := openRouterServiceReplay(t, home, upstream.URL+"/api")
 	tok := readToken(t, home)
-	fields := map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode", "access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}
+	fields := map[string]any{"mode": "direct", "box": "none", "name": "GLM", "harness": "opencode", "access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"}
 	agent := saveAgentModel(t, svc, tok, fields)
 
 	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("one"))

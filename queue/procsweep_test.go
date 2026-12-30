@@ -13,10 +13,10 @@ func TestEndedOn(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	other := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: "con_other"})
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
+	runJob(t, q, rn, Result{})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
-	asking := makeJob(t, q, Spec{Session: ids.SessionID(sess)})
+	asking := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Session: ids.SessionID(sess)})
 	_, aa := startTaken(t, q, rn)
 	c := commandIn(t, q, ws, sess, asking.Turn, "make gate")
 	ask := []string{first.Turn, asking.Turn, c.Turn, "t_0000000000000000"}
@@ -28,7 +28,7 @@ func TestEndedOn(t *testing.T) {
 	if got, err := q.EndedOn(other.ID, ask); err != nil || len(got) != 0 {
 		t.Fatalf("EndedOn for a runner that ran none = %q (%v), want none", got, err)
 	}
-	if _, err := q.End(rn.ID, aa.ID, aa.Number, Finish{Status: Finished, Result: mustResult(Result{Changeset: hexOf('2'), Checkpoint: "cp2"})}); err != nil {
+	if _, err := q.End(rn.ID, aa.ID, aa.Number, Finish{Status: Finished, Result: mustResult(Result{})}); err != nil {
 		t.Fatal(err)
 	}
 	_, ca := startTaken(t, q, rn)

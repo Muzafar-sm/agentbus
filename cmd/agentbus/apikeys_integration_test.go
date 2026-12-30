@@ -41,7 +41,7 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 	// One agent per harness on its vendor's API key.
 	ids := map[string]string{}
 	for _, h := range []string{"claude", "codex", "agy"} {
-		code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": h + " on its key", "harness": h, "access": "api"})
+		code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": h + " on its key", "harness": h, "access": "api"})
 		if code != http.StatusCreated {
 			t.Fatalf("create %s: %d %v", h, code, ag)
 		}

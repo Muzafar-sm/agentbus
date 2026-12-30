@@ -24,10 +24,11 @@ import (
 const sessionStateScript = `echo "$XDG_DATA_HOME" > data-home; echo "$XDG_STATE_HOME" > state-home; ` +
 	`( mkdir -p "$XDG_DATA_HOME/opencode" && : > "$XDG_DATA_HOME/opencode/opencode.db" ) 2>/dev/null; ` +
 	`( mkdir -p "$XDG_STATE_HOME/opencode" && : > "$XDG_STATE_HOME/opencode/lock" ) 2>/dev/null; ` +
-	`( : > "$PERSON_DB" ) 2>/dev/null; echo done > done`
+	`( : > "$PERSON_DB" ) 2>/dev/null; ` +
+	`[ -f "$XDG_DATA_HOME/opencode/opencode.db" ] && [ -f "$XDG_STATE_HOME/opencode/lock" ] && echo yes > wrote; echo done > done`
 
 // A walled opencode turn keeps its state in a folder of its session's own,
-// beside its temp folder: XDG_DATA_HOME and XDG_STATE_HOME point there, the
+// in the turn's temp folder: XDG_DATA_HOME and XDG_STATE_HOME point there, the
 // wall keeps that folder, and nothing of the person's opencode folders is on
 // the wall's lists. The runner's own environment never changes, so its data
 // folder ($XDG_DATA_HOME/agentbus when AGENTBUS_HOME is unset) is never
@@ -44,8 +45,8 @@ func TestWalledOpenCodeStateIsTheSessions(t *testing.T) {
 		got = w
 		return argv, "s", os.Mkdir(w.Dir, 0o700)
 	})
-	folder, temp := realDir(t), realDir(t)
-	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Temp: temp, Prompt: "hi"})
+	folder := realDir(t)
+	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Boxed: true, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -53,7 +54,7 @@ func TestWalledOpenCodeStateIsTheSessions(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(folder, "done")); err != nil {
 		t.Fatalf("the turn did not run to its end: %v", err)
 	}
-	state := filepath.Join(temp, turn.Session+sessionStateSuffix)
+	state := filepath.Join(turn.temp, "state", turn.Session+sessionStateSuffix)
 	read := func(name string) string {
 		b, _ := os.ReadFile(filepath.Join(folder, name))
 		return strings.TrimSpace(string(b))
@@ -72,10 +73,9 @@ func TestWalledOpenCodeStateIsTheSessions(t *testing.T) {
 	if v := os.Getenv("XDG_DATA_HOME"); v != filepath.Join(home, ".local/share") {
 		t.Errorf("the runner's own XDG_DATA_HOME changed to %q", v)
 	}
-	// Its state goes when the workspace closes, with the temp folder it is
-	// in (isolation.TempDir): never in the person's home.
-	if rel, err := filepath.Rel(temp, state); err != nil || !filepath.IsLocal(rel) {
-		t.Errorf("the state folder %s is not in the temp folder %s", state, temp)
+	// Its state goes with the turn, in the turn's own temp folder.
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Errorf("the state folder %s is still there after the turn: %v", state, err)
 	}
 }
 
@@ -101,8 +101,8 @@ func TestWalledOpenCodeStateRealSrt(t *testing.T) {
 	}
 	t.Setenv("PERSON_DB", personDB)
 	e, st := realSrtEngine(t, sessionStateScript)
-	folder, temp := realDir(t), realDir(t)
-	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Temp: temp, Prompt: "hi"})
+	folder := realDir(t)
+	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Boxed: true, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -110,11 +110,8 @@ func TestWalledOpenCodeStateRealSrt(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(folder, "done")); err != nil {
 		t.Fatalf("the turn did not run to its end in the wall: %v\n%s", err, turnRecord(t, st, turn.ID))
 	}
-	state := filepath.Join(temp, turn.Session+sessionStateSuffix)
-	for _, p := range []string{filepath.Join(state, ".local/share/opencode/opencode.db"), filepath.Join(state, ".local/state/opencode/lock")} {
-		if _, err := os.Stat(p); err != nil {
-			t.Errorf("the session's own %s was not written: %v", p, err)
-		}
+	if _, err := os.Stat(filepath.Join(folder, "wrote")); err != nil {
+		t.Errorf("the session's own opencode.db and lock were not written: %v", err)
 	}
 	if _, err := os.Stat(personDB); err == nil {
 		t.Errorf("the person's opencode.db was written")

@@ -134,8 +134,8 @@ func TestUpgradeDoesNotRetellADeliveredResult(t *testing.T) {
 	if got := x.heard(); len(got) != 0 {
 		t.Fatalf("a result delivered before the upgrade was told again: %+v", got)
 	}
-	again, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
-		asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), testLimits, nil)
+	again, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
+		asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

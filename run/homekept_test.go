@@ -37,7 +37,7 @@ func TestFailedStartKeepsAHomeAlreadyThere(t *testing.T) {
 	if err := os.Chmod(made, 0); err != nil {
 		t.Fatal(err)
 	}
-	_, err := e.Start(Request{Harness: "agy", NewSession: sess, Folder: realTemp(t), Copy: true, Temp: realTemp(t), Prompt: "hi"})
+	_, err := e.Start(Request{Harness: "agy", NewSession: sess, Folder: realTemp(t), Boxed: true, Prompt: "hi"})
 	if err := os.Chmod(made, 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -26,13 +27,13 @@ func TestSessionFromFolderHeldToTurnReach(t *testing.T) {
 	withAgents(t, e)
 	grants := map[string]run.Grant{}
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, grants)
-	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
-	direct := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Direct","harness":"claude","access":"subscription","mode":"direct"}`)
+	copier := saveCopyAgent(t, e, `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
+	direct := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Direct","harness":"claude","access":"subscription","mode":"direct","box":"none"}`)
 	held, machine := e.folderRef(t, t.TempDir())
 	other, _ := e.folderRef(t, t.TempDir())
 	// A copy turn in a copy of held; a direct turn in held as it is (so
 	// held has a direct workspace to find).
-	copySess := e.makeSession(t, e.makeWorkspace(t, held, machine, true))
+	copySess := e.makeSession(t, e.copyWorkspace(t, held, machine))
 	directSess := e.makeSession(t, e.makeWorkspace(t, held, machine, false))
 	grants["tok_copy"] = run.Grant{Session: copySess, Turn: "t_copy", Root: copySess}
 	grants["tok_direct"] = run.Grant{Session: directSess, Turn: "t_direct", Root: directSess}
@@ -54,25 +55,31 @@ func TestSessionFromFolderHeldToTurnReach(t *testing.T) {
 		}
 	}
 
-	// A copy turn makes a copy of a folder its workspace holds.
-	code, sc, raw := post("tok_copy", fmt.Sprintf(`{"agent":%q,"folder_ref":%q}`, copier.ID, held))
-	if code != http.StatusCreated {
-		t.Fatalf("a copy turn's copy session of its own folder: %d %s", code, raw)
+	gone := func(tok, body string) {
+		t.Helper()
+		sessions, workspaces := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated)
+		if code, _, raw := post(tok, body); code != http.StatusGone || !strings.Contains(raw, quoted(queue.CopyAgentRetired("Copier"))) {
+			t.Fatalf("%s %s: %d %s, want 410", tok, body, code, raw)
+		}
+		if s, w := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated); s != sessions || w != workspaces {
+			t.Fatalf("%s %s: a refusal recorded %d sessions and %d workspaces", tok, body, s-sessions, w-workspaces)
+		}
 	}
-	if ws := workspaceRecord(t, e, sc.Workspace); ws.Mode != store.ModeCopy || madeBy(t, e, sc.Workspace) != copySess {
-		t.Fatalf("its workspace %+v, want a copy made by the copy turn", ws)
-	}
-	// Not of a folder it does not hold.
-	refused("tok_copy", fmt.Sprintf(`{"agent":%q,"folder_ref":%q}`, copier.ID, other), agentFolderRefused)
+
+	// Copy is retired (0.7.7): a copy turn's session of an agent saved in
+	// Copy mode on a folder would be a new copy, so it is refused, of a folder
+	// its workspace holds or not, by reference or typed.
+	gone("tok_copy", fmt.Sprintf(`{"agent":%q,"folder_ref":%q}`, copier.ID, held))
+	gone("tok_copy", fmt.Sprintf(`{"agent":%q,"folder_ref":%q}`, copier.ID, other))
+	gone("tok_copy", fmt.Sprintf(`{"agent":%q,"folder":"/etc","machine":%q,"idempotency_key":"k"}`, copier.ID, machine))
+	gone("tok_direct", fmt.Sprintf(`{"agent":%q,"folder_ref":%q}`, copier.ID, held))
 	// Not the direct workspace held already has.
 	refused("tok_copy", fmt.Sprintf(`{"agent":%q,"folder_ref":%q}`, direct.ID, held), turnWorkspaceRefused)
 	// Nor a new direct workspace of a folder with none.
-	refused("tok_copy", fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":%q}`, direct.ID, other, machine), agentDirectRefused)
-	// No typed path.
-	refused("tok_copy", fmt.Sprintf(`{"agent":%q,"folder":"/etc","machine":%q,"idempotency_key":"k"}`, copier.ID, machine), agentPathRefused)
+	refused("tok_copy", fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":%q}`, direct.ID, other, machine), agentNoWorkspace)
 	// A direct turn holds the person's grant, on every machine (his call,
 	// 2026-12-10).
-	if code, sc, raw := post("tok_direct", fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":"con_ffffffffffffffff"}`, copier.ID, other)); code != http.StatusCreated {
+	if code, sc, raw := post("tok_direct", fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":"con_ffffffffffffffff"}`, direct.ID, other)); code != http.StatusCreated {
 		t.Fatalf("a direct turn's session on another machine: %d %s", code, raw)
 	} else if ws := workspaceRecord(t, e, sc.Workspace); ws.Machine != "con_ffffffffffffffff" {
 		t.Fatalf("its workspace is on %q, want the machine it named", ws.Machine)
@@ -93,11 +100,11 @@ func TestSessionFromTypedFolder(t *testing.T) {
 	at := time.Now()
 	e := newJobsEnvAt(t, func() time.Time { return at })
 	withAgents(t, e)
-	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
+	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
 	_, machine := e.folderRef(t, t.TempDir())
 	end := func(status, result string) {
 		t.Helper()
-		j, a, ok, _, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
+		j, a, ok, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
 		if err != nil || !ok || j.Kind != queue.KindFolder {
 			t.Fatalf("take: %+v %v %v", j, ok, err)
 		}
@@ -122,16 +129,29 @@ func TestSessionFromTypedFolder(t *testing.T) {
 	if countKindAPI(t, e, event.SessionCreated) != sessions {
 		t.Fatal("a session was recorded before its folder was checked")
 	}
+	if _, err := e.q.ByKey(queue.DefaultTeam, queue.FolderKeyPrefix+"session.t1"); err != nil {
+		t.Fatalf("the check is not under its key: %v", err)
+	}
 	end(queue.Finished, `{"folder_ref":"fld_0123456789abcdef"}`)
 	code, sc, raw := folderSession(t, e, body)
 	if code != http.StatusCreated {
 		t.Fatalf("after the check: %d %s, want 201", code, raw)
 	}
-	if ws := workspaceRecord(t, e, sc.Workspace); ws.Mode != store.ModeCopy || ws.FolderRef != "fld_0123456789abcdef" || ws.Machine != machine {
-		t.Fatalf("its workspace %+v, want a copy of the registered folder", ws)
+	if ws := workspaceRecord(t, e, sc.Workspace); ws.Mode != store.ModeDirect || ws.FolderRef != "fld_0123456789abcdef" || ws.Machine != machine {
+		t.Fatalf("its workspace %+v, want the registered folder itself", ws)
 	}
 	if _, again, _ := folderSession(t, e, body); again != sc {
 		t.Fatalf("a retry: %+v, want %+v", again, sc)
+	}
+
+	// An agent saved in Copy mode is refused before its folder is checked:
+	// no check is queued, and its key is not used.
+	saved := saveCopyAgent(t, e, `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
+	if code, _, raw := folderSession(t, e, fmt.Sprintf(`{"agent":%q,"folder":"~/code","machine":%q,"idempotency_key":"t3"}`, saved.ID, machine)); code != http.StatusGone {
+		t.Fatalf("a Copy agent on a typed folder: %d %s, want 410", code, raw)
+	}
+	if _, err := e.q.ByKey(queue.DefaultTeam, queue.FolderKeyPrefix+"session.t3"); !errors.Is(err, queue.ErrNotFound) {
+		t.Fatalf("the refused session queued a folder check: %v", err)
 	}
 
 	refusedBody := fmt.Sprintf(`{"agent":%q,"folder":"/no/such","machine":%q,"idempotency_key":"t2"}`, copier.ID, machine)
@@ -147,7 +167,7 @@ func TestSessionFromFolderConcurrentKey(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
+	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
 	ref, machine := e.folderRef(t, t.TempDir())
 	body := fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":%q,"idempotency_key":"same"}`, copier.ID, ref, machine)
 	sessions, workspaces := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated)
@@ -174,18 +194,20 @@ func TestSessionFromFolderConcurrentKey(t *testing.T) {
 	}
 }
 
-// Without saved agents, an agent named by its harness has no mode, and
-// gets the default mode's workspace: a copy.
-func TestSessionFromFolderNoModeIsCopy(t *testing.T) {
+// A command has no mode, and on a folder it ran in a new copy: Copy is
+// retired, so a session of commands on a folder is refused, nothing is made,
+// and it is not made direct for it.
+func TestSessionFromFolderOfACommandIsRefused(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
-	code, sc, raw := folderSession(t, e, fmt.Sprintf(`{"agent":"claude","folder_ref":%q,"machine":%q}`, ref, machine))
-	if code != http.StatusCreated {
-		t.Fatalf("%d %s", code, raw)
+	sessions, workspaces := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated)
+	code, _, raw := folderSession(t, e, fmt.Sprintf(`{"agent":"shell","folder_ref":%q,"machine":%q}`, ref, machine))
+	if code != http.StatusGone || !strings.Contains(raw, quoted(queue.CommandNoMode)) {
+		t.Fatalf("%d %s, want 410 with queue.CommandNoMode", code, raw)
 	}
-	if ws := workspaceRecord(t, e, sc.Workspace); ws.Mode != store.ModeCopy || !ws.Sandbox {
-		t.Fatalf("workspace %+v, want a copy", ws)
+	if s, w := countKindAPI(t, e, event.SessionCreated), countKindAPI(t, e, event.WorkspaceCreated); s != sessions || w != workspaces {
+		t.Fatalf("a refusal recorded %d sessions and %d workspaces", s-sessions, w-workspaces)
 	}
 }
 

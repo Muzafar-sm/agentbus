@@ -319,3 +319,75 @@ func TestDryRunPublishesNothing(t *testing.T) {
 		}
 	}
 }
+
+// The registry's packages are committed in packages/dist, and
+// tools/pack-registry.sh --check compares them with the registry in every run,
+// a release and a dry run alike, before goreleaser builds the binary that
+// embeds them.
+// No condition and no continue-on-error may let a run go on without it. A dry
+// run packs the cockpit's main too: with the last tag's, no trial build held
+// the pages the release would ship (2026-12-24).
+func TestBuildChecksTheRegistryEveryRun(t *testing.T) {
+	type step = map[string]any
+	var w struct {
+		Jobs map[string]struct {
+			If    string `yaml:"if"`
+			Steps []step `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(repoFile(t, ".github/workflows/release.yml"), &w); err != nil {
+		t.Fatal(err)
+	}
+	var prep struct {
+		Runs struct {
+			Steps []step `yaml:"steps"`
+		} `yaml:"runs"`
+	}
+	if err := yaml.Unmarshal(repoFile(t, ".github/actions/release-prep/action.yml"), &prep); err != nil {
+		t.Fatal(err)
+	}
+	// find is where the one step whose key holds text is; it must always run.
+	find := func(steps []step, key, text string) int {
+		t.Helper()
+		at := -1
+		for i, s := range steps {
+			if v, _ := s[key].(string); strings.Contains(v, text) {
+				if at >= 0 {
+					t.Fatalf("two steps have %q", text)
+				}
+				at = i
+			}
+		}
+		if at < 0 {
+			t.Fatalf("no step has %q", text)
+		}
+		for _, k := range []string{"if", "continue-on-error"} {
+			if v, ok := steps[at][k]; ok {
+				t.Errorf("the step with %q has %s: %v; it must run, and stop the build when it fails", text, k, v)
+			}
+		}
+		return at
+	}
+	build := w.Jobs["build"]
+	if build.If != "" {
+		t.Errorf("the build job runs if %q, want always", build.If)
+	}
+	p := find(build.Steps, "uses", "./.github/actions/release-prep")
+	if g := find(build.Steps, "run", `goreleaser" release`); g < p {
+		t.Error("goreleaser runs before the packages are packed")
+	}
+	with, _ := build.Steps[p]["with"].(map[string]any)
+	for _, k := range []string{"registry", "cockpit"} {
+		if with[k] != "${{ needs.tag.outputs.snapshot == 'true' && 'main' || needs.tag.outputs.tag }}" {
+			t.Errorf("release-prep packs the %s at %v, want main for a dry run and the tag for a release", k, with[k])
+		}
+	}
+	c := prep.Runs.Steps[find(prep.Runs.Steps, "run", "pack-cockpit.sh")]
+	if env, _ := c["env"].(map[string]any); c["run"] != `sh tools/pack-cockpit.sh "$REF"` || env["REF"] != "${{ inputs.cockpit }}" {
+		t.Errorf("release-prep packs the cockpit with %v and %v, want the ref it was given and nothing else", c["run"], env)
+	}
+	s := prep.Runs.Steps[find(prep.Runs.Steps, "run", "pack-registry.sh")]
+	if env, _ := s["env"].(map[string]any); s["run"] != `sh tools/pack-registry.sh --check "$REF"` || env["REF"] != "${{ inputs.registry }}" {
+		t.Errorf("release-prep checks the registry with %v and %v, want the ref it was given and nothing else", s["run"], env)
+	}
+}

@@ -58,13 +58,13 @@ func (c *Capabilities) folderPlaces() int {
 // answers ErrNotFound for no such machine of team (any other shape of id, a
 // runner row's own id among them), ErrBadState for a value out of range.
 func (q *Queue) SetTurnsAtOnce(team, machine string, n *int) (Runner, error) {
-	return q.SetTurnsAtOnceBy(team, machine, n, "")
+	return q.SetTurnsAtOnceBy(team, machine, n, nil)
 }
 
-// SetTurnsAtOnceBy is SetTurnsAtOnce asked by by, a key id (key_...) or turn
-// id: checked in the same transaction as the update, so a caller whose chain
+// SetTurnsAtOnceBy is SetTurnsAtOnce asked by by:
+// checked in the same transaction as the update, so a caller of whom a key
 // was revoked first gets ErrTreeRevoked and writes nothing.
-func (q *Queue) SetTurnsAtOnceBy(team, machine string, n *int, by string) (Runner, error) {
+func (q *Queue) SetTurnsAtOnceBy(team, machine string, n *int, by *By) (Runner, error) {
 	if n != nil && (*n < 1 || *n > MaxTurnsAtOnce) {
 		return Runner{}, ErrBadState
 	}
@@ -73,7 +73,7 @@ func (q *Queue) SetTurnsAtOnceBy(team, machine string, n *int, by string) (Runne
 		v = *n
 	}
 	if err := q.tx(func(tx *sql.Tx) error {
-		if err := live(tx, team, []string{by}); err != nil {
+		if err := q.askerLive(tx, team, by); err != nil {
 			return err
 		}
 		id, err := machineRowTx(tx, team, machine)

@@ -106,7 +106,7 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 			if code, _ := putSecret(t, svc, tok, "model/"+tc.key, keys[tc.key]); code != http.StatusOK {
 				t.Fatalf("set the key: %d", code)
 			}
-			code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": tc.harness + " on its key", "harness": tc.harness, "access": "api"})
+			code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": tc.harness + " on its key", "harness": tc.harness, "access": "api"})
 			if code != http.StatusCreated {
 				t.Fatalf("agent: %d %v", code, ag)
 			}

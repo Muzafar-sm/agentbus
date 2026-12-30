@@ -18,7 +18,7 @@ import (
 func TestIdleTakeHoldsNoWriteConnection(t *testing.T) {
 	var clock atomic.Int64
 	clock.Store(time.Unix(1_800_000_000, 0).UnixNano())
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return time.Unix(0, clock.Load()) }, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return time.Unix(0, clock.Load()) }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestIdleTakeHoldsNoWriteConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The first take sweeps and writes the runner's seen.
-	if _, _, ok, _, err := q.Take(r.ID, lease, LaneInteractive); err != nil || ok {
+	if _, _, ok, err := q.Take(r.ID, lease, LaneInteractive); err != nil || ok {
 		t.Fatalf("the first take: ok %v, %v", ok, err)
 	}
 	// hold holds the write connection until the returned func lets go.
@@ -56,7 +56,7 @@ func TestIdleTakeHoldsNoWriteConnection(t *testing.T) {
 		release := hold()
 		done := make(chan taken, 1)
 		go func() {
-			_, _, ok, _, err := q.Take(r.ID, lease, lane)
+			_, _, ok, err := q.Take(r.ID, lease, lane)
 			done <- taken{ok, err}
 		}()
 		var early *taken

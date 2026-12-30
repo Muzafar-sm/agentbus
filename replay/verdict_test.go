@@ -60,7 +60,7 @@ func (o oldRecord) nextHistory(t *testing.T, src *fakeSource, r *Replayer) strin
 	}
 	prompts := map[string]string{"claude": "which word?", "codex": p2, "opencode": chatP2}
 	src.addTurn("t2", prompts[o.name], "t1")
-	rw := r.Rewrite("s", "t2", []byte(o.next))
+	rw := r.Rewrite("s", "t2", []byte(o.next), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("%s: not spliced: %+v", o.name, rw.Events)
 	}

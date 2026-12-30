@@ -15,7 +15,7 @@ import (
 // batches are refused whole, and the record holds none.
 func TestRunnerPlanUsageRefused(t *testing.T) {
 	e := newOutcomeEnv(t)
-	for i, spec := range []queue.Spec{{Harness: "claude", Prompt: "x"}, {Harness: "codex", Access: "api", Prompt: "x"}} {
+	for i, spec := range []queue.Spec{{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, {Harness: "codex", AgentID: "codex", AgentBox: "asker", Access: "api", Prompt: "x"}} {
 		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", spec, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
@@ -40,7 +40,7 @@ func TestRunnerPlanUsageRefused(t *testing.T) {
 // taken.
 func TestRunnerRecordAllowList(t *testing.T) {
 	e := newOutcomeEnv(t)
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
 	j, base := e.take(t, queue.KindTurn)
@@ -58,9 +58,6 @@ func TestRunnerRecordAllowList(t *testing.T) {
 		if k == event.RunEnded {
 			continue // a turn's end settles it, tested with the outcome
 		}
-		if k == event.ApprovalRequested || k == event.ApprovalDecided {
-			continue // need an attempt-scoped id; tested in TestRunnerApprovalDecisionOwnership
-		}
 		ev, _ := json.Marshal(event.Event{ID: "e-taken-" + strconv.Itoa(n), Kind: k, Session: j.Session, Turn: j.Turn})
 		all = append(all, ev)
 		n++
@@ -75,7 +72,7 @@ func TestRunnerRecordAllowList(t *testing.T) {
 		}
 	}
 	for k := range RunnerKinds {
-		if k != event.RunEnded && k != event.ApprovalRequested && k != event.ApprovalDecided && got[k] == 0 {
+		if k != event.RunEnded && got[k] == 0 {
 			t.Errorf("the record lacks %s", k)
 		}
 	}

@@ -188,3 +188,54 @@ func TestListReadsThrough(t *testing.T) {
 		t.Fatal("Through(nil) left a reader")
 	}
 }
+
+// Signal hands on the process as it was read, its start time too, and says
+// when the signal did not go out.
+func TestProcSignal(t *testing.T) {
+	was := kill
+	t.Cleanup(func() { kill = was })
+	var sent []string
+	kill = func(pid int, start int64, sig syscall.Signal) error {
+		sent = append(sent, fmt.Sprintf("%d %d %d", pid, start, int(sig)))
+		return errGone
+	}
+	if err := (Proc{PID: 10, Start: 7}).Signal(syscall.SIGTERM); err != errGone {
+		t.Errorf("Signal to a process that has gone: %v, want errGone", err)
+	}
+	if want := []string{fmt.Sprintf("10 7 %d", int(syscall.SIGTERM))}; !slices.Equal(sent, want) {
+		t.Errorf("Signal sent %q, want %q", sent, want)
+	}
+}
+
+// A process Stop found is waited for until it has ended, though its tag can
+// no longer be read, and one that took its pid since is never taken for it.
+func TestStopWaitsForWhatNoLongerShowsItsTag(t *testing.T) {
+	s := &stopScript{reads: [][]Proc{{{PID: 10, Start: 1, Turn: "t_a"}}, {}, {}, {}}, step: 600 * time.Millisecond}
+	s.use(t)
+	r := runs
+	t.Cleanup(func() { runs = r })
+	var asked []int64
+	runs = func(p Proc) bool { asked = append(asked, p.Start); return len(asked) < 3 }
+	if st := Stop(func(p Proc) bool { return p.Turn == "t_a" }, time.Second); st != (Stopped{Signalled: 1}) {
+		t.Fatalf("Stop: %+v, want 1 signalled, none left", st)
+	}
+	if want := []string{"10 TERM", "10 KILL", "10 KILL"}; !slices.Equal(s.sent, want) || !slices.Equal(asked, []int64{1, 1, 1}) {
+		t.Fatalf("Stop sent %q and asked for starts %v, want %q and 1 three times", s.sent, asked, want)
+	}
+	seen := Seen{10: {PID: 10, Start: 1}}
+	if got := seen.With([]Proc{{PID: 10, Start: 2}}); len(got) != 1 || got[0].Start != 2 {
+		t.Fatalf("a pid taken since reads %+v", got)
+	}
+}
+
+// Stop signals what started first before what started later, so a script comes
+// before the command it runs, on SIGTERM and on SIGKILL, whatever their pids.
+func TestStopSignalsAParentFirst(t *testing.T) {
+	ps := []Proc{{PID: 10, Start: 5, Turn: "t_a"}, {PID: 11, Start: 3, Turn: "t_a"}, {PID: 12, Start: 4, Turn: "t_a"}, {PID: 9, Start: 5, Turn: "t_a"}}
+	s := &stopScript{reads: [][]Proc{ps, ps, {}}, step: 600 * time.Millisecond}
+	s.use(t)
+	Stop(func(Proc) bool { return true }, time.Second)
+	if want := []string{"11 TERM", "12 TERM", "9 TERM", "10 TERM", "11 KILL", "12 KILL", "9 KILL", "10 KILL"}; !slices.Equal(s.sent, want) {
+		t.Fatalf("Stop sent %q, want %q", s.sent, want)
+	}
+}

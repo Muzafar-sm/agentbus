@@ -33,35 +33,25 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
 
 ### BurntSushi/toml v1.5.0
 
-- What: reads `permissions.toml` in the data folder at the start of every turn
-  (`run/permissions.go`), with the line of a parse error for the reply.
+- What: reads a `permissions.toml` for the settings store that tests use (`settings/files.go`), with
+  the line of a parse error.
 - Source: https://github.com/BurntSushi/toml
 - License: MIT, Copyright (c) 2013 TOML authors.
 
-### mvdan.cc/sh v3.14.1
-
-- What: parses each shell command a model asks to run, so the gateway's guard can match every
-  simple command in it against `forbid` (`gateway/command.go`, its `syntax` package only).
-- Source: https://github.com/mvdan/sh
-- License: BSD 3-Clause, Copyright (c) 2016, Daniel Martí.
-
 ### golang.org/x/sys v0.50.0
 
-- What: system calls the standard library does not offer: overlay mounts and file clones
-  (`isolation/`, `connector/`), user namespaces (`cmd/agentbus`), the network jail (`netjail/`),
-  the process table on macOS (`run/`), and the terminal a subscription's login runs in
-  (`credentials/pty*.go`).
+- What: system calls the standard library does not offer: user namespaces, the overlay mount that
+  tests them, and the terminal and socket calls of the command (`cmd/agentbus`); the network jail
+  (`netjail/`); the wall's start (`wall/`); the process table on macOS (`run/`) and a turn's tag on
+  its processes (`proctag/`); locked files and disk sizes (`runner/`); and the record's size
+  (`store/`).
 - Source: https://go.googlesource.com/sys
 - License: BSD 3-Clause, Copyright 2009 The Go Authors.
 
 ### golang.org/x/text v0.44.0
 
-- What: Unicode normalization (`unicode/norm`), so two spellings of one file name, composed and
-  decomposed, compare as the disk takes them (`workspace/samename.go`). It was already in the
-  binary through kin-openapi; 0.6.8 uses it directly. Its full case folding (`cases`) is used
-  there too. 0.7.1 took v0.39.0, which fixes an endless loop in `unicode/norm` on invalid UTF-8
-  (GO-2026-5970) and, built with Go 1.27, uses Unicode 17.0.0 tables in place of 15.0.0. go-git
-  (below) needs v0.44.0, and x/sys v0.50.0 and x/sync v0.25.0.
+- What: language tags and message text (`language`, `message`), in the binary through
+  kin-openapi's `jsonschema/v6`. No package of AgentBus uses it directly since 0.7.7.
 - Source: https://go.googlesource.com/text
 - License: BSD 3-Clause, Copyright 2009 The Go Authors.
 
@@ -97,39 +87,6 @@ entry, and run the tests: `api/docs_test.go` checks that `/docs` serves the file
   `golang.org/x/oauth2`, `golang.org/x/sync` and `golang.org/x/time` (BSD 3-Clause). Together they add
   about 1.8 MB to the stripped binary (21.7 MB to 23.5 MB, measured 2026-12-21, linux/arm64).
 
-### go-git v6.0.0-beta.2
-
-- What: the git adapter (`gitmirror/`), the only package that imports it: control's mirror of an
-  integration's repository, fetched from the service and pushed to it as a git client
-  (`plumbing/transport/http`, with the edge's own HTTP client carrying the secret), and served to a
-  turn as a git server over smart HTTP (`plumbing/transport`'s upload-pack and receive-pack, with its
-  pre-receive hook where the edge's rules run). `cmd/agentbus/layers_test.go` fails if another package
-  imports it.
-- Why this version, a pre-release, pinned exactly: go-git's stable v5 line lacks what the mirror needs
-  (probed 2026-12-21 with real git): its server answers no stateless negotiation (have, ACK, NAK), so
-  every fetch after a clone fails, and its receive-pack takes no thin pack, so every fast-forward push
-  fails. v6.0.0-beta.2 (published 2026-12-01) does both.
-- Source: https://github.com/go-git/go-git
-- License: Apache 2.0.
-- It brings, also in the binary, each read from its own licence file:
-  - `github.com/go-git/go-billy/v6` v6.0.0-beta.1: Apache 2.0.
-  - `github.com/pjbgf/sha1cd` v0.8.0: Apache 2.0.
-  - `github.com/go-git/gcfg/v2` v2.0.3: BSD 3-Clause, Copyright (c) 2012 Péter Surányi, portions
-    Copyright (c) 2009 The Go Authors.
-  - `github.com/ProtonMail/go-crypto` v1.5.2: BSD 3-Clause, Copyright (c) 2009 The Go Authors.
-  - `github.com/cloudflare/circl` v1.6.3: BSD 3-Clause, Copyright (c) 2019 Cloudflare.
-  - `github.com/emirpasic/gods` v1.18.1: BSD 2-Clause, Copyright (c) 2015 Emir Pasic, with its AVL
-    tree under ISC, Copyright (c) 2017 Benjamin Scher Purcell.
-  - `github.com/kevinburke/ssh_config` v1.6.0: MIT, Copyright (c) 2017 Kevin Burke, with a part under
-    MIT, Copyright (c) 2013-2017 Thomas Pelletier, Eric Anderton.
-  - `github.com/sergi/go-diff` v1.4.5: MIT, Copyright (c) 2012-2016 The go-diff Authors.
-  - `golang.org/x/crypto` v0.60.0 and `golang.org/x/net` v0.64.0: BSD 3-Clause, Copyright 2009 The Go
-    Authors.
-  - No part under the MPL: `github.com/cyphar/filepath-securejoin` (BSD 3-Clause and MPL 2.0), which
-    go-git v5 linked, is not in the binary with v6 (`go list -deps ./cmd/agentbus`, 2026-12-21).
-- Together they add about 2.6 MB to the stripped binary (23.7 MB to 26.2 MB: the binary with the git
-  adapter and without it, `CGO_ENABLED=0 -ldflags="-s -w"`, measured 2026-12-21, linux/arm64).
-
 ## Shipped beside the binary
 
 Not in the binary. The release tarball and the Homebrew formula carry them in
@@ -142,7 +99,7 @@ bundle, in the tool's own folder.
 
 ### Node.js 22.23.5
 
-- What: runs srt (below), the wall around a Copy turn's processes. srt is a Node.js program and
+- What: runs srt (below), the wall around a turn's processes. srt is a Node.js program and
   needs 22.12 or later; shipping it means no person installs Node.js for AgentBus.
 - Where: `node/bin/node` and `node/LICENSE`, taken unchanged from the
   official builds `node-v22.23.5-<os>-<arch>.tar.gz` on nodejs.org, by the sha256 in its
@@ -155,7 +112,7 @@ bundle, in the tool's own folder.
 ### sandbox-runtime (srt) 0.0.83
 
 - What: the wall around a turn's processes (`wall/`): Seatbelt on macOS, bwrap and seccomp on
-  Linux. The runner probes it and reports it; from 0.6.9 a Copy turn runs inside it.
+  Linux. The runner probes it and reports it; every turn in the box runs inside it.
 - Where: `srt`, made by `npm ci --ignore-scripts --no-bin-links` from
   `packaging/srt/package-lock.json`, so each package is the exact version and hash listed there.
   The npm package `@anthropic-ai/sandbox-runtime@0.0.83`, integrity
@@ -168,25 +125,9 @@ bundle, in the tool's own folder.
   (MIT), and `node-forge` 1.4.4 (BSD 3-Clause or GPL 2.0; used under BSD 3-Clause). Each one's
   LICENSE ships in its package folder.
 
-### git 2.56.1
-
-- What: the git that a copy's private repo and its checkpoints run (`isolation/`), so a runner
-  needs no git of its own for them. The close of a git worktree an older version made, and the git
-  an agent runs, use your git. Never put on PATH.
-- Where: `git/libexec/git-core/git` and `git/COPYING`. The program is taken unchanged from GitHub
-  Desktop's builds of git, `dugite-native-v2.56.1-238326e-<macOS|ubuntu>-<arch>.tar.gz` from the
-  dugite-native release v2.56.1, by the sha256 published beside each (listed in
-  `wall/tools.lock`). `COPYING` is git's, at the tag v2.56.1.
-- Source: https://github.com/git/git (tag v2.56.1); the builds: https://github.com/desktop/dugite-native
-- License: GPL 2.0 only. A separate program that AgentBus runs; nothing of it is linked into
-  AgentBus.
-- Corresponding source: each release publishes `git-2.56.1.tar.xz` (kernel.org's, unchanged) and
-  `dugite-native-v2.56.1-build-scripts.tar.gz` (the scripts that build the program; its git is
-  upstream's v2.56.1 commit, with no patch). See "Source of the GPL and LGPL tools" below.
-
 ### ripgrep 16.0.0 (Linux)
 
-- What: srt reads a copy's files with it on Linux, to find what it must deny inside the copy.
+- What: srt reads the files of the turn's folder with it on Linux, to find what it must deny there.
 - Where: `rg/rg`, with `rg/COPYING`, `rg/LICENSE-MIT` and `rg/UNLICENSE`, taken unchanged from
   the upstream static builds `ripgrep-16.0.0-<x86_64|aarch64>-unknown-linux-musl.tar.gz`, by the
   sha256 published beside each.
@@ -196,7 +137,7 @@ bundle, in the tool's own folder.
 ### bubblewrap 0.11.0 (Linux)
 
 - What: builds the wall on Linux (srt runs it). 0.11 refuses a user namespace inside the wall
-  (`--disable-userns`), so Docker and ssh-agent stay open in Copy.
+  (`--disable-userns`), so Docker and ssh-agent stay open in the box.
 - Where: `bwrap/bwrap` and `bwrap/COPYING`, built static (musl, libcap) by `tools/linux-tools.sh`
   from `bubblewrap-0.11.0.tar.xz` of its release, in the Alpine image the lock pins, with no
   changes to its source.
@@ -218,17 +159,16 @@ bundle, in the tool's own folder.
 
 ### Source of the GPL and LGPL tools
 
-git (GPL 2.0), socat (GPL 2.0) and bubblewrap (LGPL 2.0 or later) are in the bundles as programs.
+socat (GPL 2.0) and bubblewrap (LGPL 2.0 or later) are in the Linux bundles as programs.
 For each release, the corresponding source is published as assets of that GitHub release, beside
 the archives, and covered by its `checksums.txt`:
 
 | Tool | Version | Licence | Asset |
 |---|---|---|---|
-| git | 2.56.1 | GPL 2.0 | `git-2.56.1.tar.xz`, and the build scripts `dugite-native-v2.56.1-build-scripts.tar.gz` |
 | socat | 1.8.1.3 | GPL 2.0 | `socat-1.8.1.3.tar.gz` |
 | bubblewrap | 0.11.0 | LGPL 2.0 or later | `bubblewrap-0.11.0.tar.xz` |
 
-None of the three carries a change of ours. The scripts that build the bundles are also an asset,
+Neither carries a change of ours. The scripts that build the bundles are also an asset,
 `agentbus_<version>_tools-build.tar.gz`: `tools/pack-tools.sh`, `tools/linux-tools.sh` (the
 compile of socat and bubblewrap in the pinned Alpine image), `wall/tools.lock` and
 `wall/licenses/`. Every source file is pinned by its sha256 in `wall/tools.lock`, and
@@ -250,7 +190,7 @@ formula that names the upstream tarball and its sha256.
 
 To update a tool, change its pin (`packaging/srt/package.json` and `npm install
 --package-lock-only` there, with `wall.Version`; or the Node.js version and its `source` lines in
-`wall/tools.lock`; or the version and `source` lines of git, ripgrep, bubblewrap or socat there),
+`wall/tools.lock`; or the version and `source` lines of ripgrep, bubblewrap or socat there),
 raise `bundle` in the lock, run `tools/pack-tools.sh -print` and put its four lines in the lock,
 update this entry, and run a live probe. A Linux bundle is built with docker. `TestWallPinAgrees` and package wall's
 start check that the srt versions agree.

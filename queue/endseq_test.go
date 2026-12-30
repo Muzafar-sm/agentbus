@@ -55,7 +55,7 @@ func TestEndNumbersCountUpInEndOrder(t *testing.T) {
 // start_seq column, but its start trigger goes.
 func TestEndNumbersFilledOnUpgrade(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
-	q, err := Open(path, nil, "own_0123456789abcdef")
+	q, err := openRooted(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestEndNumbersFilledOnUpgrade(t *testing.T) {
 		}
 	}
 	q.Close()
-	q, err = Open(path, nil, "own_0123456789abcdef")
+	q, err = openRooted(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

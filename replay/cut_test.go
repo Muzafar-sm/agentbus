@@ -63,7 +63,7 @@ func TestCutToolCallIsAnsweredAsNotFinished(t *testing.T) {
 				t.Fatalf("Base after the cut turn: %v", err)
 			}
 			src.addTurn("t2", "which word?", "t1")
-			rw := r.Rewrite("s", "t2", []byte(t2First("which word?")))
+			rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas)
 			if rw.Body == nil {
 				t.Fatalf("not spliced: %+v %v", rw.Events, rw.Refuse)
 			}
@@ -103,7 +103,7 @@ func TestCutReplyWithoutToolCallIsFinished(t *testing.T) {
 	src.addCall(t, "t1", "x-1", t1Last, t1Reply, "max_tokens")
 	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 	src.addTurn("t2", "which word?", "t1")
-	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")))
+	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v %v", rw.Events, rw.Refuse)
 	}
@@ -122,7 +122,7 @@ func TestChatCompletionsCutToolCallIsAnswered(t *testing.T) {
 		store.Call{Responded: true, Status: 200, Stop: "length"}, chatCall)
 	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(1)})
 	src.addTurn("t2", chatP2, "t1")
-	rw := NewChatCompletions(src).Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	rw := NewChatCompletions(src).Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v %v", rw.Events, rw.Refuse)
 	}
@@ -153,7 +153,7 @@ func TestChatCompletionsToolCallsWithStopAreAnswered(t *testing.T) {
 	src.addChatCall(t, "t1", "x1", chatReq("glm", chatSysMsg(chatSys), chatUser(chatP1)), chatStop, chatCall)
 	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(1)})
 	src.addTurn("t2", chatP2, "t1")
-	rw := NewChatCompletions(src).Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	rw := NewChatCompletions(src).Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v %v", rw.Events, rw.Refuse)
 	}
@@ -177,7 +177,7 @@ func TestCompactedTurnPassesOverACutCall(t *testing.T) {
 	})
 	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 	src.addTurn("t2", chatP2, "t1")
-	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v %v", rw.Events, rw.Refuse)
 	}

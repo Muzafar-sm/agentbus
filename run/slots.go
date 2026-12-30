@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/netjail"
 )
@@ -181,117 +180,33 @@ func turnEnv(env, parent []string) []string {
 
 type turnKey struct{ session, turn string }
 
-// turnRules are the live turns' command rules from permissions.toml — allow,
-// ask, forbid, the unlisted default and any allow-once — for the gateway's
-// guard to decide every shell command.
-type turnRules struct {
+// replacements are the running turns' replaced tools
+// (harness.Info.Replacements), for the gateway's guard.
+type replacements struct {
 	mu sync.Mutex
-	m  map[turnKey]turnRule
+	m  map[turnKey][]harness.Replacement
 }
 
-// turnRule is one live turn's command rules, for the gateway to decide every
-// shell command: allow (run), ask (held), forbid (refused) and allowOnce
-// (command lines allowed once for this turn, from an earlier card). live marks
-// the entry as a running turn, so the gateway holds a command on no list for a
-// person; a turn not in the map is not guarded.
-type turnRule struct {
-	allow     []string
-	ask       []string
-	forbid    []string
-	allowOnce []string
-	live      bool
-	// replaced: the turn's harness's replacements, on any turn with the
-	// tool server, guarded or not (replace).
-	replaced []harness.Replacement
-}
-
-// set records a live turn's rules. Every live turn gets an entry, even with
-// empty lists, so the gateway knows the turn is guarded and holds a command on
-// no list for a person.
-func (t *turnRules) set(session, turn string, allow, ask, forbid, allowOnce []string) {
+// set records the replacements of a running turn with the tool server.
+func (t *replacements) set(session, turn string, rs []harness.Replacement) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.m == nil {
-		t.m = map[turnKey]turnRule{}
+		t.m = map[turnKey][]harness.Replacement{}
 	}
-	k := turnKey{session, turn}
-	t.m[k] = turnRule{
-		// The turn's replacements stay, whichever of set and replace came first.
-		replaced:  t.m[k].replaced,
-		allow:     append([]string(nil), allow...),
-		ask:       append([]string(nil), ask...),
-		forbid:    append([]string(nil), forbid...),
-		allowOnce: append([]string(nil), allowOnce...),
-		live:      true,
-	}
+	t.m[turnKey{session, turn}] = slices.Clone(rs)
 }
 
-// replace records the replacements of a running turn with the tool server
-// (harness.Info.Replacements), for the gateway to refuse whatever the turn's
-// rules. A turn with none is left as it is.
-func (t *turnRules) replace(session, turn string, rs []harness.Replacement) {
-	if len(rs) == 0 {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.m == nil {
-		t.m = map[turnKey]turnRule{}
-	}
-	k := turnKey{session, turn}
-	r := t.m[k]
-	r.replaced = slices.Clone(rs)
-	t.m[k] = r
-}
-
-func (t *turnRules) clear(session, turn string) {
+func (t *replacements) clear(session, turn string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.m, turnKey{session, turn})
 }
 
-func (t *turnRules) get(session, turn string) turnRule {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.m[turnKey{session, turn}]
-}
-
-// Forbid is the forbid list of a live turn, for the gateway's guard
-// (gateway.Guard). A turn that is not live, or has none, gets nil.
-func (e *Engine) Forbid(session, turn string) []string {
-	return e.turnRules.get(session, turn).forbid
-}
-
-// Ask is the ask list of a live turn, for the gateway's guard: commands it
-// holds until a person answers. A turn that is not live, or has none, gets nil.
-func (e *Engine) Ask(session, turn string) []string {
-	return e.turnRules.get(session, turn).ask
-}
-
-// Allow is the allow list of a live turn: commands that run without asking.
-func (e *Engine) Allow(session, turn string) []string {
-	return e.turnRules.get(session, turn).allow
-}
-
-// AllowOnce are the command lines a person allowed once for a live turn, from
-// an earlier card. They run this turn only and are written to no settings.
-func (e *Engine) AllowOnce(session, turn string) []string {
-	return e.turnRules.get(session, turn).allowOnce
-}
-
 // Replaced are a running turn's replaced tools, for the gateway's guard
 // (gateway.Guard). A turn without the tool server, or not running, gets nil.
 func (e *Engine) Replaced(session, turn string) []harness.Replacement {
-	return e.turnRules.get(session, turn).replaced
-}
-
-// Unlisted is the gateway's decision for a command of a live turn on none of
-// its lists: Ask, so it is held for a person. A turn that is not live is not
-// guarded, so a command on no list runs (Allow).
-func (e *Engine) Unlisted(session, turn string) gateway.Decision {
-	r := e.turnRules.get(session, turn)
-	if !r.live {
-		return gateway.Allow
-	}
-	return gateway.Ask
+	e.replaced.mu.Lock()
+	defer e.replaced.mu.Unlock()
+	return e.replaced.m[turnKey{session, turn}]
 }

@@ -28,12 +28,6 @@ func TestTurnCallsPageEveryCall(t *testing.T) {
 		}
 	}
 
-	// The diff summary counts them all and embeds no list.
-	var d TurnDiff
-	if getJSON(t, e, "/api/v0/turns/t_1/diff", &d) != http.StatusOK || d.ModelCalls.Count != n {
-		t.Fatalf("diff count %d, want %d", d.ModelCalls.Count, n)
-	}
-
 	// Walk the pages from the newest, two at a time, and collect every call.
 	seen := []string{}
 	before := int64(0)
@@ -91,10 +85,6 @@ func TestTurnToolsPageEveryTool(t *testing.T) {
 			Time: now.Add(time.Duration(i) * time.Second), Session: "s1", Turn: "t_1", Vendor: "anthropic", ToolID: id, ToolName: "Read"}); err != nil {
 			t.Fatal(err)
 		}
-	}
-	var d TurnDiff
-	if getJSON(t, e, "/api/v0/turns/t_1/diff", &d) != http.StatusOK || d.Tools.Count != n {
-		t.Fatalf("diff tools count %d, want %d", d.Tools.Count, n)
 	}
 	seen := 0
 	before := int64(0)

@@ -1,0 +1,91 @@
+package: ask_agent
+kind: tool
+version: 3
+title: Ask an agent
+description: |
+  Ask a saved AgentBus agent, of any vendor, to do work.
+
+  GET /api/v0/agents lists them.
+
+  It starts a new session on that agent. Where it works:
+
+  - Neither scratch nor folder: a new, empty folder of its own, as with scratch
+    own.
+  - scratch own: a new, empty folder of its own, on your machine, so a path you
+    name means the same there. It sees none of your files, and none of the work
+    you have not pushed. If your machine cannot run the agent (its tool is not
+    installed or not signed in, or the wall is missing), the asked turn fails
+    and says what is missing; no other machine is tried. When the agent runs in
+    the box, everything in that folder runs in the box from then on, and git
+    works there as in any folder: clone, config, hooks and commit.
+  - scratch asker: your own scratch, shared with you; refused when your turn
+    works in a folder.
+  - folder: the folder of that name, as GET /api/v0/folders lists it. It works
+    in the folder itself, and its edits land there at once.
+
+  To share work you have not pushed, name your folder, send scratch asker, or
+  push a branch and name it in the prompt.
+
+  Its turn has a time limit, 180 minutes: past it the turn is stopped, and you
+  hear that it ran past its time limit. timeout_minutes sets another.
+
+  The reply names the new turn, session, workspace and message (the id of your
+  ask) at once. Its result comes back to your session as a later turn, once,
+  when the asked work is done: if the agent asks for a review or runs a command,
+  you hear its last turn after it has read those, not each step. Do not wait or
+  poll for it. report every sends you each of its turns instead; report none
+  sends nothing, and you read its session through read_api. Its result names
+  your ask's message id in origin.reply_to, so you can tell which ask it
+  answers.
+
+  This is not your harness's own subagent: it is recorded, and can be another
+  vendor.
+
+  To follow up, name the session the reply gave you (session): your message goes
+  to that session, on the same agent, in the same workspace with its earlier
+  work. If its agent is idle the message is its next turn; if it is working, the
+  message is offered to its running turn as a note (steer offered, state
+  pending) and runs as no turn of its own, and you hear back as before. You may
+  continue a session you or the work you asked for opened, from any of your
+  sessions; any other is refused.
+  Without session, each ask is a new session.
+inputs:
+  type: object
+  properties:
+    agent:
+      type: string
+      description: "The saved agent to ask: its id or its name (not its harness), from GET /api/v0/agents."
+    prompt:
+      type: string
+      description: What to ask it to do.
+    session:
+      type: string
+      description: "Optional. A session to continue, from an earlier ask's reply: one you, or the work you asked for, opened. Its agent must be the one named in agent. Omit for a new session."
+    report:
+      type: string
+      enum: [done, every, none]
+      description: "Optional. When you hear back: done (the default), once when its work is done; every, after each of its turns; none, never. Only for a new session: with session it is refused, as a session you continue reports as it was opened to."
+    timeout_minutes:
+      type: integer
+      minimum: 1
+      maximum: 240
+      description: "Optional. The most minutes the turn this ask starts may run, 1 to 240; past it the turn is stopped. Absent: 180. A turn already running keeps its own limit."
+    scratch:
+      type: string
+      enum: [own, asker]
+      description: "Optional, for a new session: own, a new empty folder of its own on your machine, where git works when the agent runs in the box; asker, your own scratch (refused when you work in a folder). Absent: own. Not with session or folder."
+    folder:
+      type: string
+      description: "Optional, for a new session: a folder's name as GET /api/v0/folders lists it, for the agent to work on. Not with session or scratch."
+  required: [agent, prompt]
+call:
+  method: POST
+  path: /api/v0/turns
+  body:
+    agent: "{inputs.agent}"
+    prompt: "{inputs.prompt}"
+    session: "{inputs.session}"
+    report: "{inputs.report}"
+    timeout_minutes: "{inputs.timeout_minutes}"
+    scratch: "{inputs.scratch}"
+    folder: "{inputs.folder}"

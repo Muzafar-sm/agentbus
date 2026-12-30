@@ -87,6 +87,7 @@ type usage struct {
 	// unknown holds the field names this adapter does not know, for
 	// schema.unexpected.
 	unknown []event.Unexpected
+	unread  adapter.Unread
 }
 
 type iteration struct {
@@ -98,16 +99,16 @@ type iteration struct {
 	CacheCreation            *cacheCreation `json:"cache_creation"`
 }
 
-// UnmarshalJSON reads usage and notes any field name not in knownUsage, and
-// any cache lifetime not in knownCacheCreation.
+// outputAt are the fields a call's output count is read from.
+var outputAt = []string{"output_tokens", "iterations[].output_tokens"}
+
+// UnmarshalJSON reads usage (adapter.ReadUsage) and notes any field name not
+// in knownUsage, and any cache lifetime not in knownCacheCreation.
 func (u *usage) UnmarshalJSON(b []byte) error {
-	type plain usage
-	var p plain
-	if err := json.Unmarshal(b, &p); err != nil {
-		return err
-	}
-	*u = usage(p)
-	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, nil)
+	*u = usage{}
+	u.unread = adapter.ReadUsage(b, u)
+	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, u.unread.Reports("usage"))
+	u.outputIncomplete = u.unread.Has(outputAt...)
 	var raw struct {
 		CacheCreation json.RawMessage   `json:"cache_creation"`
 		Iterations    []json.RawMessage `json:"iterations"`
@@ -212,6 +213,9 @@ func checkUsage(u *adapter.Unknowns, us *usage) {
 		u.Admit(x)
 	}
 	for _, it := range us.Iterations {
+		if it.Type == "" && us.unread.Has("iterations[].type") {
+			continue // reported as unread, not as a pass with no type
+		}
 		checkName(u, knownIterations, "usage.iterations[].type", it.Type)
 	}
 }
@@ -247,21 +251,29 @@ func (u *usage) totals() (in, out, cacheRead, cacheWrite, write5m, write1h int, 
 // contextTokens is the effective prompt of the call: input plus cache reads
 // and writes of the final message pass. Nil when there are no iterations, so
 // readers fall back to the top-level counts. Without a message pass (on-demand
-// compaction that produced no reply) it is zero, not the pre-compaction history.
+// compaction that produced no reply) it is zero, not the pre-compaction history;
+// when a pass's type could not be read, whether there was one is unknown: nil.
 func (u *usage) contextTokens() *int {
 	if len(u.Iterations) == 0 {
 		return nil
 	}
-	n := 0
+	n, found := 0, false
 	for _, it := range u.Iterations {
 		if it.Type == "message" {
+			found = true
 			n = it.InputTokens + it.CacheReadInputTokens + it.CacheCreationInputTokens
 		}
+	}
+	if !found && u.unread.Has("iterations[].type") {
+		return nil
 	}
 	return &n
 }
 
 type reply struct {
+	// fault is the stream event that carried the vendor's error, or nil
+	// (adapter.Fault).
+	fault      []byte
 	Model      string          `json:"model"`
 	Role       json.RawMessage `json:"role"` // read only to report an unknown role, so kept raw
 	Content    []block         `json:"content"`
@@ -607,6 +619,7 @@ func textOnly(raw json.RawMessage) bool {
 
 // RequestEvents: a request whose last message is a person's words starts a
 // turn. A request whose last message carries tool results continues one.
+// Every result after the model's last message is reported.
 // Claude Code's quota check starts nothing; its model.requested is marked as
 // a probe.
 func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
@@ -618,31 +631,46 @@ func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
 		return []event.Event{{Kind: event.ModelRequested, Model: req.Model, ToolsOffered: []string{}, Probe: true}}, nil
 	}
 	var evs []event.Event
-	if i := lastTurnMessage(req.Messages); i >= 0 && req.Messages[i].Role == "user" {
-		bs, err := blocks(req.Messages[i].Content)
-		if err != nil {
-			return nil, fmt.Errorf("anthropic request content: %w", err)
+	if last := lastTurnMessage(req.Messages); last >= 0 && req.Messages[last].Role == "user" {
+		// The results new in this request are those after the model's last
+		// message, as the other formats read them. They are not always in
+		// the last one: AgentBus's note goes in a user message after them, and
+		// the result that brought the note was then never recorded (#866).
+		first := last
+		for first > 0 && req.Messages[first-1].Role != "assistant" {
+			first--
 		}
-		results := 0
-		for _, b := range bs {
-			if b.Type != "tool_result" {
+		results := 0 // in the last message
+		var words []block
+		for i := first; i <= last; i++ {
+			if req.Messages[i].Role != "user" {
 				continue
 			}
-			results++
-			out, err := blocks(b.Content)
+			bs, err := blocks(req.Messages[i].Content)
 			if err != nil {
-				return nil, fmt.Errorf("anthropic tool_result content: %w", err)
+				return nil, fmt.Errorf("anthropic request content: %w", err)
 			}
-			isErr := b.IsError
-			evs = append(evs, event.Event{
-				Kind:       event.ToolCompleted,
-				ToolID:     b.ToolUseID,
-				ToolError:  &isErr,
-				ToolOutput: joinText(out),
-			})
+			results, words = 0, bs
+			for _, b := range bs {
+				if b.Type != "tool_result" {
+					continue
+				}
+				results++
+				out, err := blocks(b.Content)
+				if err != nil {
+					return nil, fmt.Errorf("anthropic tool_result content: %w", err)
+				}
+				isErr := b.IsError
+				evs = append(evs, event.Event{
+					Kind:       event.ToolCompleted,
+					ToolID:     b.ToolUseID,
+					ToolError:  &isErr,
+					ToolOutput: joinText(out),
+				})
+			}
 		}
 		if results == 0 {
-			evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(bs)})
+			evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(words)})
 		}
 	}
 	tools := make([]string, 0, len(req.Tools))
@@ -687,7 +715,9 @@ func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]ev
 		} else if json.Unmarshal(body, &own) == nil && own.Error != "" {
 			msg = own.Error
 		}
-		return []event.Event{{Kind: event.ModelResponded, Status: status, Error: shortError(msg)}}, nil
+		ev := event.Event{Kind: event.ModelResponded, Status: status, Error: shortError(msg)}
+		adapter.Fault(&ev, body)
+		return []event.Event{ev}, nil
 	}
 	var r reply
 	var problem string
@@ -731,6 +761,9 @@ func fromReply(r reply, status int, problem string) []event.Event {
 		Status:     status,
 		Error:      problem,
 	}
+	if r.fault != nil {
+		adapter.Fault(&resp, r.fault)
+	}
 	// A reply without usage keeps Usage nil: absent is not the same as zero,
 	// and a cost built on zeros would claim the call was free.
 	if u := r.Usage; u != nil {
@@ -753,6 +786,9 @@ func fromReply(r reply, status int, problem string) []event.Event {
 		if unknownIter {
 			resp.Usage.CostPartial = true
 		}
+		// The output count's own mark is outputIncomplete: a stream sends
+		// that count twice, and only the last one matters.
+		resp.Usage = u.unread.Mark(resp.Usage, adapter.Counts{})
 	}
 	evs := []event.Event{resp}
 	if problem != "" {
@@ -888,11 +924,16 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 				r.StopReason = ev.Delta.StopReason
 			}
 			if u := ev.Usage; u != nil {
-				finalCount = true
 				if r.Usage == nil {
-					r.Usage = &usage{}
+					r.Usage = &usage{unread: u.unread}
 				}
-				r.Usage.OutputTokens = u.OutputTokens
+				r.Usage.unread.Add(u.unread)
+				// An unread final count leaves message_start's placeholder,
+				// a lower bound, as in a stream cut before this event.
+				finalCount = !u.outputIncomplete
+				if !u.unread.Has("output_tokens") {
+					r.Usage.OutputTokens = u.OutputTokens
+				}
 				if u.InputTokens != 0 {
 					r.Usage.InputTokens = u.InputTokens
 				}
@@ -937,6 +978,7 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 			stopped = true
 		case "error":
 			streamErr = shortError(ev.Error.Message)
+			r.fault = []byte(data)
 			if streamErr == "" {
 				streamErr = "the stream reported an error"
 			}

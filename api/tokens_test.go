@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -65,8 +64,9 @@ func seedReach(t *testing.T, st *store.Store) {
 			t.Fatal(err)
 		}
 	}
-	sess := func(session, workspace, asker string) {
-		e := event.Event{ID: "sc_" + session, Kind: event.SessionCreated, Session: session, Workspace: workspace, Time: time.Now().UTC()}
+	// asker is the session it is below, and owners are the keys it belongs to.
+	sess := func(session, workspace, asker string, owners ...string) {
+		e := event.Event{ID: "sc_" + session, Kind: event.SessionCreated, Session: session, Workspace: workspace, Time: time.Now().UTC(), Owners: owners}
 		if asker != "" {
 			e.Origin = &event.Origin{Kind: event.OriginAsked, Session: asker, Turn: "t_" + asker}
 		}
@@ -75,76 +75,131 @@ func seedReach(t *testing.T, st *store.Store) {
 		}
 	}
 	ws("ws_a", reachM1, true, "")
-	sess("s_asker", "ws_a", "")
-	sess("s_mine", "ws_a", "s_asker")
-	sess("s_sib", "ws_a", "s_elsewhere")
+	sess("s_asker", "ws_a", "", "key_root")
+	sess("s_mine", "ws_a", "s_asker", "key_root", "key_a")
+	sess("s_sib", "ws_a", "s_elsewhere", "key_root", "key_b")
 	ws("ws_made", reachM1, true, "s_asker")
-	sess("s_made", "ws_made", "s_asker")
+	sess("s_made", "ws_made", "s_asker", "key_root", "key_a")
 	ws("ws_other", reachM1, true, "")
-	sess("s_other", "ws_other", "")
+	sess("s_other", "ws_other", "", "key_root")
 	ws("ws_d", reachM1, false, "")
-	sess("s_d", "ws_d", "")
+	sess("s_d", "ws_d", "", "key_root")
 	ws("ws_dmade", reachM1, true, "s_d") // a copy the Direct session made
 	ws("ws_e", reachM1, true, "")
-	sess("s_e", "ws_e", "")
+	sess("s_e", "ws_e", "", "key_root")
 	ws("ws_f", reachM2, true, "")
-	sess("s_f", "ws_f", "")
-	// Below the asker, and beside it: for the tree rule (inBranch).
-	sess("s_grand", "ws_a", "s_mine")    // opened by a session the asker opened
-	sess("s_sibkid", "ws_a", "s_sib")    // a sibling's child
-	sess("s_widekid", "ws_d", "s_asker") // opened by the asker, in a Direct workspace
-	// A branch 80 sessions deep under the asker: the walk has no depth
-	// bound, since the depth cap retired in 0.6.11.
-	prev := "s_asker"
-	for i := 0; i < 80; i++ {
-		next := fmt.Sprintf("s_deep%d", i)
-		sess(next, "ws_a", prev)
-		prev = next
-	}
+	sess("s_f", "ws_f", "", "key_root")
+	// For the one rule of where a turn sends work (sendRefusal).
+	sess("s_grand", "ws_a", "s_mine", "key_a", "key_b", "key_root") // opened by work the asker asked for
+	sess("s_sibkid", "ws_a", "s_sib", "key_b", "key_c", "key_root") // a sibling's child
+	sess("s_widekid", "ws_d", "s_asker", "key_a", "key_root")       // opened by the asker, in a Direct workspace
+	sess("s_same", "ws_other", "s_other", "key_a", "key_root")      // opened by the asker's agent in another session
+	sess("s_person", "ws_a", "s_mine", "key_b", "key_root")         // opened below it, for the person
+	sess("s_old", "ws_a", "s_asker")                                // from before 0.7.6
 }
 
-// The tree rule (his call, 2026-12-10): a turn token sends work only to its
-// own session, a session its session opened, or one below those, and only
-// to one whose policy is within its own (policy.Policy.Within). A sibling's
-// session or child, the person's other sessions and another root's are
-// outside it, for a Direct turn too. With no session it is refused.
-func TestAskChecksSessionInBranch(t *testing.T) {
+// A turn token sends work only to its own session and those that belong to its
+// agent's key, whichever session they are below, and only to one whose policy is
+// within its own (policy.Policy.Within). The person's key above two agents gives
+// neither the other's, nor the person's own. With no session it is refused. A
+// refusal says the one rule that refused it, not every rule: a session with no
+// owners (opened before 0.7.6) says that no agent may send it work and to open
+// a new one.
+func TestATurnSendsToWhatBelongsToItsKey(t *testing.T) {
 	t.Parallel()
 	st, q := reachStore(t)
 	a := &API{cfg: Config{Queue: q, Store: st}}
-	check := func(g run.Grant, session string) int {
+	// A key that may read every session.
+	reads := []policy.Link{{Key: "key_a", Spec: &policy.Spec{}}}
+	check := func(g run.Grant, session string) (int, string) {
+		g.Chain = reads // as the API's door reads it
 		w := httptest.NewRecorder()
 		if _, ok := a.askChecks(w, g, &TurnRequest{Session: session, Agent: "claude", Prompt: "go"}); ok {
-			return 0
+			return 0, ""
 		}
-		return w.Code
+		return w.Code, w.Body.String()
 	}
-	copyAgent := run.ForTurn(run.Grant{Session: "s_asker", Root: "s_asker", Turn: "t1", Policy: policy.Of(policy.Copy)})
-	direct := run.ForTurn(run.Grant{Session: "s_d", Root: "s_d", Turn: "t2", Policy: policy.Of(policy.Direct)})
+	copyAgent := run.ForTurn(run.Grant{Session: "s_asker", Root: "s_asker", Turn: "t1", Acts: "key_a"})
+	direct := run.ForTurn(run.Grant{Session: "s_d", Root: "s_d", Turn: "t2", Acts: "key_d", InFolder: true})
+	noKey := run.ForTurn(run.Grant{Session: "s_asker", Root: "s_asker", Turn: "t3"})
+	// What each refusal says, and what it must not: the other rules.
+	const (
+		notKeys  = "this session belongs to other keys"
+		noOwner  = "this session was opened before AgentBus recorded who owns a session, so it has no owner and no agent may send it work. Open a new session instead"
+		inFolder = "a turn that works in no folder sends no work to a session that works in a folder"
+		copied   = "goes only to sessions opened from a copy"
+	)
+	rules := []string{notKeys, noOwner, inFolder, copied}
 	for _, c := range []struct {
 		name    string
 		g       run.Grant
 		session string
 		want    int
+		says    string
 	}{
-		{"copy: a session it opened", copyAgent, "s_mine", 0},
-		{"copy: its own session", copyAgent, "s_asker", 0},
-		{"copy: below a session it opened", copyAgent, "s_grand", 0},
-		{"copy: a session in a workspace it made", copyAgent, "s_made", 0},
-		{"copy: 80 sessions below it", copyAgent, "s_deep79", 0},
-		{"copy: a sibling's session in its workspace", copyAgent, "s_sib", http.StatusForbidden},
-		{"copy: a sibling's child", copyAgent, "s_sibkid", http.StatusForbidden},
-		{"copy: one it opened, wider than its policy", copyAgent, "s_widekid", http.StatusForbidden},
-		{"copy: the person's other copy", copyAgent, "s_other", http.StatusForbidden},
-		{"copy: another root", copyAgent, "s_f", http.StatusForbidden},
-		{"copy: no session", copyAgent, "", http.StatusForbidden},
-		{"direct: its own session", direct, "s_d", 0},
-		{"direct: another root's session", direct, "s_e", http.StatusForbidden},
-		{"direct: a session it may read, not in its branch", direct, "s_asker", http.StatusForbidden},
+		{"copy: a session it opened", copyAgent, "s_mine", 0, ""},
+		{"copy: its own session", copyAgent, "s_asker", 0, ""},
+		{"copy: opened by work it asked for", copyAgent, "s_grand", 0, ""},
+		{"copy: a session in a workspace it made", copyAgent, "s_made", 0, ""},
+		{"copy: opened by its agent in another session", copyAgent, "s_same", 0, ""},
+		{"copy: below it, and opened for the person", copyAgent, "s_person", http.StatusForbidden, notKeys},
+		{"copy: below it, with no owners", copyAgent, "s_old", http.StatusForbidden, noOwner},
+		{"copy: a sibling's session in its workspace", copyAgent, "s_sib", http.StatusForbidden, notKeys},
+		{"copy: a sibling's child", copyAgent, "s_sibkid", http.StatusForbidden, notKeys},
+		{"copy: one it opened, wider than its policy", copyAgent, "s_widekid", http.StatusForbidden, inFolder},
+		{"copy: the person's other copy", copyAgent, "s_other", http.StatusForbidden, notKeys},
+		{"copy: the person's on another machine", copyAgent, "s_f", http.StatusForbidden, notKeys},
+		{"copy: no session", copyAgent, "", http.StatusForbidden, ""},
+		{"direct: its own session", direct, "s_d", 0, ""},
+		{"direct: the person's other", direct, "s_e", http.StatusForbidden, notKeys},
+		{"direct: a session it may read", direct, "s_asker", http.StatusForbidden, notKeys},
+		{"no key: its own session", noKey, "s_asker", 0, ""},
+		{"no key: one with no owners", noKey, "s_old", http.StatusForbidden, noOwner},
 	} {
-		if got := check(c.g, c.session); got != c.want {
+		got, body := check(c.g, c.session)
+		if got != c.want {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+			continue
 		}
+		if c.says == "" {
+			continue
+		}
+		if !strings.Contains(body, c.says) {
+			t.Errorf("%s: refused with %s, want it to say %q", c.name, body, c.says)
+		}
+		for _, other := range rules {
+			if other != c.says && strings.Contains(body, other) {
+				t.Errorf("%s: refused with %s, which names a rule that did not apply: %q", c.name, body, other)
+			}
+		}
+	}
+}
+
+// A refused send tells a turn nothing of a session its key hides: one that is
+// there, one with no owner and one that is not there read the same.
+func TestARefusedSendHidesWhatTheTurnMayNotRead(t *testing.T) {
+	t.Parallel()
+	st, q := reachStore(t)
+	a := &API{cfg: Config{Queue: q, Store: st}}
+	hidden, bad := policyOf(json.RawMessage(`{"forbid":[{"action":"getSession"}]}`))
+	if bad != "" {
+		t.Fatal(bad)
+	}
+	g := run.ForTurn(run.Grant{Session: "s_asker", Root: "s_asker", Turn: "t1", Acts: "key_a"})
+	g.Chain = []policy.Link{{Key: "key_a", Spec: &hidden}} // as the API's door reads it
+	for _, session := range []string{"s_sib", "s_old", "s_widekid", "s_nowhere"} {
+		w := httptest.NewRecorder()
+		if _, ok := a.askChecks(w, g, &TurnRequest{Session: session, Agent: "claude", Prompt: "go"}); ok || w.Code != http.StatusForbidden {
+			t.Fatalf("%s: %d, want 403", session, w.Code)
+		}
+		var e Error
+		if err := json.Unmarshal(w.Body.Bytes(), &e); err != nil || e.Error != turnSendRefused {
+			t.Errorf("%s: refused with %q, want the words that say nothing of it", session, e.Error)
+		}
+	}
+	// What it may send to stays so: reading decides only the words.
+	if why, err := a.toldRefusal(g, g, "s_mine"); err != nil || why != "" {
+		t.Errorf("a session of its key is refused: %q %v", why, err)
 	}
 }
 
@@ -212,10 +267,10 @@ func TestSearchUnknownAndWorkspaceID(t *testing.T) {
 	check(t, doc, e, "GET", "/api/v0/sessions/s_empty/search?q=needle", "", true, 200)
 }
 
-// inTurn stores the turn's turn.started and a model.requested of the call in
+// inTurnOf stores the turn's turn.started and a model.requested of the call in
 // it, as a run and the gateway do: GET /api/v0/turns/{id}/calls/{call}
 // answers only a turn's own calls, in the turn's own session.
-func inTurn(t *testing.T, e *env, session, turn, exchange string) {
+func inTurnOf(t *testing.T, e *env, session, turn, exchange string) {
 	t.Helper()
 	if _, err := e.store.AppendOnce(event.Event{ID: "ts-" + session + "-" + turn, Kind: event.TurnStarted, Time: time.Now().UTC(),
 		Session: session, Turn: turn}); err != nil {
@@ -232,8 +287,8 @@ func inTurn(t *testing.T, e *env, session, turn, exchange string) {
 func TestCallPieceRoute(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	inTurn(t, e, "s1", "t_1", "x-1")
-	inTurn(t, e, "s1", "t_2", "x-2")
+	inTurnOf(t, e, "s1", "t_1", "x-1")
+	inTurnOf(t, e, "s1", "t_2", "x-2")
 	msg := `{"role":"user", "content":"<a> & é"}`
 	if err := e.store.KeepCall(body.Call{Exchange: "x-1", Session: "s1", Vendor: "anthropic", Time: time.Now(),
 		Request: body.Request{Top: json.RawMessage(`{}`), Pieces: []body.Piece{
@@ -274,7 +329,7 @@ func TestCallPieceRoute(t *testing.T) {
 func TestCallPieceExposesHeadersToOrigin(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t) // configured with origin
-	inTurn(t, e, "s1", "t_1", "x-1")
+	inTurnOf(t, e, "s1", "t_1", "x-1")
 	if err := e.store.KeepCall(body.Call{Exchange: "x-1", Session: "s1", Vendor: "anthropic", Time: time.Now(),
 		Request: body.Request{Top: json.RawMessage(`{}`), Pieces: []body.Piece{{Kind: body.Message, Label: "user", JSON: json.RawMessage(`{"role":"user","content":"hi"}`)}}}}); err != nil {
 		t.Fatal(err)
@@ -302,7 +357,7 @@ func TestCallPieceExposesHeadersToOrigin(t *testing.T) {
 func TestCallPieceExposesHeadersToAnyOrigin(t *testing.T) {
 	t.Parallel()
 	e := newEnvOrigin(t, filepath.Join(t.TempDir(), "events.db"), "")
-	inTurn(t, e, "s1", "t_1", "x-1")
+	inTurnOf(t, e, "s1", "t_1", "x-1")
 	if err := e.store.KeepCall(body.Call{Exchange: "x-1", Session: "s1", Vendor: "anthropic", Time: time.Now(),
 		Request: body.Request{Top: json.RawMessage(`{}`), Pieces: []body.Piece{{Kind: body.Message, Label: "user", JSON: json.RawMessage(`{"role":"user","content":"hi"}`)}}}}); err != nil {
 		t.Fatal(err)

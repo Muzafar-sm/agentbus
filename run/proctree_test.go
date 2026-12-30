@@ -1,8 +1,10 @@
 package run
 
 import (
+	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -152,5 +154,90 @@ func TestProcTreeJoinedAfterSetsid(t *testing.T) {
 	tr.update([]proc{root, {pid: 101, ppid: 100, sid: 101, start: 51}})
 	if !same(told, []int{101}) {
 		t.Fatalf("told %v, want 101 once", told)
+	}
+}
+
+// A member is signalled after its parent, whatever their pids: a script whose
+// command is stopped before it would go on to its next line.
+func TestAParentIsSignalledBeforeItsChildren(t *testing.T) {
+	tr := &procTree{root: 100, rootStart: 50, members: map[int]int64{}}
+	// 100 runs 900, which runs 300, which runs 700 and 200. 400 left its
+	// parent: init has it, and only its session says whose it is.
+	tr.update([]proc{{pid: 100, ppid: 1, sid: 100, start: 50}, {pid: 200, ppid: 300, sid: 100, start: 54}, {pid: 300, ppid: 900, sid: 100, start: 52},
+		{pid: 400, ppid: 1, sid: 100, start: 53}, {pid: 700, ppid: 300, sid: 100, start: 53}, {pid: 900, ppid: 100, sid: 100, start: 51}})
+	if got := tr.parentsFirst(); !slices.Equal(got, []int{400, 900, 300, 200, 700}) {
+		t.Fatalf("signalled in the order %v", got)
+	}
+	// A reused pid can make two members each other's parent: it still ends.
+	tr.parent[900] = 700
+	if got := tr.parentsFirst(); len(got) != 5 {
+		t.Fatalf("with a loop: %v", got)
+	}
+}
+
+// What joins the tree after its first SIGTERM gets one too, once, a parent
+// before its children, and a process that took a member's pid is a new one.
+// Before the first SIGTERM a reading signals nothing. The pids are past any a
+// system gives.
+func TestWhatJoinsAfterSIGTERMGetsIt(t *testing.T) {
+	const base = 1 << 30
+	table := []proc{{pid: base, ppid: 1, sid: base, start: 50}, {pid: base + 1, ppid: base, sid: base, start: 51}}
+	var got []int
+	tr := &procTree{root: base, rootStart: 50, members: map[int]int64{},
+		read: func(int64) ([]proc, error) { return table, nil },
+		sent: func(pid int, sig syscall.Signal) {
+			if sig != syscall.SIGTERM {
+				t.Errorf("sent %v to %d", sig, pid)
+			}
+			if pid > 0 {
+				got = append(got, pid-base)
+			}
+		}}
+	step := func(what string, do func(), want ...int) {
+		t.Helper()
+		got = nil
+		do()
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: SIGTERM went to %v, want %v", what, got, want)
+		}
+	}
+	step("before the end", tr.termNew)
+	step("the end begins", func() { tr.signal(syscall.SIGTERM) }, 1)
+	step("nothing joined", tr.termNew)
+	// 5 joins, and 3, which 5 runs.
+	table = append(table, proc{pid: base + 3, ppid: base + 5, sid: base, start: 61}, proc{pid: base + 5, ppid: base + 1, sid: base, start: 60})
+	// Another reading finds them first: they still hear.
+	tr.refresh()
+	step("two joined", tr.termNew, 5, 3)
+	step("read again", tr.termNew)
+	table[3].start = 70 // another process has 5's pid now
+	step("a reused pid", tr.termNew, 5)
+}
+
+// After the child has exited, the wait for the tree's end tells what joins
+// too. The readings are counted: an end that waits for its deadline, an hour
+// away, reads again and again, and the count ends the wait.
+func TestTheEndTellsWhatJoinsWhileItWaits(t *testing.T) {
+	const base, enough = 1 << 30, 20
+	reads, told := 0, false
+	first := proc{pid: base + 1, ppid: 1, sid: base + 1, start: 51}
+	tr := &procTree{root: base, rootStart: 50, rootGone: true, members: map[int]int64{first.pid: first.start}}
+	joins := false
+	tr.read = func(int64) ([]proc, error) {
+		if reads++; told || reads > enough {
+			return nil, nil
+		}
+		if joins {
+			return []proc{first, {pid: base + 2, ppid: first.pid, sid: base + 1, start: 60}}, nil
+		}
+		return []proc{first}, nil
+	}
+	tr.sent = func(pid int, sig syscall.Signal) {
+		joins = true
+		told = told || pid == base+2 && sig == syscall.SIGTERM
+	}
+	tr.end(time.Hour)
+	if !told {
+		t.Fatal("a process that joined while the end waited got no SIGTERM")
 	}
 }

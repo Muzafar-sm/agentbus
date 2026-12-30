@@ -9,6 +9,7 @@ package queue
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -60,6 +61,60 @@ func (q *Queue) TurnMachine(team, turn string) (machine string, ok bool, err err
 	return m.String, m.String != "", nil
 }
 
+// fixedMachinesSQL reads the machine that alone may take each turn of a JSON
+// list of turn ids, as Take holds it: its workspace's copy's once there is a
+// copy row (copyHeldBy), else its fork source's open copy's (forkTake), else
+// the one its job names (machineTake).
+var fixedMachinesSQL = `SELECT j.turn, CASE WHEN s.id IS NOT NULL THEN ` + copyMachine("s") + ` WHEN f.id IS NOT NULL THEN ` + copyMachine("f") + `
+		ELSE COALESCE(json_extract(j.spec, '$.machine'), '') END
+	FROM json_each(?) t CROSS JOIN jobs j INDEXED BY jobs_turn ON j.turn = t.value AND j.team = ?
+	LEFT JOIN copies s ON s.id = ` + jobCopyKey("j") + ` AND s.team = j.team
+	LEFT JOIN copies f ON f.id = json_extract(j.spec, '$.fork.workspace') AND f.team = j.team AND f.closed IS NULL`
+
+// FixedMachines is the machine that will run each of turns, by turn id, for
+// those only one machine may take. A turn any machine may take is not in it.
+// It is one read, however many turns it names.
+func (q *Queue) FixedMachines(team string, turns []string) (map[string]string, error) {
+	list, err := json.Marshal(turns)
+	if err != nil {
+		return nil, fmt.Errorf("queue: read turn machines: %w", err)
+	}
+	rows, err := q.rd.Query(fixedMachinesSQL, string(list), team)
+	if err != nil {
+		return nil, fmt.Errorf("queue: read turn machines: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var turn, machine string
+		if err := rows.Scan(&turn, &machine); err != nil {
+			return nil, fmt.Errorf("queue: read turn machines: %w", err)
+		}
+		if machine != "" {
+			out[turn] = machine
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("queue: read turn machines: %w", err)
+	}
+	return out, nil
+}
+
+// TurnAttempt is the attempt that runs turn now, or its command, and the name of
+// the runner that holds it. ok is false when none does: no runner has taken it,
+// it ended, or its lease ran out and a sweep said so.
+func (q *Queue) TurnAttempt(team, turn string) (attempt, runner string, ok bool, err error) {
+	err = q.readRow(`SELECT a.id, r.name FROM jobs j JOIN attempts a ON a.id = j.attempt JOIN runners r ON r.id = a.runner
+		WHERE j.team = ? AND j.turn = ? AND a.state IN ('taken','running') ORDER BY a.taken DESC LIMIT 1`, team, turn).Scan(&attempt, &runner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, fmt.Errorf("queue: read turn attempt: %w", err)
+	}
+	return attempt, runner, true, nil
+}
+
 // AskProcesses makes a processes job (KindProcesses): the runner of machine
 // lists the processes that carry turn's tag. The API waits for it up to
 // FolderWait, reads it (ProcessesShown), and drops it (DropProcesses).
@@ -75,10 +130,7 @@ func (q *Queue) AskProcessesBy(team, machine, turn string, by *By) (Job, error) 
 	// ended since. A job another caller is about to read was never
 	// cancelled, and stays until that caller drops it.
 	links := Links{ApplyBy: by}
-	job, _, err := q.createAt(team, KindProcesses, "", Spec{Machine: machine, ProcessesOf: turn}, links, nil, "", nil, nil, func(tx *sql.Tx) error {
-		if err := live(tx, team, linkParents(links)); err != nil {
-			return err
-		}
+	job, _, err := q.createAt(team, KindProcesses, "", Spec{Machine: machine, ProcessesOf: turn}, links, "", nil, nil, func(tx *sql.Tx) error {
 		return dropJobsTx(tx, team, KindProcesses, `cancel = ?`, 1)
 	}, nil)
 	return job, err

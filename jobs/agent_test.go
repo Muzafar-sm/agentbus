@@ -15,7 +15,7 @@ import (
 // holds them then: an edit of the description shows from the next turn, and
 // a turn that names no saved agent gets none.
 func TestTurnStartNamesItsAgent(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,12 +23,12 @@ func TestTurnStartNamesItsAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, err := agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: "o_test"}, nil)
+	saved, err := agents.Open(q, event.Owner{Kind: event.OwnerPerson, ID: "o_test"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	desc := "Reviews Go changes."
-	ag, err := saved.Create(agents.Fields{Mode: settings.ModeCopy, Name: "Reviewer", Description: &desc, Harness: "claude", Access: agents.Subscription})
+	ag, err := saved.Create(agents.Fields{Mode: settings.ModeDirect, Name: "Reviewer", Description: &desc, Harness: "claude", Access: agents.Subscription})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestTurnStartNamesItsAgent(t *testing.T) {
 		}
 		return st
 	}
-	first := start(queue.Spec{Harness: "claude", AgentID: ag.ID, Folder: "/x", Prompt: "one"})
+	first := start(queue.Spec{Harness: "claude", AgentID: ag.ID, AgentBox: "none", Folder: "/x", Prompt: "one"})
 	if first.Agent == nil || *first.Agent != (TurnAgent{Name: "Reviewer", Description: desc}) {
 		t.Fatalf("first turn's agent: %+v", first.Agent)
 	}
@@ -60,11 +60,11 @@ func TestTurnStartNamesItsAgent(t *testing.T) {
 	if _, err := saved.Update(ag.ID, agents.Fields{Name: "Reviewer", Description: &edited, Harness: "claude", Access: agents.Subscription}); err != nil {
 		t.Fatal(err)
 	}
-	next := start(queue.Spec{Harness: "claude", AgentID: ag.ID, Folder: "/x", Prompt: "two"})
+	next := start(queue.Spec{Harness: "claude", AgentID: ag.ID, AgentBox: "none", Folder: "/x", Prompt: "two"})
 	if next.Agent == nil || *next.Agent != (TurnAgent{Name: "Reviewer", Description: edited}) {
 		t.Fatalf("next turn's agent after the edit: %+v", next.Agent)
 	}
-	if none := start(queue.Spec{Harness: "claude", Folder: "/x", Prompt: "three"}); none.Agent != nil {
-		t.Errorf("a turn with no saved agent got one: %+v", none.Agent)
+	if none := start(queue.Spec{Harness: "shell", Folder: "/x", Prompt: "ls"}); none.Agent != nil {
+		t.Errorf("a command got an agent: %+v", none.Agent)
 	}
 }

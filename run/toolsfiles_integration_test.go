@@ -23,9 +23,8 @@ func TestToolsFilesGoWhereNoOtherTurnReads(t *testing.T) {
 		var walls []Wall
 		e, data := toolsEngine(t, d, &walls)
 		req := Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL}
-		temps := realDir(t)
 		if copied {
-			req.Copy, req.Cache, req.Temp = true, filepath.Join(realDir(t), "cache"), temps
+			req.Boxed, req.Cache = true, filepath.Join(realDir(t), "cache")
 		}
 		turn, err := e.Start(req)
 		if err != nil {

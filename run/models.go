@@ -160,21 +160,13 @@ func configDir(i harness.Info, env []string, dir string) string {
 // home, or the turn's working folder) and the path below it (rel), which a
 // turn may have swapped for a link: it is looked up through a root on top
 // only.
-// sub, when set, is one folder in top that a turn may write in (a walled
-// session's temp folder), checked as openSub checks it.
-type cfgPlace struct {
-	top, rel, sub string
-	held          heldFolder // set: sub is a turn's temp folder (openUnder)
-}
+type cfgPlace struct{ top, rel string }
 
-// open opens the config folder through openSub, the one opener for a
-// folder a turn could write: top, a folder of the runner's, opened by its
-// path; then sub in it, a folder and not a link, the one checked; then rel
-// looked up inside that root only, where os.Root refuses a link that leads
-// out (review round 5, 2026-12-21: the per-turn Codex folder was opened by
-// its whole path, through the turn's temp folder).
+// open opens the config folder: top, a folder of the runner's, opened by its
+// path; then rel looked up inside that root only, where os.Root refuses a
+// link that leads out.
 func (p cfgPlace) open() (*os.Root, error) {
-	t, err := openUnder(p.top, p.held, p.sub, false)
+	t, err := os.OpenRoot(p.top)
 	if err != nil || p.rel == "" {
 		return t, err
 	}

@@ -22,6 +22,11 @@ Tasks 4 and 5 need work the session itself asked for, which only an agent's turn
 those seed turns run a given `agentbus-api` command. That command stays in the session's history:
 the agent under test can see how a turn or a review was asked for.
 
+**Tasks 1, 2 and 5 need a port before they can pass.** They test what is gone. The checks of tasks
+1 and 5 look for a turn of the kind review, and the seed of task 5 calls
+`POST /api/v0/turns/{turn}/review`. A review is now a turn like any other, asked with `ask_agent`.
+Task 2 asks for an Apply, and an agent now edits the folder itself. Tasks 3 and 4 use neither.
+
 ## Run it
 
 ```sh
@@ -35,11 +40,11 @@ python3 tools/agenttest/agenttest.py down -dir /tmp/at/data
 ```
 
 - `up` starts `agentbus up` on the port with a new data folder, puts `bin/` first on its `PATH`
-  and saves the Copy agent "Claude Haiku". It refuses a port in use or a data folder that exists.
+  and saves the agent "Claude Haiku", which works in the folder itself. It refuses a port in use or a data folder that exists.
 - `agents -without-codex` removes the codex agents, so a claude round cannot hand work to codex.
-  `-with-codex` adds a Copy one for a codex round.
+  `-with-codex` adds one for a codex round.
 - `run AGENT MODEL TASK LABEL` makes one run and writes `runs/LABEL/result.json`: the test turn, its
-  diff (tool calls and model calls), its events, and the check. `-no-followup` stops the work the
+  tool calls and model calls, its events, and the check. `-no-followup` stops the work the
   test turn asked for and the turns its results start, once the measurement is taken: use it for a
   vendor with little quota.
 - `up -show-own-agents` keeps Claude Code's own agent tools (`Task`, `Agent`, `ListAgents`,

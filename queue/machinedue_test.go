@@ -69,7 +69,7 @@ func (m *machineTold) of(s string) []string {
 
 func openAt(t *testing.T, path string, c *clock) *Queue {
 	t.Helper()
-	q, err := Open(path, c.now, "own_0123456789abcdef")
+	q, err := openRooted(path, c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

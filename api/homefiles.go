@@ -91,7 +91,7 @@ func (a *API) homeFiles(w http.ResponseWriter, r *http.Request, ref string) {
 	}
 	job, err := a.cfg.Queue.AskHomeBy(queue.DefaultTeam, machine, callerOf(r).actor())
 	switch {
-	case writeRevoked(w, err):
+	case a.writeKeyEnded(w, r, err):
 		return
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many jobs are waiting; wait for some to end and retry")
@@ -109,9 +109,7 @@ func (a *API) homeFiles(w http.ResponseWriter, r *http.Request, ref string) {
 	if err != nil || j.Ended == nil {
 		switch {
 		case r.Context().Err() != nil:
-			if a.revoked(r) {
-				writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
-			}
+			// The caller went away; there is nothing to answer.
 		case err != nil:
 			a.internal(w)
 		default:

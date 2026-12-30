@@ -35,6 +35,17 @@ func TestRunCommandLimitsAndTree(t *testing.T) {
 	}
 	endedWithCommand(t, pidFile)
 
+	// The end begins when the shell exits, not once what holds its output has
+	// let go of it: a child that holds it, and would for a day, gets SIGTERM
+	// at once. The grace is an hour, so a wait for the output would show as a
+	// test that never ends. What the child says on its way out is kept.
+	end = RunCommand(context.Background(), Command{Line: "mkfifo hold; (trap 'echo bye; exit 0' TERM; echo > hold; while :; do sleep 0.05; done) & echo $! > " + pidFile + "; read x < hold; echo done",
+		Dir: dir, Grace: time.Hour, OutputMax: 1024}, nil)
+	if end.ExitCode != 0 || !strings.Contains(end.Output, "done") || !strings.Contains(end.Output, "bye") {
+		t.Fatalf("a command whose child holds its output: %+v", end)
+	}
+	endedWithCommand(t, pidFile)
+
 	// One that ignores SIGTERM is ended by SIGKILL, and has ended too by the
 	// time the command returns. The command ends only once the child ignores
 	// it: the child says so through the fifo.

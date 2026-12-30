@@ -10,33 +10,11 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/workspace"
 )
 
-// A turn's files say what truncated means once, the same in the diff as in
-// turn.changed, and the number they name is the cap the code keeps
-// (0.5.1 F1 P3s, evt_899557aacfd814fe).
-func TestTurnFilesTruncatedSaysWhy(t *testing.T) {
-	t.Parallel()
-	doc := func(v any, field string) string {
-		f, _ := reflect.TypeOf(v).FieldByName(field)
-		return f.Tag.Get("doc")
-	}
-	diff, changed := doc(TurnChangesPage{}, "Truncated"), doc(event.TurnChanges{}, "Truncated")
-	if !strings.Contains(diff, "past "+strconv.Itoa(workspace.MaxChanges)+",") || !strings.Contains(diff, "count misses some too") {
-		t.Errorf("TurnChangesPage.truncated: %s", diff)
-	}
-	if strings.TrimPrefix(diff, "changes") != strings.TrimPrefix(changed, "files") {
-		t.Errorf("the changes route and turn.changed differ:\n%s\n%s", diff, changed)
-	}
-	if c := doc(TurnChangesPage{}, "Count"); c != doc(event.TurnChanges{}, "Count") || strings.HasPrefix(c, "Every") {
-		t.Errorf("count: %s", c)
-	}
-}
-
 // The gateway stores a call's tool.refused before its tool.requested: the
-// diff still names the rule on that call, and its command.
-func TestTurnDiffKeepsARefusalStoredFirst(t *testing.T) {
+// call still names the rule, and its command.
+func TestTurnToolsKeepARefusalStoredFirst(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
@@ -51,20 +29,8 @@ func TestTurnDiffKeepsARefusalStoredFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The diff summarises: one tool call counted, no list embedded.
-	resp, body := do(t, e.req(t, "GET", "/api/v0/turns/t_1/diff", nil))
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("%d %s", resp.StatusCode, body)
-	}
-	var d TurnDiff
-	if err := json.Unmarshal([]byte(body), &d); err != nil {
-		t.Fatal(err)
-	}
-	if d.Tools.Count != 1 || d.Files != nil || d.Apply.State != "none" {
-		t.Fatalf("diff: %s", body)
-	}
 	// The tool calls route holds the call, its refusal and its command.
-	resp, body = do(t, e.req(t, "GET", "/api/v0/turns/t_1/tools", nil))
+	resp, body := do(t, e.req(t, "GET", "/api/v0/turns/t_1/tools", nil))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("tools: %d %s", resp.StatusCode, body)
 	}
@@ -140,11 +106,10 @@ func TestCostNullDocSaysAboveZero(t *testing.T) {
 	}
 }
 
-// The diff summary says a turn was discarded exactly when GET
-// /api/v0/turns/{id} does (#424): for the turn a discard dropped, for a turn of
-// the same workspace it did not drop, and for a turn of another workspace that
-// has the dropped turn's id, which the discard must not mark.
-func TestTurnDiffSaysDiscardedAsTheTurnDoes(t *testing.T) {
+// GET /api/v0/turns/{id} says a turn's changes were discarded, from an old
+// record: the turn the discard dropped, not another of its workspace, and not one
+// of another workspace that has its id (#424).
+func TestATurnSaysItsChangesWereDiscarded(t *testing.T) {
 	e := newEnv(t)
 	now := time.Now().UTC()
 	for _, ev := range []event.Event{
@@ -161,31 +126,10 @@ func TestTurnDiffSaysDiscardedAsTheTurnDoes(t *testing.T) {
 	for _, c := range []struct {
 		turn, session string
 		want          bool
-	}{
-		{"t_b", "s1", true},  // the turn the discard dropped
-		{"t_a", "s1", false}, // the same workspace, not dropped
-		{"t_b", "s2", false}, // the same id in another workspace
-	} {
-		resp, body := do(t, e.req(t, "GET", "/api/v0/turns/"+c.turn+"?session="+c.session, nil))
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("turn %s in %s: %d %s", c.turn, c.session, resp.StatusCode, body)
-		}
+	}{{"t_b", "s1", true}, {"t_a", "s1", false}, {"t_b", "s2", false}} {
 		var one OneTurn
-		if err := json.Unmarshal([]byte(body), &one); err != nil {
-			t.Fatal(err)
-		}
-		resp, body = do(t, e.req(t, "GET", "/api/v0/turns/"+c.turn+"/diff?session="+c.session, nil))
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("diff of %s in %s: %d %s", c.turn, c.session, resp.StatusCode, body)
-		}
-		var diff map[string]any
-		if err := json.Unmarshal([]byte(body), &diff); err != nil {
-			t.Fatal(err)
-		}
-		got, _ := diff["discarded"].(bool)
-		if one.Turn.Discarded != c.want || got != c.want {
-			t.Errorf("turn %s in %s: GET /turns says discarded %v, its diff %v; want %v on both",
-				c.turn, c.session, one.Turn.Discarded, got, c.want)
+		if code := getJSON(t, e, "/api/v0/turns/"+c.turn+"?session="+c.session, &one); code != http.StatusOK || one.Turn.Discarded != c.want {
+			t.Errorf("turn %s in %s: %d, discarded %v, want %v", c.turn, c.session, code, one.Turn.Discarded, c.want)
 		}
 	}
 }

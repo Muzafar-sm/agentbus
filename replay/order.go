@@ -26,7 +26,7 @@ import (
 
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/body"
-	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/notice"
 )
 
 // changedSound checks after, a body AgentBus changed from before, the
@@ -248,14 +248,14 @@ func (claude) summarised(req request, prompt string) bool {
 }
 
 // isClaudeNote says m is a note AgentBus added (userNote): a user message of
-// one text block that starts with event.NoteMark.
+// one text block that is such a notice (notice.WhileWorking).
 func isClaudeNote(m json.RawMessage) bool {
 	if role(m) != "user" {
 		return false
 	}
 	blocks, ok := body.Elements(field(m, "content"))
 	return ok && len(blocks) == 1 && body.Label(blocks[0], "type") == "text" &&
-		strings.HasPrefix(textOf(field(blocks[0], "text")), event.NoteMark)
+		notice.WhileWorking(textOf(field(blocks[0], "text")))
 }
 
 // emptyContent says m's content is an empty list or string, or absent.

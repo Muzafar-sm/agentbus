@@ -13,7 +13,7 @@ var mktempCall = regexp.MustCompile(`mktemp\b[^)]*`)
 
 // Every scratch file or folder a script makes is under $TMPDIR. macOS mktemp
 // with no template, or with -t, makes it in the system temp folder
-// (/var/folders/...) whatever TMPDIR says, and a Copy turn's wall does not
+// (/var/folders/...) whatever TMPDIR says, and a boxed turn's wall does not
 // allow writing there: TestChangelogJoin and TestReleaseFormula failed in
 // every builder's gate that way (2026-12-08). A template under
 // "${TMPDIR:-/tmp}" works on macOS and Linux, inside the wall and out.

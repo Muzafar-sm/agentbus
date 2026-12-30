@@ -2,13 +2,10 @@
 
 package main
 
-// A revoke ends a relayed turn's stored key at control's relay at once,
-// across processes: control (agentbus server) and a runner in its own
-// process. Private report, 2026-12-18, item 7: after a revoke, the turn's
-// stand-in kept drawing the stored vendor key from control's relay until the
-// runner acted on the cancel, up to its lease. The runner here is held
-// stopped (SIGSTOP), so it never hears the cancel: whatever control refuses,
-// it refuses from its own record.
+// A turn that runs when the key that asked for it is revoked finishes, and its model
+// calls are refused from then on, across processes: control (agentbus server) and a
+// runner in its own process. The turn's stand-in draws the stored vendor key at
+// control's relay before the revoke, and nothing after it.
 
 import (
 	"encoding/json"
@@ -19,13 +16,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/queue"
 )
 
-func TestXProcRevokeEndsRelayedKeyAtOnce(t *testing.T) {
+func TestXProcRevokedTurnDrawsNoRelayedKey(t *testing.T) {
 	t.Parallel()
 	const (
 		orKey   = "sk-or-v1-CONTROL-KEY-FAKE-REVOKE-0123456789"
@@ -55,10 +52,10 @@ func TestXProcRevokeEndsRelayedKeyAtOnce(t *testing.T) {
 	report, release := filepath.Join(dir, "report.json"), filepath.Join(dir, "release")
 	// The agent makes one call, reports its environment, then waits.
 	x.setAgentEnv("ABTEST_FAKE_BODY="+reqBody, "ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release)
-	runner := x.startRunner(x.base, "r", folder)
+	x.startRunner(x.base, "r", folder)
 	fs := x.folders()
 
-	code, b := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "OR", "harness": "claude",
+	code, b := x.post("/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "OR", "harness": "claude",
 		"access": "openrouter", "model": "anthropic/claude-haiku-5-5", "key_env": "AB_TEST_OR_KEY"})
 	var ag struct {
 		ID string `json:"id"`
@@ -79,7 +76,7 @@ func TestXProcRevokeEndsRelayedKeyAtOnce(t *testing.T) {
 	first := x.tok
 	x.tok = child.Key
 	code, st := x.startTurnX(map[string]any{"agent": ag.ID, "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
-		"prompt": "hi", "isolate": false})
+		"prompt": "hi"})
 	x.tok = first
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start the turn: %d %+v", code, st)
@@ -95,17 +92,6 @@ func TestXProcRevokeEndsRelayedKeyAtOnce(t *testing.T) {
 	if !strings.HasPrefix(standIn, jobs.StandInPrefix) {
 		t.Fatal("the agent holds no stand-in")
 	}
-
-	// The runner stops here, and with it every beat and every cancel it
-	// would act on. Its process group holds the namespace child on Linux.
-	pid := runner.Process.Pid
-	if err := syscall.Kill(-pid, syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = os.WriteFile(release, nil, 0o600)
-		_ = syscall.Kill(-pid, syscall.SIGCONT)
-	})
 
 	relayCall := func() int {
 		t.Helper()
@@ -127,12 +113,15 @@ func TestXProcRevokeEndsRelayedKeyAtOnce(t *testing.T) {
 	if code, b := x.do("DELETE", "/api/v0/keys/"+child.ID, nil); code/100 != 2 {
 		t.Fatalf("revoke: %d %s", code, b)
 	}
-	// The runner has heard nothing, and its attempt is still current: the
-	// relay refuses the call from the record alone.
-	if code := relayCall(); code != http.StatusUnauthorized {
-		t.Errorf("the stand-in after the revoke: %d, want 401", code)
+	if code := relayCall(); code != http.StatusForbidden || seen() != 2 {
+		t.Errorf("the stand-in after the revoke: %d, %d keyed calls, want 403 and 2", code, seen())
 	}
-	if n := seen(); n != 2 {
-		t.Errorf("the vendor got %d calls with control's key, want none after the revoke (2 in all)", n)
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the turn to end", func() bool { return x.turnState(st.Turn) == queue.TurnCompleted })
+	ofTurn := seen()
+	if code := relayCall(); code != http.StatusUnauthorized || seen() != ofTurn {
+		t.Errorf("the stand-in after the turn ended: %d, %d keyed calls, want 401 and %d", code, seen(), ofTurn)
 	}
 }

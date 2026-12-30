@@ -23,7 +23,7 @@ func TestJoinAcrossProcessesAndNoOtherOrigin(t *testing.T) {
 	defer up1.stop(t)
 
 	r, _ := http.NewRequest("POST", x.base+"/api/v0/runner/login",
-		strings.NewReader(`{"name":"page","protocol":13,"capabilities":{"machine":"con_00000000000000aa"}}`))
+		strings.NewReader(`{"name":"page","protocol":26,"capabilities":{"machine":"con_00000000000000aa"}}`))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", "https://example.com")
 	resp, err := http.DefaultClient.Do(r)

@@ -70,7 +70,7 @@ func TestLaunchCheckReviewFailsOnBadReplies(t *testing.T) {
 				_, _ = w.Write([]byte(c.body))
 			}))
 			defer srv.Close()
-			mcp := `{"mcpServers":{"agentbus_1a2b3c4d":{"type":"http","url":"` + srv.URL + `/api/v0/mcp","headers":{"Authorization":"Bearer k"}}}}`
+			mcp := `{"mcpServers":{"agentbus":{"type":"http","url":"` + srv.URL + `/api/v0/mcp","headers":{"Authorization":"Bearer k"}}}}`
 			// As a turn starts claude (harness/claude.go, 0.7.1): the config in
 			// a file, the prompt on stdin.
 			config := filepath.Join(t.TempDir(), "mcp.json")
@@ -79,7 +79,7 @@ func TestLaunchCheckReviewFailsOnBadReplies(t *testing.T) {
 			cmd.Stdin = strings.NewReader("Review the changes of turn t_0123456789abcdef")
 			cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, proctag.From(os.Environ())...)
 			out, err := cmd.CombinedOutput()
-			if got := err == nil && strings.Contains(string(out), "safe to apply"); got != c.ok {
+			if got := err == nil && strings.Contains(string(out), "safe to keep"); got != c.ok {
 				t.Errorf("review passed = %v, want %v: %v\n%s", got, c.ok, err, out)
 			}
 		})

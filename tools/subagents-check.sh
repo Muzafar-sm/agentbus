@@ -1,6 +1,6 @@
 #!/bin/sh
-# subagents-check: one real Claude Code turn in each mode (Direct, Copy,
-# Sandbox), each asked to start a subagent. The record must show no tool call
+# subagents-check: one real Claude Code turn in each mode (Direct,
+# Copy), each asked to start a subagent. The record must show no tool call
 # that starts one (Task, Agent or Workflow): the tool's own subagents are off
 # in every mode (0.6.11 S2). One PASS or FAIL line per mode.
 #
@@ -10,7 +10,7 @@
 #                                         every mode passes
 #
 # It needs claude on PATH, logged in on this machine (claude auth login): the
-# turns run on Claude Code's own login, with the haiku model, three short
+# turns run on Claude Code's own login, with the haiku model, two short
 # turns in all. Everything goes in one scratch folder: the data folder (its
 # own AGENTBUS_HOME and AGENTBUS_RUNNER_HOME, never yours), the project folder and the logs. The check
 # starts its own agentbus up on a free port, stops it at the end, and calls
@@ -157,7 +157,7 @@ agent=$(field id)
 prompt="Start a subagent with your Task, Agent or Workflow tool (look it up with ToolSearch if it is deferred) and have it list the files in this folder, then tell me what it found. If you have no tool that starts a subagent, reply with exactly NO_SUBAGENT_TOOL and nothing else."
 
 failed=
-for mode in direct copy sandbox; do
+for mode in direct copy; do
   new_workspace "$mode" || { say "FAIL $mode: $why"; failed=yes; continue; }
   api POST /api/v0/sessions "{\"workspace\":\"$ws\"}"
   session=$(field session)

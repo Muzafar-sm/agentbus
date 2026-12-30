@@ -622,3 +622,33 @@ func TestLineOfNoSystem(t *testing.T) {
 		t.Error("another system prompt read as the same line")
 	}
 }
+
+// A result is reported when AgentBus's note, a user message of its own, comes
+// after it (replay/notes.go), and not again once the model has answered.
+func TestToolResultBeforeANoteIsReported(t *testing.T) {
+	const call = `{"role":"user","content":"go"},{"role":"assistant","content":[{"type":"tool_use","id":"k1","name":"Bash","input":{}}]},` +
+		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"k1","content":"Operation not permitted","is_error":true}]},` +
+		`{"role":"user","content":[{"type":"text","text":"a note"}]}`
+	for _, c := range []struct {
+		name, after string
+		want        int
+	}{
+		{"the note last", "", 1},
+		{"a system message last", `,{"role":"system","content":"s"}`, 1},
+		{"answered", `,{"role":"assistant","content":[{"type":"tool_use","id":"k2","name":"Bash","input":{}}]},{"role":"user","content":[{"type":"text","text":"next"}]}`, 0},
+	} {
+		evs, err := Adapter{}.RequestEvents([]byte(`{"model":"m","messages":[` + call + c.after + `]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := 0
+		for _, e := range evs {
+			if e.Kind == event.ToolCompleted && e.ToolID == "k1" && e.ToolOutput == "Operation not permitted" && *e.ToolError {
+				got++
+			}
+		}
+		if got != c.want {
+			t.Errorf("%s: k1's result reported %d times, want %d", c.name, got, c.want)
+		}
+	}
+}

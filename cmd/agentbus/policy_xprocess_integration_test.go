@@ -6,7 +6,7 @@ package main
 // has a key and every key a policy; both of a turn's limits, the wall its
 // runner builds and what its token may do on control, come from its policy
 // through one function; revoking a key stops its tree; and ask_agent
-// continues a session in its branch with one message, the person's path.
+// continues a session of its key's with one message, the person's path.
 
 import (
 	"bytes"
@@ -24,13 +24,33 @@ import (
 	"github.com/staysup/agentbus/queue"
 )
 
-// saveAgentOf saves an agent of mode on control and answers its id.
-func saveAgentOf(t *testing.T, x *xproc, name, mode string) string {
+// saveAgentOf saves an agent on control and answers its id: as how says, "direct"
+// with no box, as the upgrade leaves a Direct agent, or "boxed", in the box and
+// on a key that forbids permissions and applies.
+func saveAgentOf(t *testing.T, x *xproc, name, how string) string {
 	t.Helper()
-	code, raw := x.post("/api/v0/agents", map[string]any{"mode": mode, "name": name, "harness": "claude", "access": "subscription"})
+	body := map[string]any{"mode": "direct", "name": name, "harness": "claude", "access": "subscription"}
+	if how == "boxed" {
+		body["policy"] = map[string]any{"forbid": []map[string]string{{"action": "permissions"}, {"action": "applyWorkspace"}}}
+	} else {
+		body["box"] = "none"
+	}
+	code, raw := x.post("/api/v0/agents", body)
 	var a struct{ ID string }
 	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
 		t.Fatalf("save agent %s: %d %s", name, code, raw)
+	}
+	return a.ID
+}
+
+// boxedAgent saves body as an agent that works in the box, and answers its id.
+func boxedAgent(t *testing.T, x *xproc, body map[string]any) string {
+	t.Helper()
+	body["mode"] = "direct"
+	code, raw := x.post("/api/v0/agents", body)
+	var a struct{ ID string }
+	if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
+		t.Fatalf("save agent %v: %d %s", body, code, raw)
 	}
 	return a.ID
 }
@@ -57,17 +77,14 @@ func doAs(t *testing.T, x *xproc, tok, method, path string, body any) (int, []by
 	return resp.StatusCode, b
 }
 
-// sessionIn makes a workspace of mode on folder ref and a session in it,
-// with the main token, and answers the session and the workspace.
-func sessionIn(t *testing.T, x *xproc, f xFolder, mode string) (session, workspace string) {
+// sessionIn makes a workspace on folder f and a session in it, with the main
+// token, and answers the session and the workspace.
+func sessionIn(t *testing.T, x *xproc, f xFolder) (session, workspace string) {
 	t.Helper()
-	code, wb := x.postWorkspace(map[string]any{"folder_ref": f.Ref, "machine": f.Machine, "mode": mode})
 	var ws struct {
 		Workspace string `json:"workspace"`
 	}
-	if code != 201 || json.Unmarshal(wb, &ws) != nil {
-		t.Fatalf("a %s workspace: %d %s", mode, code, wb)
-	}
+	ws.Workspace = x.directWorkspace(f)
 	code, sb := x.post("/api/v0/sessions", map[string]any{"workspace": ws.Workspace})
 	var sc struct {
 		Session string `json:"session"`
@@ -149,20 +166,19 @@ func readOut(t *testing.T, path string) (string, []byte) {
 	return status, []byte(body)
 }
 
-// One policy decides both of a turn's limits (policy.LimitsOf): change the
-// agent's policy from Direct to Copy and both change together. The Direct
-// turn, acting as the person, saves an agent and makes a key, the key
-// direct and made by its turn, and runs with no wall. The Copy turn may do
-// neither and runs in the Copy wall the runner, a process of its own, built
-// from the same call.
+// A Direct agent as the upgrade leaves it (box: none), and a Copy one. The Direct
+// turn acts with its agent's key, which narrows nothing: it saves an agent and
+// makes a key below its own, and runs with no wall. The boxed turn may do
+// neither, since its key takes permissions away, and runs in the wall the runner, a process of
+// its own, built.
 func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	out := func(n string) string { return filepath.Join(dir, n) }
 	steps := map[string]any{}
-	for _, m := range []string{"direct", "copy"} {
+	for _, m := range []string{"direct", "boxed"} {
 		steps[m] = []map[string]any{
-			{"post": `/api/v0/agents {"name":"made by ` + m + `","harness":"claude","access":"subscription","mode":"copy"}`, "out": out(m + ".agent")},
+			{"post": `/api/v0/agents {"name":"made by ` + m + `","harness":"claude","access":"subscription","mode":"direct"}`, "out": out(m + ".agent")},
 			{"post": `/api/v0/keys {"name":"made by ` + m + `"}`, "out": out(m + ".key")},
 		}
 	}
@@ -171,15 +187,15 @@ func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
 	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(raw), `ABTEST_FAKE_STDOUT={"type":"result","session_id":"policy","result":"done"}`)
 	x.addRunner("far", t.TempDir())
 	f := x.folders()[0]
-	agents := map[string]string{"direct": saveAgentOf(t, x, "Lead", "direct"), "copy": saveAgentOf(t, x, "Builder", "copy")}
+	agents := map[string]string{"direct": saveAgentOf(t, x, "Lead", "direct"), "boxed": saveAgentOf(t, x, "Builder", "boxed")}
 	turns := map[string]string{}
-	for _, mode := range []string{"direct", "copy"} {
-		session, _ := sessionIn(t, x, f, mode)
+	for _, mode := range []string{"direct", "boxed"} {
+		session, _ := sessionIn(t, x, f)
 		st := startAs(t, x, x.tok, session, agents[mode], mode)
 		turns[mode] = st.Turn
 		waitFor(t, "the "+mode+" turn ended", func() bool { return x.turnState(st.Turn) == queue.TurnCompleted })
 		want := "201"
-		if mode == "copy" {
+		if mode == "boxed" {
 			want = "403"
 		}
 		for _, what := range []string{"agent", "key"} {
@@ -189,7 +205,7 @@ func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
 		}
 		code, ev := x.get("/api/v0/sessions/" + session + "/events")
 		wall := `"wall":{"level":"direct"}`
-		if mode == "copy" {
+		if mode == "boxed" {
 			wall = `"wall":{"level":"copy","engine":"srt"`
 		}
 		if code != 200 || !strings.Contains(string(ev), wall) {
@@ -203,114 +219,202 @@ func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
 	if code != 200 || json.Unmarshal(kb, &keys) != nil {
 		t.Fatalf("the keys: %d %s", code, kb)
 	}
-	found := false
+	found, agentKeys := false, map[string]bool{}
+	for _, k := range keys.Keys {
+		agentKeys[k.ID] = k.Agent != ""
+	}
 	for _, k := range keys.Keys {
 		switch k.Name {
 		case "made by direct":
 			found = true
-			if k.Policy != "direct" || k.MadeBy != turns["direct"] {
-				t.Errorf("the Direct turn's key: %+v, want direct, made by %s", k, turns["direct"])
+			if k.Policy == nil || k.ByTurn != turns["direct"] || !agentKeys[k.MadeBy] {
+				t.Errorf("the Direct turn's key: %+v, want a policy, made by its agent's key for %s", k, turns["direct"])
 			}
-		case "made by copy":
-			t.Errorf("the Copy turn made a key: %+v", k)
+		case "made by boxed":
+			t.Errorf("the boxed turn made a key: %+v", k)
 		}
 	}
 	if !found {
 		t.Errorf("no key made by the Direct turn: %s", kb)
 	}
-	if _, ab := x.get("/api/v0/agents"); !strings.Contains(string(ab), `"made by direct"`) || strings.Contains(string(ab), `"made by copy"`) {
+	if _, ab := x.get("/api/v0/agents"); !strings.Contains(string(ab), `"made by direct"`) || strings.Contains(string(ab), `"made by boxed"`) {
 		t.Errorf("the saved agents: %s, want the Direct turn's alone", ab)
 	}
 }
 
-// Revoking a key stops its tree (his call, 2026-12-10): the person's key K
-// starts a Direct turn, which makes a key K2 and asks a Copy agent; K2
-// starts a turn of its own. Revoking K revokes K2, and stops the three
-// running turns, each run by the runner, a process of its own. A turn the
-// person started with another key runs on.
-func TestXProcRevokeStopsTheTree(t *testing.T) {
+// agentKeyOf is the id of agent's own key, as the list of keys names it.
+func agentKeyOf(t *testing.T, x *xproc, agent string) string {
+	t.Helper()
+	_, raw := x.get("/api/v0/keys")
+	var l struct{ Keys []queue.Key }
+	if err := json.Unmarshal(raw, &l); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range l.Keys {
+		if string(k.Agent) == agent {
+			return k.ID
+		}
+	}
+	t.Fatalf("no key of agent %s in the list", agent)
+	return ""
+}
+
+// A revoke marks a key and stops no running turn, with the
+// turns run by a runner, a process of its own. The person's key K starts a
+// Direct turn, and a second turn that waits behind it. K is revoked: K is
+// refused from its next use. The running turn finishes, but makes no agent and asks for
+// nothing after the revoke, and the waiting turn never starts, though both agents' keys
+// work. The key the turn made before is
+// below its agent's key, so it works until that agent is removed. That ends a
+// waiting turn of the agent, and says why, naming no key, while its running one finishes.
+func TestXProcRevokedKeysTurnsFinish(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	out := func(n string) string { return filepath.Join(dir, n) }
-	gate := out("gate")
-	a, b, c := realTemp(t), realTemp(t), realTemp(t)
+	gate, gate2 := out("gate"), out("gate2")
+	a, b := realTemp(t), realTemp(t)
 	x := startServerEnv(t, nil, "claude")
-	lead, builder := saveAgentOf(t, x, "Lead", "direct"), saveAgentOf(t, x, "Builder", "copy")
+	lead, second := saveAgentOf(t, x, "Lead", "direct"), saveAgentOf(t, x, "Second", "direct")
 	ask, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-		"params": map[string]any{"name": "ask_agent", "arguments": map[string]any{"agent": builder, "prompt": "asked", "report": "none"}}})
+		"params": map[string]any{"name": "ask_agent", "arguments": map[string]any{"agent": second, "prompt": "asked", "report": "none"}}})
 	steps := map[string]any{
 		"root": []map[string]any{
 			{"post": `/api/v0/keys {"name":"below"}`, "out": out("below")},
-			{"post": "/api/v0/mcp " + string(ask), "out": out("ask")},
 			{"wait": gate},
+			{"post": `/api/v0/agents {"name":"made late","harness":"claude","access":"subscription","mode":"direct"}`, "out": out("own")},
+			{"post": "/api/v0/mcp " + string(ask), "out": out("ask")},
 		},
-		"asked":     []map[string]any{{"wait": gate}},
-		"by below":  []map[string]any{{"wait": gate}},
-		"bystander": []map[string]any{{"wait": gate}},
+		"waits for root": []map[string]any{{"post": `/api/v0/keys {"name":"ran"}`, "out": out("ran")}},
+		"by below": []map[string]any{
+			{"wait": gate2},
+			{"post": `/api/v0/agents {"name":"too late","harness":"claude","access":"subscription","mode":"direct"}`, "out": out("late")},
+		},
+		"waits for below": []map[string]any{{"post": `/api/v0/keys {"name":"never too"}`, "out": out("never2")}},
 	}
 	raw, _ := json.Marshal(steps)
 	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(raw), `ABTEST_FAKE_STDOUT={"type":"result","session_id":"tree","result":"done"}`)
-	x.addRunner("far", a, b, c)
-	x.waitFolders(3)
+	x.addRunner("far", a, b)
+	x.waitFolders(2)
 	by := map[string]xFolder{}
 	for _, f := range x.folders() {
 		by[f.Ref] = f
 	}
-	code, kb := x.post("/api/v0/keys", map[string]any{"name": "root key"})
+	code, kb := x.post("/api/v0/keys", map[string]any{"name": "K"})
 	var k struct{ ID, Key string }
 	if code != 201 || json.Unmarshal(kb, &k) != nil {
-		t.Fatalf("the root key: %d %s", code, kb)
+		t.Fatalf("make K: %d", code)
+	}
+	// beside is another session of ws, so its turn waits in ws's lane.
+	beside := func(ws string) string {
+		t.Helper()
+		code, raw := x.post("/api/v0/sessions", map[string]any{"workspace": ws})
+		var s struct{ Session string }
+		if code != 201 || json.Unmarshal(raw, &s) != nil || s.Session == "" {
+			t.Fatalf("a session beside: %d %s", code, raw)
+		}
+		return s.Session
+	}
+	working := func(st turnStart) {
+		t.Helper()
+		waitFor(t, "turn "+st.Turn+" working", func() bool { return x.turnState(st.Turn) == queue.TurnWorking })
+	}
+	ended := func(name string, st turnStart, want string) {
+		t.Helper()
+		waitFor(t, "the "+name+" turn ended", func() bool {
+			s := x.turnState(st.Turn)
+			return s == queue.TurnCompleted || s == queue.TurnCanceled || s == queue.TurnFailed
+		})
+		if s := x.turnState(st.Turn); s != want {
+			t.Errorf("the %s turn: %s, want %s", name, s, want)
+		}
+	}
+	// saysWhy says turn st's record says that a key ended it, and not which.
+	saysWhy := func(name string, st turnStart, key string) {
+		t.Helper()
+		waitFor(t, "the "+name+" turn's end in the record", func() bool {
+			_, raw := x.get("/api/v0/turns/" + st.Turn)
+			var v struct{ Turn struct{ Error string } }
+			if json.Unmarshal(raw, &v) == nil && strings.Contains(v.Turn.Error, key) {
+				t.Errorf("the %s turn's error names the key: %s", name, v.Turn.Error)
+			}
+			return strings.Contains(v.Turn.Error, "a key this needs has ended")
+		})
 	}
 
-	rootSession, _ := sessionIn(t, x, by[folders.Ref(a)], "direct")
+	rootSession, rootWS := sessionIn(t, x, by[folders.Ref(a)])
 	root := startAs(t, x, k.Key, rootSession, lead, "root")
 	status, below := readOut(t, out("below"))
 	var k2 struct{ ID, Key string }
 	if status != "201" || json.Unmarshal(below, &k2) != nil || k2.Key == "" {
-		t.Fatalf("the key the root turn made: %s %s", status, below)
+		t.Fatalf("the key the root turn made: %s", status)
 	}
-	status, askRaw := readOut(t, out("ask"))
-	if status != "200" {
-		t.Fatalf("the root turn's ask: %s %s", status, askRaw)
-	}
-	refusedAsk, text := mcpReply(t, http.StatusOK, askRaw)
-	if refusedAsk {
-		t.Fatalf("the root turn's ask: %s", text)
-	}
-	asked := askedTurn(t, text)
-	belowSession, _ := sessionIn(t, x, by[folders.Ref(b)], "direct")
-	byBelow := startAs(t, x, k2.Key, belowSession, lead, "by below")
-	standSession, _ := sessionIn(t, x, by[folders.Ref(c)], "direct")
-	bystander := startAs(t, x, x.tok, standSession, lead, "bystander")
-	for _, st := range []turnStart{root, byBelow, bystander} {
-		waitFor(t, "turn "+st.Turn+" working", func() bool { return x.turnState(st.Turn) == queue.TurnWorking })
-	}
+	working(root)
+	waiting := startAs(t, x, k.Key, beside(rootWS), second, "waits for root")
 
 	if code, raw := x.do("DELETE", "/api/v0/keys/"+k.ID, nil); code != http.StatusNoContent {
-		t.Fatalf("revoke the root key: %d %s", code, raw)
+		t.Fatalf("revoke K: %d %s", code, raw)
 	}
-	for name, key := range map[string]string{"the root key": k.Key, "the key below it": k2.Key} {
-		if code, _ := doAs(t, x, key, "GET", "/api/v0/sessions", nil); code != http.StatusUnauthorized {
-			t.Errorf("%s after the revoke: %d, want 401", name, code)
-		}
+	if code, _ := doAs(t, x, k.Key, "GET", "/api/v0/sessions", nil); code != http.StatusUnauthorized {
+		t.Errorf("K after the revoke: %d, want 401", code)
 	}
-	for name, st := range map[string]turnStart{"root": root, "asked": asked, "by below": byBelow} {
-		waitFor(t, "the "+name+" turn stopped", func() bool { return x.turnState(st.Turn) == queue.TurnCanceled })
+	if code, _ := doAs(t, x, k2.Key, "GET", "/api/v0/sessions", nil); code != http.StatusOK {
+		t.Errorf("the key the turn made, below its agent's: %d, want 200", code)
 	}
-	if s := x.turnState(bystander.Turn); s != queue.TurnWorking {
-		t.Fatalf("the bystander turn: %s, want still working", s)
+	if s := x.turnState(root.Turn); s != queue.TurnWorking {
+		t.Errorf("the running turn after the revoke: %s, want still working", s)
 	}
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the bystander turn ended", func() bool { return x.turnState(bystander.Turn) == queue.TurnCompleted })
+	if status, raw := readOut(t, out("own")); status != "403" {
+		t.Errorf("an agent the running turn makes after the revoke: %s %s, want 403", status, raw)
+	}
+	status, askRaw := readOut(t, out("ask"))
+	if refused, text := mcpReply(t, http.StatusOK, askRaw); status != "200" || !refused {
+		t.Errorf("the running turn's ask after the revoke: %s %s, want it refused", status, text)
+	}
+	ended("running", root, queue.TurnCompleted)
+	ended("waiting", waiting, queue.TurnCanceled)
+	saysWhy("waiting", waiting, k.ID)
+	if _, err := os.Stat(out("ran")); err == nil {
+		t.Error("the waiting turn ran")
+	}
+
+	// The same for the end of an agent's own key, by its removal.
+	belowSession, belowWS := sessionIn(t, x, by[folders.Ref(b)])
+	byBelow := startAs(t, x, x.tok, belowSession, lead, "by below")
+	working(byBelow)
+	queued := startAs(t, x, x.tok, beside(belowWS), lead, "waits for below")
+	leadKey := agentKeyOf(t, x, lead)
+	if code, raw := x.do("DELETE", "/api/v0/agents/"+lead, nil); code != http.StatusNoContent {
+		t.Fatalf("remove the agent: %d %s", code, raw)
+	}
+	if code, _ := doAs(t, x, k2.Key, "GET", "/api/v0/sessions", nil); code != http.StatusUnauthorized {
+		t.Errorf("the key the agent's turn made, after its removal: %d, want 401", code)
+	}
+	if code, raw := doAs(t, x, x.tok, "POST", "/api/v0/turns", map[string]any{"session": belowSession, "prompt": "more"}); code != http.StatusForbidden {
+		t.Errorf("a new turn of the removed agent: %d %s, want 403", code, raw)
+	}
+	if err := os.WriteFile(gate2, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// It runs on, and makes no agent below a key that ended.
+	if status, raw := readOut(t, out("late")); status != "403" {
+		t.Errorf("an agent made by the removed agent's running turn: %s %s, want 403", status, raw)
+	}
+	ended("removed agent's running", byBelow, queue.TurnCompleted)
+	ended("removed agent's waiting", queued, queue.TurnCanceled)
+	saysWhy("removed agent's waiting", queued, leadKey)
+	if _, err := os.Stat(out("never2")); err == nil {
+		t.Error("the removed agent's waiting turn ran")
+	}
 }
 
-// ask_agent continues a session in the asker's branch with one message (his
+// ask_agent continues a session that belongs to the asker's key with one message (his
 // call, 2026-12-10), the path of the person's messages and steers. To an
 // idle child it is the next turn, in the same copy with the first turn's
 // files. To a busy child it steers into the running turn, and no second
-// turn runs. A session outside the branch, here the person's own other
+// turn runs. One that does not, here the person's own other
 // session, is refused.
 func TestXProcAskAgentContinuesASession(t *testing.T) {
 	t.Parallel()
@@ -354,8 +458,8 @@ func TestXProcAskAgentContinuesASession(t *testing.T) {
 		"ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_PROMPT=one", "ABTEST_FAKE_STEPS="+string(steps))
 	x.addRunner("far", t.TempDir())
 	f := x.folders()[0]
-	lead, builder := saveAgentOf(t, x, "Lead", "direct"), saveAgentOf(t, x, "Builder", "copy")
-	rootSession, rootWorkspace := sessionIn(t, x, f, "direct")
+	lead, builder := saveAgentOf(t, x, "Lead", "direct"), saveAgentOf(t, x, "Builder", "boxed")
+	rootSession, rootWorkspace := sessionIn(t, x, f)
 	startAs(t, x, x.tok, rootSession, lead, "root")
 	var rep fakeReport
 	waitFor(t, "the root turn's token", func() bool {
@@ -395,13 +499,13 @@ func TestXProcAskAgentContinuesASession(t *testing.T) {
 	busy := ask(map[string]any{"agent": builder, "prompt": "one", "report": "none"})
 	waitFor(t, "the busy turn's tool loop", inLoop)
 	// The busy child may not send work to its sibling's session: the first
-	// child's, which the root opened, is outside its branch.
+	// child's, which the root opened, does not belong to its agent's key.
 	waitFor(t, "the busy turn's token", func() bool {
 		raw, err := os.ReadFile(report)
 		return err == nil && json.Unmarshal(raw, &rep) == nil && len(rep.Args) > 0 && rep.Args[len(rep.Args)-1] == "one"
 	})
 	if refused, text := mcpTool(t, x, rep.ToolsToken, "ask_agent", map[string]any{"agent": builder, "prompt": "x", "session": first.Session}); !refused ||
-		!strings.Contains(text, "sessions in its branch") {
+		!strings.Contains(text, "sessions that belong to its agent's key") {
 		t.Fatalf("an ask into a sibling's session: refused %v, %s", refused, text)
 	}
 	steer := ask(map[string]any{"agent": builder, "prompt": steerX, "session": busy.Session})
@@ -430,7 +534,7 @@ func TestXProcAskAgentContinuesASession(t *testing.T) {
 		t.Fatalf("the busy session's turns: %d %s, want the one", code, raw)
 	}
 
-	// Outside the branch: the person's own other session.
+	// Not its key's: the person's own other session.
 	code, sb := x.post("/api/v0/sessions", map[string]any{"workspace": rootWorkspace})
 	var other struct {
 		Session string `json:"session"`
@@ -439,8 +543,8 @@ func TestXProcAskAgentContinuesASession(t *testing.T) {
 		t.Fatalf("the person's other session: %d %s", code, sb)
 	}
 	if refused, text := mcpTool(t, x, rootTok, "ask_agent", map[string]any{"agent": lead, "prompt": "x", "session": other.Session}); !refused ||
-		!strings.Contains(text, "sessions in its branch") {
-		t.Fatalf("an ask into a session outside the branch: refused %v, %s", refused, text)
+		!strings.Contains(text, "sessions that belong to its agent's key") {
+		t.Fatalf("an ask into the person's session: refused %v, %s", refused, text)
 	}
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)

@@ -98,8 +98,7 @@ func TestOpencodeWireProvider(t *testing.T) {
 func TestOpencodeTurnEnv(t *testing.T) {
 	h, _ := Get("opencode")
 	env, _ := h.WireOpenRouter(OpenRouterWire{Base: "http://b/openrouter", KeyEnv: "K_KEY", Model: "m"})
-	turn := Turn{Allow: []string{"tool:*", "api:x", "git status", "go test", "rm *", "a,b", "  "},
-		Writes: Writes{Edit: []string{"/work"}}}
+	turn := Turn{Writes: Writes{Edit: []string{"/work"}}}
 	set := TurnEnv(h, turn, env)
 	if len(set) != 1 || !strings.HasPrefix(set[0], opencodeConfigEnv+"=") {
 		t.Fatalf("set %q", set)
@@ -114,18 +113,8 @@ func TestOpencodeTurnEnv(t *testing.T) {
 	if ag["mode"] != "primary" || perm["edit"] != "allow" || perm["task"] != "deny" {
 		t.Errorf("agent %v", ag)
 	}
-	bash := perm["bash"].(map[string]any)
-	want := map[string]any{"*": "deny", "git status *": "allow", "go test *": "allow"}
-	if len(bash) != len(want) {
-		t.Errorf("bash %v, want %v", bash, want)
-	}
-	for k, v := range want {
-		if bash[k] != v {
-			t.Errorf("bash[%q] = %v, want %v", k, bash[k], v)
-		}
-	}
-	if !strings.Contains(raw, `"bash":{"*":"deny","git status *":"allow","go test *":"allow"}`) {
-		t.Errorf("bash rules not in order: %s", raw)
+	if !strings.Contains(raw, `"bash":{"*":"allow"}`) {
+		t.Errorf("a command is not allowed: %s", raw)
 	}
 
 	// No edit rule: edits are refused; subagents stay off on every turn.
@@ -139,16 +128,6 @@ func TestOpencodeTurnEnv(t *testing.T) {
 	b, _ := json.Marshal(orderedRules{"*": "deny", "!x *": "allow", "a *": "allow"})
 	if string(b) != `{"*":"deny","!x *":"allow","a *":"allow"}` {
 		t.Errorf("ordered %s", b)
-	}
-}
-
-// "*" in allow means every command: bash's catch-all flips from deny to allow,
-// so OpenCode runs any command (the gateway still gates forbid and ask).
-func TestOpencodeAllowEveryCommand(t *testing.T) {
-	perm := opencodePermission(Turn{Allow: []string{"*", "git status"}})
-	bash := perm["bash"].(orderedRules)
-	if bash["*"] != "allow" {
-		t.Errorf(`bash["*"] = %v, want allow (every command): %v`, bash["*"], bash)
 	}
 }
 
@@ -187,21 +166,6 @@ func TestOpencodeResumeID(t *testing.T) {
 		if got := h.ResumeID([]byte(tc.line), tc.current); got != tc.want {
 			t.Errorf("%s (current %q): %q, want %q", tc.line, tc.current, got, tc.want)
 		}
-	}
-}
-
-// forbid and ask on shell commands refuse the turn: neither can be kept.
-// Tool and API rules do not.
-func TestOpencodeRefuse(t *testing.T) {
-	h, _ := Get("opencode")
-	if Refusal(h, Turn{Forbid: []string{"tool:subagent"}, Ask: []string{"api:x"}}) != "" {
-		t.Error("a turn with tool and API rules only was refused")
-	}
-	if !strings.Contains(Refusal(h, Turn{Forbid: []string{"git push"}}), "forbid") {
-		t.Error("forbid on a command was not refused")
-	}
-	if !strings.Contains(Refusal(h, Turn{Ask: []string{"curl"}}), "ask") {
-		t.Error("ask on a command was not refused")
 	}
 }
 
@@ -252,19 +216,18 @@ func TestOpencodeContext(t *testing.T) {
 
 func harnessOffers(h Harness, kind string) bool { return Offers(h.Info(), kind) }
 
-// With its checks off (a Copy turn) the whole permission map is allow,
-// catch-all first, so no tool asks (Copy has no permission rules), and
-// subagents stay off on every turn: the last rule that matches wins. In the wall with its checks on (a Sandbox turn) the turn's rules are
-// mapped as outside any wall.
-func TestOpencodePermissionInTheWall(t *testing.T) {
+// In the wall the whole permission map is allow, catch-all first, so no tool
+// asks, and subagents stay off on every turn: the last rule that matches wins.
+// Outside it every command is allowed, and edits only with an edit folder.
+func TestOpencodePermission(t *testing.T) {
 	for _, c := range []struct {
 		turn Turn
 		want string
 	}{
-		{Turn{InWall: true, NoChecks: true}, `{"*":"allow","task":"deny"}`},
-		{Turn{InWall: true, NoChecks: true, Allow: []string{"git status"}, Writes: Writes{Edit: []string{"/x"}}}, `{"*":"allow","task":"deny"}`},
-		{Turn{InWall: true, Allow: []string{"*"}}, `{"bash":{"*":"allow"},"edit":"deny","task":"deny"}`},
-		{Turn{Allow: []string{"*"}}, `{"bash":{"*":"allow"},"edit":"deny","task":"deny"}`},
+		{Turn{InWall: true}, `{"*":"allow","task":"deny"}`},
+		{Turn{InWall: true, Writes: Writes{Edit: []string{"/x"}}}, `{"*":"allow","task":"deny"}`},
+		{Turn{Writes: Writes{Edit: []string{"/x"}}}, `{"bash":{"*":"allow"},"edit":"allow","task":"deny"}`},
+		{Turn{}, `{"bash":{"*":"allow"},"edit":"deny","task":"deny"}`},
 	} {
 		b, err := json.Marshal(opencodePermission(c.turn))
 		if err != nil || string(b) != c.want {

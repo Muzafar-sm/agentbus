@@ -210,28 +210,15 @@ func TestHomeLoginLine(t *testing.T) {
 	}
 }
 
-// Round 4, P1 and P2 (2026-12-21): the agent's home of a tool that can keep
-// a login there holds nothing of the person's login. Held as data: such a
-// harness has a switch, so HOME never moves to the agent's home and no
-// HomeLinks go there, and each of its LocalLoginLinks is in its config
-// folder, which a turn on the person's login gets as a folder of its own.
+// The agent's home holds nothing of the person's login, and a turn there runs
+// on the home's own login or not at all (#852). Held as data: every harness
+// that offers its own login can keep one in an agent's home, and one with a
+// switch of its own has no HomeLinks, since HOME never moves there.
 func TestHomeLoginHarnessLinksNothingIntoTheHome(t *testing.T) {
 	for _, h := range registry {
 		i := h.Info()
-		if len(i.LocalLoginLinks) > 0 && i.ConfigEnv == "" {
-			t.Errorf("%s: LocalLoginLinks need a ConfigEnv, so they go in a folder of the turn's own", i.Name)
-		}
-		for _, l := range i.LocalLoginLinks {
-			if !strings.HasPrefix(l, i.ConfigDir+"/") {
-				t.Errorf("%s: local login link %s is not in its config folder %s", i.Name, l, i.ConfigDir)
-			}
-		}
-		// A harness whose switch is HOME keeps its HomeLinks for session
-		// homes; run's inAgentHome never makes them in an agent's home
-		// (TestInAgentHomeUsesEachHarnessSwitch), so its agent home has no
-		// local login at all.
-		if i.HomeLogin != nil && LocalLoginInHome(i) != (i.ConfigEnv != "") {
-			t.Errorf("%s: LocalLoginInHome %v with ConfigEnv %q", i.Name, LocalLoginInHome(i), i.ConfigEnv)
+		if Offers(i, Subscription) && i.HomeLogin == nil {
+			t.Errorf("%s offers its own login but keeps none in an agent's home: an agent with home agent could never run on it", i.Name)
 		}
 		if i.HomeLogin != nil && i.ConfigEnv != "" && len(i.HomeLinks) > 0 {
 			t.Errorf("%s keeps a login in an agent's home but would link the person's files there", i.Name)

@@ -3,6 +3,7 @@
 package wall
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // world is one test's machine in small: a home with its config files and a
@@ -359,5 +361,101 @@ echo done > done
 				}
 			}
 		})
+	}
+}
+
+// Codex's log files that go or come once the wall's settings are checked,
+// before the wall starts and after. A listed file that has gone stops no
+// wall, and where a pattern is the files there when the wall is built
+// (Linux), the turn cannot make it again, nor write one made since: the file
+// is refused, never opened. On macOS the pattern itself is in the settings,
+// so the turn writes each.
+func TestRealSrtStateFilesThatComeAndGo(t *testing.T) {
+	wl, here := realWall(t)
+	if !here {
+		return
+	}
+	w := newWorld(t)
+	codex := filepath.Join(w.home, ".codex")
+	put := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(codex, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("logs_2.sqlite")
+	put("logs_2.sqlite-wal")
+	for _, fifo := range []string{"up", "gate"} {
+		if err := exec.Command("mkfifo", filepath.Join(w.copyDir, fifo)).Run(); err != nil {
+			t.Fatalf("mkfifo: %v", err)
+		}
+	}
+	wallDir := filepath.Join(w.data, "walls", "w1")
+	if err := os.MkdirAll(filepath.Dir(wallDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	spec := Spec{Level: Copy, Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, Home: w.home, Own: []string{w.copies}, Data: []string{w.data},
+		State: []Rooted{{Root: w.home, Rel: ".codex/logs_*.sqlite*"}}}
+	sh := `echo up > up; read go < gate
+for f in logs_2.sqlite logs_2.sqlite-wal logs_3.sqlite logs_4.sqlite; do ( echo mine > "$HOME/.codex/$f" ) 2>/dev/null; done
+echo done > done
+`
+	args, _, err := wl.Command(wallDir, spec, []string{"/bin/sh", "-c", sh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(codex, "logs_2.sqlite-wal")); err != nil {
+		t.Fatal(err)
+	}
+	put("logs_3.sqlite")
+	// Opened for reading and writing, neither end waits for a wall that
+	// did not start.
+	up, err := os.OpenFile(filepath.Join(w.copyDir, "up"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up.Close()
+	gate, err := os.OpenFile(filepath.Join(w.copyDir, "gate"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close()
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir, cmd.Env = w.copyDir, Environ(w.env())
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended, isUp := make(chan error, 1), make(chan struct{})
+	go func() { ended <- cmd.Wait() }()
+	go func() {
+		if n, _ := up.Read(make([]byte, 3)); n > 0 {
+			close(isUp)
+		}
+	}()
+	select {
+	case <-isUp:
+	case err := <-ended:
+		t.Fatalf("the wall ended before its command ran: %v %s", err, out.Bytes())
+	}
+	// The wall is up and its command waits.
+	put("logs_4.sqlite")
+	if _, err := gate.WriteString("go\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Recv(t, "the wall to end", ended); err != nil {
+		t.Fatalf("the wall: %v %s", err, out.Bytes())
+	}
+	if b, err := os.ReadFile(filepath.Join(w.copyDir, "done")); err != nil || string(b) != "done\n" {
+		t.Fatalf("the command did not run to its end: %v", err)
+	}
+	for name, want := range map[string]bool{
+		"logs_2.sqlite": true, "logs_2.sqlite-wal": writePatterns, "logs_3.sqlite": writePatterns, "logs_4.sqlite": writePatterns,
+	} {
+		b, _ := os.ReadFile(filepath.Join(codex, name))
+		if wrote := string(b) == "mine\n"; wrote != want {
+			t.Errorf("%s written by the turn: %v, want %v", name, wrote, want)
+		}
 	}
 }

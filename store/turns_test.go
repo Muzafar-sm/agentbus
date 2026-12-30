@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -509,6 +510,7 @@ func TestFailedTurnTakesItsLastCallsRefusal(t *testing.T) {
 		return e
 	}
 	refusal := "no codex subscription is connected on control; connect it once"
+	turns, vendors := &event.ErrorOf{Author: event.ErrorTurn}, &event.ErrorOf{Author: event.ErrorService}
 	for _, e := range []event.Event{
 		// a: failed, its one call refused.
 		runOpened("s", "t_a", "h1"), started("s", "t_a", "hi"),
@@ -539,7 +541,7 @@ func TestFailedTurnTakesItsLastCallsRefusal(t *testing.T) {
 		mustAppend(t, s, e)
 	}
 	closed = runClosed("s", "t_e", "h5", &one)
-	closed.Error = "ERROR codex_api::endpoint: something else went wrong"
+	closed.Error, closed.ErrorOf = "ERROR codex_api::endpoint: something else went wrong", turns
 	mustAppend(t, s, closed)
 	// f: failed, no refusal: its agent's own error line.
 	for _, e := range []event.Event{runOpened("s", "t_f", "h6"), started("s", "t_f", "hi")} {
@@ -548,11 +550,37 @@ func TestFailedTurnTakesItsLastCallsRefusal(t *testing.T) {
 	closed = runClosed("s", "t_f", "h6", &one)
 	closed.Error = event.ExitError(1)
 	mustAppend(t, s, closed)
-	l, err := s.Turns(TurnQuery{Limit: 10})
+	// g: as e, refused by the vendor. h: its agent's own line alone. i: that of
+	// a record from before 0.5.7, in the tail. j: closed twice, by its runner and by
+	// control, whichever is told; k: the same, and the other is told.
+	said := answer("s", "t_g", "x7", 429, "slow down")
+	said.ErrorOf = vendors
+	for _, e := range []event.Event{runOpened("s", "t_g", "h7"), started("s", "t_g", "hi"), call("s", "t_g", "x7"), said,
+		runOpened("s", "t_h", "h8"), started("s", "t_h", "hi"), runOpened("s", "t_i", "h9"), started("s", "t_i", "hi"),
+		runOpened("s", "t_j", "h10"), started("s", "t_j", "hi"), runOpened("s", "t_j", "h11"),
+		runOpened("s", "t_k", "h12"), started("s", "t_k", "hi"), runOpened("s", "t_k", "h13")} {
+		mustAppend(t, s, e)
+	}
+	for _, c := range []struct {
+		turn, hold, line, tail string
+		of                     *event.ErrorOf
+	}{{"t_g", "h7", "Error: own", "", turns}, {"t_h", "h8", "Error: own", "", turns}, {"t_i", "h9", "", "Error: own", nil},
+		{"t_j", "h10", "Error: own", "", turns}, {"t_j", "h11", "the runner stopped answering", "", nil},
+		{"t_k", "h12", "error: own", "", turns}, {"t_k", "h13", "Control lost it", "", nil}} {
+		closed = runClosed("s", c.turn, c.hold, &one)
+		closed.Error, closed.ErrorTail, closed.ErrorOf = c.line, c.tail, c.of
+		mustAppend(t, s, closed)
+	}
+	l, err := s.Turns(TurnQuery{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := byID(l)
+	for turn, want := range map[string]*event.ErrorOf{"t_a": nil, "t_d": nil, "t_e": nil, "t_f": nil, "t_g": vendors, "t_h": turns, "t_i": turns, "t_j": nil, "t_k": turns} {
+		if got := m[turn]; got.Error == "" || !reflect.DeepEqual(got.ErrorOf, want) {
+			t.Errorf("%s: %q is by %+v, want %+v", turn, got.Error, got.ErrorOf, want)
+		}
+	}
 	if a := m["t_a"]; a.State != TurnFailed || a.Error != refusal {
 		t.Errorf("refused turn %+v", a)
 	}
@@ -570,6 +598,54 @@ func TestFailedTurnTakesItsLastCallsRefusal(t *testing.T) {
 	}
 	if f := m["t_f"]; f.State != TurnFailed || f.Error != event.ExitError(1) {
 		t.Errorf("exit code alone %+v", f)
+	}
+}
+
+// The last thing a turn's agent tried is why it failed, if that did, with its author:
+// a call the vendor refused, or what a gateway refused and sent nowhere, though the
+// agent repeated it as a line of its own. One that went well after it is no refusal.
+func TestAnUnsentCallsRefusalIsTheTurnsError(t *testing.T) {
+	s := newStore(t)
+	one := 1
+	vendors := &event.ErrorOf{Author: event.ErrorService}
+	for i, c := range []struct {
+		calls []event.Event // of the turn, in order
+		want  string
+		of    *event.ErrorOf
+	}{
+		{[]event.Event{{Kind: event.ReplayFailed, Error: "agentbus replay: no"}}, "agentbus replay: no", nil},
+		{[]event.Event{{Kind: event.ModelRequested, Exchange: "x"}, {Kind: event.ModelResponded, Exchange: "x", Status: 200}, {Kind: event.CallRefused, Status: 413, Error: "too large"}}, "too large", nil},
+		{[]event.Event{{Kind: event.VendorCalled, Status: 502, Error: "not reached"}}, "not reached", nil},
+		{[]event.Event{{Kind: event.CallRefused, Status: 403, Error: "no credential"}, {Kind: event.ModelRequested, Exchange: "x"}, {Kind: event.ModelResponded, Exchange: "x", Status: 200}}, "Error: own", &event.ErrorOf{Author: event.ErrorTurn}},
+		{[]event.Event{{Kind: event.ModelRequested, Exchange: "x"}, {Kind: event.ModelResponded, Exchange: "x", Status: 429, Error: "slow down", ErrorOf: vendors}, {Kind: event.CallRefused, Status: 403, Error: "no credential"}}, "no credential", nil},
+		{[]event.Event{{Kind: event.CallRefused, Status: 403, Error: "no credential"}, {Kind: event.ModelRequested, Exchange: "x"}, {Kind: event.ModelResponded, Exchange: "x", Status: 429, Error: "slow down", ErrorOf: vendors}}, "slow down", vendors},
+		{[]event.Event{{Kind: event.ModelRequested, Exchange: "x"}, {Kind: event.ModelResponded, Exchange: "x", Status: 429, Error: "slow down", ErrorOf: vendors}, {Kind: event.ModelRequested, Exchange: "y"}, {Kind: event.ModelResponded, Exchange: "y", Status: 200}}, "Error: own", &event.ErrorOf{Author: event.ErrorTurn}},
+		{[]event.Event{{Kind: event.VendorCalled, Status: 502, Error: "not reached"}, {Kind: event.VendorCalled, Status: 200}}, "Error: own", &event.ErrorOf{Author: event.ErrorTurn}},
+		// A call that began before the refusal and was answered after it is not the last.
+		{[]event.Event{{Kind: event.ModelRequested, Exchange: "x"}, {Kind: event.CallRefused, Status: 413, Error: "too large"}, {Kind: event.ModelResponded, Exchange: "x", Status: 429, Error: "slow down", ErrorOf: vendors}}, "too large", nil},
+		{[]event.Event{{Kind: event.VendorCalled, Status: 200}}, "Error: own", &event.ErrorOf{Author: event.ErrorTurn}},
+	} {
+		turn, hold := fmt.Sprintf("t_%d", i), fmt.Sprintf("h_%d", i)
+		mustAppend(t, s, runOpened("s", turn, hold))
+		mustAppend(t, s, started("s", turn, "hi"))
+		for _, e := range c.calls {
+			at := inTurn(e.Kind, "s", turn)
+			if e.Exchange != "" {
+				at.Exchange = e.Exchange + turn
+			}
+			at.Status, at.Error, at.ErrorOf = e.Status, e.Error, e.ErrorOf
+			mustAppend(t, s, at)
+		}
+		closed := runClosed("s", turn, hold, &one)
+		closed.Error, closed.ErrorOf = "Error: own", &event.ErrorOf{Author: event.ErrorTurn}
+		mustAppend(t, s, closed)
+		l, err := s.Turns(TurnQuery{Turn: turn, Limit: 1})
+		if err != nil || len(l.Turns) != 1 {
+			t.Fatal(err)
+		}
+		if got := l.Turns[0]; got.Error != c.want || !reflect.DeepEqual(got.ErrorOf, c.of) {
+			t.Errorf("%d: %q by %+v, want %q by %+v", i, got.Error, got.ErrorOf, c.want, c.of)
+		}
 	}
 }
 

@@ -2,21 +2,25 @@ package run
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
-// A walled turn's tools (Copy and Sandbox) keep their caches in the
-// session's own cache folder: it is in the workspace's state
-// (isolation.CacheDir), never in the copy, and goes when the workspace
-// closes. The wall writes nothing else of the person's home but each agent
-// CLI's state (harness.Info.State), so a cache left at its default would be
-// refused: every cache variable a measured tool reads points there.
+// A walled turn's tools keep their caches in its agent's cache folder on the
+// runner (Request.Cache, owndirs.AgentCacheDir): one folder for every walled
+// turn of the agent, in a folder and in scratch, so a build another
+// session made is warm. Several turns of the agent use it at once, as several
+// shells of one person use theirs. The wall writes nothing else of the
+// person's home but each agent CLI's state (harness.Info.State), so a cache
+// left at its default would be refused: every cache variable a measured tool
+// reads points there.
 
 // cacheVar is one variable that points a build or a package tool at its
-// cache: Env set to Dir, a folder of the session's own cache, or, with
+// cache: Env set to Dir, a folder of the agent's cache, or, with
 // Value, to Value, where "{}" is that folder. A Value is a list of
 // arguments: it goes after the variable's own value in the turn's
 // environment, so the person's own options (a profile, a settings file)
@@ -47,7 +51,7 @@ type cacheVar struct {
 // ~/Library/Caches or the home, or that read no XDG variable. Measured
 // 2026-12-07 with every other home write refused: Go keeps its checksum
 // database under $GOPATH/pkg/sumdb, not GOMODCACHE, so GOPATH moves too (and
-// with it GOBIN: go install writes the session's cache, never the person's
+// with it GOBIN: go install writes the agent's cache, never the person's
 // ~/go/bin); cargo, pnpm, bun, yarn, Gradle, Maven and Playwright each failed
 // or wrote the home without theirs. Go's telemetry counts every run of a Go
 // tool in files under os.UserConfigDir()/go/telemetry, which no documented
@@ -75,6 +79,23 @@ type cacheVar struct {
 // cache at that path and nothing in the system's temp folder (measured
 // 2026-12-21, macOS 13, Xcode's git 2.37.1). The person's own cache stays
 // theirs: a turn reads none of it, as with every other cache here.
+//
+// Why a list, and not the standard cache places (#848, checked 2026-12-28).
+// Those places are under HOME, and a walled turn's HOME is the person's own,
+// or a session's: an agent's own home moves HOME for a harness with no config
+// variable only (inAgentHome). A turn may not write the person's
+// ~/Library/Caches or ~/go, since what it left there would run outside the
+// wall, and macOS has no mount to put another folder in their place. So each
+// tool is told by its own variable. An entry stays while one of these holds:
+//
+//   - the tool reads no XDG_CACHE_HOME. On macOS that is Go, pip and Homebrew,
+//     whose default is ~/Library/Caches there, and Playwright; on every
+//     system npm (~/.npm), GOPATH, Cargo, pnpm's store, Yarn, Gradle, Maven,
+//     Go's telemetry and xcrun. Seen with only HOME and XDG_CACHE_HOME set:
+//     go 1.27.3, pip, npm and brew named a folder under HOME;
+//   - the tool follows it, but a variable of the person's own comes first and
+//     names a place the wall refuses: uv's UV_CACHE_DIR, GOMODCACHE beside
+//     GOPATH, and bun's, whose installer sets BUN_INSTALL.
 var cacheEnv = []cacheVar{
 	{Env: "XDG_CACHE_HOME"},
 	{Env: "GOCACHE", Dir: "go-build"},
@@ -116,7 +137,7 @@ func goTelemetryXDG(goos string) string {
 }
 
 // cacheVars are the variables that send a walled turn's tools' caches to
-// own, the session's own cache folder; env is the turn's environment, whose
+// own, the agent's cache folder; env is the turn's environment, whose
 // values a Value goes after. A Value is a list of arguments its
 // tool splits on spaces (mvn 3.9.9 expands $MAVEN_ARGS unquoted, and no
 // quoting survives that), so where the folder's path holds a space it is
@@ -146,15 +167,28 @@ func cacheVars(own string, env []string) []string {
 // its folder of own. A file the person does not have is not linked. A turn
 // writes inside own, so it may put a link in a tool's folder there: every
 // step goes through an os.Root at own itself, so no link is followed out of
-// it, not even to a sibling cache of another workspace (found in review
+// it, not even to a sibling cache of another agent (found in review
 // 2026-12-07, t_ee33f8850732ec63: a root at own's parent let a link
 // cargo -> ../ws_b/cargo through). The turn cannot write own's parent, so
 // own itself is the runner's; it is still checked to be a folder, not a
 // link, before the root opens it (as newToolsFolder; the agy case found in
 // review 2026-12-06).
+//
+// The cache outlives the turn, so what one turn left must not stop every
+// later turn of its agent: whatever is at a tool's folder and is no folder the
+// runner can write is removed and made again (cacheFolder), and a link to a
+// config file the person has no more goes. The caller holds the cache's lock
+// (cacheLocks), so two turns that start at once never link over each other. A
+// link that is right already is left alone, so a turn that runs sees no change.
 func linkCacheConfig(own string, hostEnv []string) error {
-	if fi, err := os.Lstat(own); err != nil || !fi.IsDir() {
+	fi, err := os.Lstat(own)
+	if err != nil || !fi.IsDir() {
 		return errCacheNotAFolder
+	}
+	if fi.Mode().Perm()&0o700 != 0o700 {
+		if err := os.Chmod(own, 0o700); err != nil {
+			return err
+		}
 	}
 	r, err := os.OpenRoot(own)
 	if err != nil {
@@ -176,19 +210,75 @@ func linkCacheConfig(own string, hostEnv []string) error {
 			}
 			real = filepath.Join(home, v.Home)
 		}
-		dir := v.Dir
-		if err := r.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
-		if err := linkIn(r, dir, real, v.Links); err != nil {
+		if err := linkToolConfig(r, v.Dir, real, v.Links); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// errCacheNotAFolder is a session's cache that is not a folder of its own.
-var errCacheNotAFolder = errors.New("the session's cache is not a folder")
+// linkToolConfig links each of links, one name each, from the tool's own folder
+// real into dir, its folder at the top of the cache r.
+func linkToolConfig(r *os.Root, dir, real string, links []string) error {
+	if err := cacheFolder(r, dir); err != nil {
+		return err
+	}
+	tool, err := r.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer tool.Close()
+	for _, l := range links {
+		_, err := os.Lstat(filepath.Join(real, l))
+		has := err == nil
+		fi, err := tool.Lstat(l)
+		if err != nil {
+			continue
+		}
+		// A link to a file the person has no more, and a folder where a link
+		// goes. A file a turn of the agent wrote there stays, when the person
+		// has none.
+		if link := fi.Mode()&fs.ModeSymlink != 0; link && !has || fi.IsDir() && has {
+			if err := removeIn(tool, l, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return linkIn(tool, ".", real, links)
+}
+
+// cacheFolder makes dir, a tool's folder at the top of the cache r, one the
+// runner can write. A link, a file or a folder with no write mode there, which
+// a turn left, is removed first: it is a cache, and its tool fills it again.
+func cacheFolder(r *os.Root, dir string) error {
+	fi, err := r.Lstat(dir)
+	if err == nil && fi.IsDir() && fi.Mode().Perm()&0o700 == 0o700 {
+		return nil
+	}
+	if err == nil {
+		if err := removeIn(r, dir, nil); err != nil {
+			return err
+		}
+	}
+	return r.MkdirAll(dir, 0o700)
+}
+
+// cacheLocks gives each cache one owner while a starting turn writes in it
+// (linkCacheConfig), by the cache's path: turns of one agent start at once. A
+// lock in the engine is enough, as for the agents' homes (agentHomeLocks).
+type cacheLocks struct{ m sync.Map }
+
+// link is linkCacheConfig of the cache at own, one turn's start at a time.
+func (l *cacheLocks) link(own string, hostEnv []string) error {
+	v, _ := l.m.LoadOrStore(own, &sync.Mutex{})
+	m := v.(*sync.Mutex)
+	m.Lock()
+	defer m.Unlock()
+	return linkCacheConfig(own, hostEnv)
+}
+
+// errCacheNotAFolder is an agent's cache that is not a folder of its own.
+var errCacheNotAFolder = errors.New("the agent's cache is not a folder")
 
 // tempEnv are the variables a program reads its temp folder from: POSIX's,
 // Windows-born tools', Python's (tempfile reads TMPDIR, TEMP and TMP), Go's

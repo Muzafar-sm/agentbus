@@ -1,0 +1,27 @@
+# The request a harness sends the gateway: its request line and headers as it
+# writes them (names, case, order), every value invented. The test sets
+# Content-Length and encodes the body as Content-Encoding says (wire_test.go).
+# harness: opencode
+# format: chatcompletions
+# captured: OpenCode 2.6.7 on a provider's key, 2026-12-28, raw bytes on both sides of the gateway (measured
+# in the session that asked for this test, not on this machine): the header names in the order sent; values invented
+POST /v1/chat/completions HTTP/1.1
+Authorization: Bearer sk-or-FAKE-wire-fixture-0123456789abcdef
+Content-Type: application/json
+User-Agent: opencode/2.6.7 ai-sdk/provider-utils/4.0.0 runtime/bun/1.5.0
+b3: 80f198ee56343ba864fe8b2a57d3eff7-e457b5a2e4d86bd1-1
+traceparent: 00-80f198ee56343ba864fe8b2a57d3eff7-e457b5a2e4d86bd1-01
+x-opencode-client: cli
+x-opencode-org-id: org_FAKE0001
+x-opencode-project: prj_FAKE0002
+x-opencode-session: ses_FAKE0003
+x-opencode-session-id: ses_FAKE0003
+x-session-affinity: ses_FAKE0003
+x-session-id: ses_FAKE0003
+Connection: keep-alive
+Accept: */*
+Host: 127.0.0.1:8099
+Accept-Encoding: gzip, deflate, br, zstd
+Content-Length: 0
+
+{"model":"fake/model-x","stream":true,"messages":[{"role":"user","content":"hi"}]}

@@ -35,7 +35,7 @@ func TestXProcPlanTurnBodiesReachControl(t *testing.T) {
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "hi", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "hi"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("turn: %d %+v", code, st)
 	}
@@ -93,7 +93,7 @@ func TestXProcLargePlanCallReachesControl(t *testing.T) {
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "hi", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "hi"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("turn: %d %+v", code, st)
 	}
@@ -153,7 +153,7 @@ func TestXProcSingle2MiBPieceReachesControl(t *testing.T) {
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "hi", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "hi"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("turn: %d %+v", code, st)
 	}
@@ -202,7 +202,7 @@ func TestXProc20000MessageCallReachesControl(t *testing.T) {
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "hi", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "hi"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("turn: %d %+v", code, st)
 	}

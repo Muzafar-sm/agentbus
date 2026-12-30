@@ -42,7 +42,7 @@ func namedFile(prompt, system string, rest ...string) string {
 func TestSpliceWhenThePromptNamesAFile(t *testing.T) {
 	_, r := twoTurns(t)
 	first := namedFile("which word?", `{"role":"system","content":[{"type":"text","text":"`+sys2+`","cache_control":`+bp1h+`}]}`)
-	rw := r.Rewrite("s", "t2", []byte(first))
+	rw := r.Rewrite("s", "t2", []byte(first), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}
@@ -57,7 +57,7 @@ func TestSpliceWhenThePromptNamesAFile(t *testing.T) {
 	// unchanged, and no breakpoint is added.
 	call := `{"role":"assistant","content":[{"type":"tool_use","id":"toolu_2","name":"Bash","input":{},"caller":{"type":"direct"}}]}`
 	result := `{"role":"user","content":[{"tool_use_id":"toolu_2","type":"tool_result","content":"x","is_error":false}]}`
-	rw = r.Rewrite("s", "t2", []byte(namedFile("which word?", `{"role":"system","content":"`+sys2+`"}`, call, result)))
+	rw = r.Rewrite("s", "t2", []byte(namedFile("which word?", `{"role":"system","content":"`+sys2+`"}`, call, result)), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("tool loop refused or unchanged: %+v", rw.Events)
 	}
@@ -77,14 +77,14 @@ func TestFirstTurnThatNamesAFileIsNotCompacted(t *testing.T) {
 	src.addTurn("t1", "remember the word kiwi", "")
 	r := New(src)
 	t1 := namedFile("remember the word kiwi", `{"role":"system","content":"`+sys1+`"}`)
-	for _, e := range r.Rewrite("s", "t1", []byte(t1)).Events {
+	for _, e := range r.Rewrite("s", "t1", []byte(t1), allBetas).Events {
 		if e.Kind == event.HistoryCompacted {
 			t.Fatal("a first turn whose prompt names a file was recorded as compacted")
 		}
 	}
 	src.addCall(t, "t1", "x-1", t1, t1Reply, "end_turn")
 	src.addTurn("t2", "which word?", "t1")
-	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")))
+	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas)
 	if rw.Refuse != nil || rw.Body == nil {
 		t.Fatalf("refused or unchanged: %+v", rw.Events)
 	}

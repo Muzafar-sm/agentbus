@@ -9,6 +9,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/settings/settingstest"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -197,7 +198,7 @@ func TestOpenCodeSummaryBeforeThePromptIsACompaction(t *testing.T) {
 		}
 		src.setEnd(turn, store.TurnEnd{Closed: true, ExitCode: intp(0)})
 		src.addTurn("tn", chatP3, turn)
-		next := r.Rewrite("s", "tn", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP3))))
+		next := r.Rewrite("s", "tn", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP3))), allBetas)
 		if next.Body == nil {
 			t.Fatalf("replayed %v: not spliced: %+v", replayed, next.Events)
 		}
@@ -216,14 +217,13 @@ func TestOpenCodeSummaryBeforeThePromptIsACompaction(t *testing.T) {
 func TestHistoryWithinThePolicysBudget(t *testing.T) {
 	const budget = 9000
 	for _, s := range formats() {
-		db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
+		path := filepath.Join(t.TempDir(), settings.DBFile)
+		db, err := settings.OpenDB(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		share := float64(budget) / float64(settings.ModelWindow(s.model))
-		if _, _, err := db.ChangePolicy(settings.Policy{Context: settings.Context{HistoryBudget: &share}}, settings.Any); err != nil {
-			t.Fatal(err)
-		}
+		settingstest.Set(t, path, fmt.Sprintf(`{"context.history_budget":%g}`, share))
 		s.budgetOf = settings.BudgetOf(db)
 		ps := s.run(t, 12, settings.ModelWindow(s.model)) // run's own budget is the whole window: only the policy's binds
 		within(t, s, ps, budget)

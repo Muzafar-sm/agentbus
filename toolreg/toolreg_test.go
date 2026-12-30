@@ -74,6 +74,41 @@ func TestListOrder(t *testing.T) {
 	}
 }
 
+// Removing a tool an integration serves by the name of a built-in removed
+// before is refused, as any integration's tool: it would change nothing.
+func TestRemoveRefusesAnIntegrationsTool(t *testing.T) {
+	r := withDefaults(t, nil)
+	if err := r.Remove("get_turn"); err != nil {
+		t.Fatal(err)
+	}
+	r.SetIntegrations([]Tool{tool("get_turn"), tool("gh_get_me")}, nil)
+	for _, name := range []string{"get_turn", "gh_get_me"} {
+		if err := r.Remove(name); !errors.Is(err, ErrIntegration) {
+			t.Errorf("remove %s: %v", name, err)
+		}
+	}
+}
+
+// A name an integration has is refused by the name Add saves, however it was
+// sent, also while its server does not list the tool.
+func TestAddRefusesAnIntegrationsName(t *testing.T) {
+	r := withDefaults(t, nil)
+	r.SetIntegrations(nil, map[string]string{"gh_get_me": "gh"})
+	for _, name := range []string{"gh_get_me", " gh_get_me", "gh_get_me\n"} {
+		var owned *Owned
+		if _, err := r.Add(tool(name)); !errors.As(err, &owned) || owned.Integration != "gh" {
+			t.Errorf("add %q: %v", name, err)
+		}
+	}
+	if !r.Taken("gh_get_me") || !r.Taken("get_turn") || r.Taken("gh_other") {
+		t.Error("taken names")
+	}
+	r.SetIntegrations(nil, nil)
+	if _, err := r.Add(tool("gh_get_me")); err != nil {
+		t.Errorf("add once it is removed: %v", err)
+	}
+}
+
 // Add refuses a name already served and a tool that does not check out.
 func TestAddRefuses(t *testing.T) {
 	r := withDefaults(t, nil)
@@ -129,6 +164,38 @@ func TestAddRefuses(t *testing.T) {
 	} {
 		if _, err := r.Add(broken); !errors.As(err, &bad) {
 			t.Errorf("%s: %v, want Invalid", broken.Name, err)
+		}
+	}
+}
+
+// A call tool names its calls itself, or fixes GET and takes a path only.
+func TestCallToolRuns(t *testing.T) {
+	call := func(method string, inputs ...string) Tool {
+		props := map[string]any{}
+		for _, in := range inputs {
+			props[in] = map[string]any{"type": "string"}
+		}
+		x := tool("ok_tool")
+		x.Inputs = map[string]any{"type": "object", "properties": props}
+		x.Run = Run{Kind: RunCall, Method: method}
+		return x
+	}
+	for _, c := range []struct {
+		name string
+		tool Tool
+		ok   bool
+	}{
+		{"any call", call("", "method", "path", "body"), true},
+		{"a read", call("GET", "path"), true},
+		{"a read with more inputs of its own", call("GET", "path", "from"), true},
+		{"any call with no body", call("", "method", "path"), false},
+		{"a fixed POST", call("POST", "path"), false},
+		{"a read that takes a method", call("GET", "path", "method"), false},
+		{"a read that takes a body", call("GET", "path", "body"), false},
+		{"a read with no path", call("GET", "from"), false},
+	} {
+		if why := Check(&c.tool); (why == "") != c.ok {
+			t.Errorf("%s: %q, want taken %v", c.name, why, c.ok)
 		}
 	}
 }
@@ -200,5 +267,26 @@ func TestSaveFailureLeavesStateAlone(t *testing.T) {
 	}
 	if got := names(r.List()); !reflect.DeepEqual(got, []string{"list_turns", "get_turn", "apply_turn"}) {
 		t.Fatalf("remove left state changed: %v", got)
+	}
+}
+
+// A tool a person added stays the one served, and theirs to remove, when a later
+// release's package gives its name to an integration.
+func TestAPersonsToolKeepsItsNameFromAnIntegration(t *testing.T) {
+	r := withDefaults(t, nil)
+	if _, err := r.Add(tool("gh_get_me")); err != nil {
+		t.Fatal(err)
+	}
+	theirs := tool("gh_get_me")
+	theirs.Run = Run{Kind: RunIntegration, Integration: "gh", Tool: "get_me"}
+	r.SetIntegrations([]Tool{theirs}, map[string]string{"gh_get_me": "gh"})
+	if got, err := r.Get("gh_get_me"); err != nil || got.Run.Kind != RunAPI {
+		t.Fatalf("served %+v %v, want the person's", got, err)
+	}
+	if err := r.Remove("gh_get_me"); err != nil {
+		t.Fatalf("remove it: %v", err)
+	}
+	if got, err := r.Get("gh_get_me"); err != nil || got.Run.Kind != RunIntegration {
+		t.Fatalf("then served %+v %v, want the integration's", got, err)
 	}
 }

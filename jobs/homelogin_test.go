@@ -15,15 +15,21 @@ import (
 )
 
 // Control decides which login a plan turn runs on, and pins it on the
-// attempt (home_login) for the runner to apply. A plan turn of an agent
-// whose home is its own starts when its runner's
-// report reads that home signed in (logins), whatever the machine's own
-// login says; with neither signed in it gets a sentence that names
-// the line that signs it in. A home that holds a login of its own (own) read no ends
-// the turn, and read unknown lets it start. Another agent's signed-in home,
-// or an agent with home person, changes nothing.
+// attempt (home_login). #852: a plan turn of an agent whose home is its own
+// runs on the home's login or not at all, whatever the machine's own login
+// says and whichever its tool. Its runner's report (logins) reads that home
+// signed out: the turn is refused with a sentence that names the machine and
+// the line that signs it in. Read signed in or unknown, or with no row of
+// its own yet, the turn goes to the runner on the home's login, which starts
+// the tool only in a home that holds one. An agent with home person is
+// judged by the machine's login alone.
 func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
+	notSignedIn := func(label, line string) string {
+		return label + " uses a login of this agent's own home on r, and it isn't signed in there. Sign it in, give this agent a key," +
+			" or, to use your own login, create another agent with home person and start a new session with it." +
+			" If you have just signed it in, send again in a minute. To sign it in, run this on r as you: " + line
+	}
 	for _, c := range []struct {
 		name   string
 		home   string
@@ -34,49 +40,53 @@ func TestPlanTurnOnTheHomesOwnLogin(t *testing.T) {
 		{"home yes", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginYes}}, "", true},
 		{"home no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginNo, Home: "/r/a",
 			Line: "CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login"}},
-			NotLoggedInHome(harness.Info{Label: "Claude Code"}, "r", "CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login"), false},
-		{"another agent's home", queue.HomeAgent, []queue.HomeLogin{{Agent: "a_fedcba9876543210", Harness: "claude", Login: harness.LoginYes}},
-			NotLoggedInHome(harness.Info{Label: "Claude Code"}, "r", ""), false},
+			notSignedIn("Claude Code", "CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login"), true},
+		{"home not looked at yet", queue.HomeAgent, nil, "", true},
+		{"home unknown", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginUnknown}}, "", true},
+		{"another agent's home", queue.HomeAgent, []queue.HomeLogin{{Agent: "a_fedcba9876543210", Harness: "claude", Login: harness.LoginNo}}, "", true},
 		{"home person", "", []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginYes}},
 			"Claude Code isn't logged in on r. Run `claude auth login` there, or give this agent a key.", false},
+		// The machine is signed in to codex and agy: their agents' homes
+		// are not.
+		{"codex, not probed", queue.HomeAgent, nil, "", true},
+		{"codex, no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "codex", Login: harness.LoginNo, Home: "/r/a", Line: "CODEX_HOME=/r/a/.codex codex login"}},
+			notSignedIn("Codex", "CODEX_HOME=/r/a/.codex codex login"), true},
+		{"codex, home person", "", nil, "", false},
 		// Round 1, P2: a home with a login of its own read no ends the turn,
 		// naming its sign-in line; read unknown, it starts on the home's login.
 		{"own, no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginNo, Own: true,
 			Home: "/r/a", Line: "CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login"}},
 			"Claude Code is signed out in this agent's own home on r. Sign it in again, or, to use your own login there, create another agent with home person and start a new session with it." +
-				" To sign it in, run this on r as you: CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login", false},
+				" If you have just signed it in, send again in a minute. To sign it in, run this on r as you: CLAUDE_CONFIG_DIR=/r/a/.claude claude auth login", true},
 		{"own, unknown", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginUnknown, Own: true}}, "", true},
-		// 2026-12-22: agy's home holds nothing of the person's login
-		// (harness.LocalLoginInHome), so its turns never run on the
-		// machine's, though the machine is signed in: not probed yet or
-		// unknown, on the home's; read no, refused with the line.
 		{"agy, not probed", queue.HomeAgent, nil, "", true},
 		{"agy, unknown", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginUnknown}}, "", true},
 		{"agy, yes", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginYes}}, "", true},
 		{"agy, no", queue.HomeAgent, []queue.HomeLogin{{Agent: agent, Harness: "agy", Login: harness.LoginNo, Home: "/r/a", Line: "env -u SSH_TTY HOME=/r/a agy"}},
-			"Antigravity uses a login of this agent's own home on r, and it isn't signed in there. Sign it in, give this agent a key," +
-				" or, to use your own login, create another agent with home person and start a new session with it. To sign it in, run this on r as you: env -u SSH_TTY HOME=/r/a agy", false},
+			notSignedIn("Antigravity", "env -u SSH_TTY HOME=/r/a agy"), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, q := newServerQ(t)
 			e := enroll(t, srv, 1)
 			body, _ := json.Marshal(RunnerBeat{Protocol: ProtocolVersion, Capacity: 1, Probed: true, HomesProbed: true, Generation: 1,
 				Capabilities: &queue.Capabilities{OS: "linux", Machine: testConnector, Logins: c.logs,
-					CLIs: []harness.Report{{Name: "claude", Installed: true, Login: harness.LoginNo}, {Name: "agy", Installed: true, Login: harness.LoginYes}}}})
+					CLIs: []harness.Report{{Name: "claude", Installed: true, Login: harness.LoginNo}, {Name: "codex", Installed: true, Login: harness.LoginYes}, {Name: "agy", Installed: true, Login: harness.LoginYes}}}})
 			if code, b := raw(t, srv.URL, e.Token, "/api/v0/runner/heartbeat", string(body)); code != 200 {
 				t.Fatalf("report: %d %s", code, b)
 			}
 			tool := "claude"
-			if strings.HasPrefix(c.name, "agy") {
-				tool = "agy"
+			for _, other := range []string{"codex", "agy"} {
+				if strings.HasPrefix(c.name, other) {
+					tool = other
+				}
 			}
-			makeJob(t, q, queue.Spec{Harness: tool, AgentID: agent, AgentHome: c.home, Folder: "/x", Prompt: "hi"})
+			makeJob(t, q, queue.Spec{Harness: tool, AgentID: agent, AgentBox: "none", AgentHome: c.home, Folder: "/x", Prompt: "hi"})
 			var taken TakenWork
 			if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 				t.Fatalf("take: %d", code)
 			}
 			var started AttemptStarted
-			if code := send(t, srv, e.Token, "POST", "/api/v0/runner/attempts/"+taken.Attempt.ID+"/start", AttemptCall{Number: 1}, &started); code != 200 {
+			if code := send(t, srv, e.Token, "POST", "/api/v0/runner/attempts/"+taken.Attempt.ID+"/start", AttemptCall{Number: 1, Protocol: ProtocolVersion}, &started); code != 200 {
 				t.Fatalf("start: %d", code)
 			}
 			if started.Signin != c.want {
@@ -109,31 +119,32 @@ func TestReportLoginsChecked(t *testing.T) {
 	}
 }
 
-// P3 (2026-12-21): a home's yes counts only while the runner's probe of its
+// P3 (2026-12-21): a home's row counts only while the runner's probe of its
 // homes is fresh, by its own age: a report whose beat carried a CLI probe
-// only reads the row unknown, so the turn is judged by the machine's login.
+// only reads the row unknown, so a no in it refuses nothing, and the turn
+// goes to the runner on the home's login, never the machine's (#852).
 func TestPlanTurnHomeLoginNeedsItsOwnProbe(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
 	srv, q := newServerQ(t)
 	e := enroll(t, srv, 1)
 	body, _ := json.Marshal(RunnerBeat{Protocol: ProtocolVersion, Capacity: 1, Probed: true, Generation: 1,
 		Capabilities: &queue.Capabilities{OS: "linux", Machine: testConnector,
-			Logins: []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginYes}},
-			CLIs:   []harness.Report{{Name: "claude", Installed: true, Login: harness.LoginNo}}}})
+			Logins: []queue.HomeLogin{{Agent: agent, Harness: "claude", Login: harness.LoginNo}},
+			CLIs:   []harness.Report{{Name: "claude", Installed: true, Login: harness.LoginYes}}}})
 	if code, b := raw(t, srv.URL, e.Token, "/api/v0/runner/heartbeat", string(body)); code != 200 {
 		t.Fatalf("report: %d %s", code, b)
 	}
-	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: agent, AgentHome: queue.HomeAgent, Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: agent, AgentBox: "none", AgentHome: queue.HomeAgent, Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 		t.Fatalf("take: %d", code)
 	}
 	var started AttemptStarted
-	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/attempts/"+taken.Attempt.ID+"/start", AttemptCall{Number: 1}, &started); code != 200 {
+	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/attempts/"+taken.Attempt.ID+"/start", AttemptCall{Number: 1, Protocol: ProtocolVersion}, &started); code != 200 {
 		t.Fatalf("start: %d", code)
 	}
-	if want := NotLoggedInHome(harness.Info{Label: "Claude Code"}, "r", ""); started.Signin != want || started.Attempt.HomeLogin {
-		t.Fatalf("signin %q, home %v, want %q: a home row no probe of homes carried read yes", started.Signin, started.Attempt.HomeLogin, want)
+	if started.Signin != "" || !started.Attempt.HomeLogin {
+		t.Fatalf("signin %q, home %v, want none on the home's login: a home row no probe of homes carried read no", started.Signin, started.Attempt.HomeLogin)
 	}
 }
 
@@ -141,14 +152,12 @@ func TestPlanTurnHomeLoginNeedsItsOwnProbe(t *testing.T) {
 // decision. A home that holds its own login, read no, then not probed for
 // StaleAfter intervals, reads unknown by control's clock, and control sends
 // the turn on the home's login; a start of the same attempt sent again gets
-// the first decision, whatever the report says by then. The runner applies
-// it (run.Request.HomeLogin), and holds no reading of its own that could
-// refuse it.
+// the first decision, whatever the report says by then.
 func TestPlanTurnLoginDecidedOnceByControl(t *testing.T) {
 	const agent = ids.AgentID("a_0123456789abcdef")
 	var clock atomic.Int64
 	clock.Store(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC).UnixNano())
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return time.Unix(0, clock.Load()).UTC() }, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return time.Unix(0, clock.Load()).UTC() }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +182,7 @@ func TestPlanTurnLoginDecidedOnceByControl(t *testing.T) {
 	beat(1, harness.LoginNo)
 	// No beat for StaleAfter intervals and more: the row reads unknown.
 	clock.Add(int64((queue.StaleAfter + 1) * every))
-	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: agent, AgentHome: queue.HomeAgent, Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: agent, AgentBox: "none", AgentHome: queue.HomeAgent, Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 		t.Fatalf("take: %d", code)
@@ -181,7 +190,7 @@ func TestPlanTurnLoginDecidedOnceByControl(t *testing.T) {
 	start := func() AttemptStarted {
 		t.Helper()
 		var started AttemptStarted
-		if code := send(t, srv, e.Token, "POST", "/api/v0/runner/attempts/"+taken.Attempt.ID+"/start", AttemptCall{Number: 1}, &started); code != 200 {
+		if code := send(t, srv, e.Token, "POST", "/api/v0/runner/attempts/"+taken.Attempt.ID+"/start", AttemptCall{Number: 1, Protocol: ProtocolVersion}, &started); code != 200 {
 			t.Fatalf("start: %d", code)
 		}
 		return started
@@ -216,7 +225,7 @@ func TestStartRetryKeepsTheWholeLoginChoice(t *testing.T) {
 		}
 	}
 	beat(1, harness.LoginNo)
-	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: agent, AgentHome: queue.HomeAgent, Folder: "/x", Prompt: "hi"})
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: agent, AgentBox: "none", AgentHome: queue.HomeAgent, Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
 	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 		t.Fatalf("take: %d", code)
@@ -224,13 +233,13 @@ func TestStartRetryKeepsTheWholeLoginChoice(t *testing.T) {
 	start := func() AttemptStarted {
 		t.Helper()
 		var st AttemptStarted
-		if code := send(t, srv, e.Token, "POST", "/api/v0/runner/attempts/"+taken.Attempt.ID+"/start", AttemptCall{Number: 1}, &st); code != 200 {
+		if code := send(t, srv, e.Token, "POST", "/api/v0/runner/attempts/"+taken.Attempt.ID+"/start", AttemptCall{Number: 1, Protocol: ProtocolVersion}, &st); code != 200 {
 			t.Fatalf("start: %d", code)
 		}
 		return st
 	}
 	first := start()
-	if first.Signin == "" || first.Attempt.HomeLogin {
+	if first.Signin == "" || !first.Attempt.HomeLogin {
 		t.Fatalf("first start: signin %q, home %v; want refused", first.Signin, first.Attempt.HomeLogin)
 	}
 	beat(2, harness.LoginYes)
@@ -238,5 +247,51 @@ func TestStartRetryKeepsTheWholeLoginChoice(t *testing.T) {
 	if again.Signin != first.Signin || again.Attempt.HomeLogin != first.Attempt.HomeLogin || again.Attempt.OwnLogin != first.Attempt.OwnLogin {
 		t.Fatalf("a start sent again: signin %q, home %v; want the first start's %q, %v",
 			again.Signin, again.Attempt.HomeLogin, first.Signin, first.Attempt.HomeLogin)
+	}
+}
+
+// A runner that took a turn before control was updated may still speak the
+// protocol before (22), which lent the person's login to an agent whose home is
+// its own. It starts none of those, however its report reads the home, and a
+// turn on the person's own login starts there as before.
+func TestAnOlderRunnerStartsNoTurnInAnAgentsHome(t *testing.T) {
+	const agent = ids.AgentID("a_0123456789abcdef")
+	for _, c := range []struct {
+		home, want string
+		chosen     bool // an older control had chosen the person's login, and its answer was lost
+	}{
+		{queue.HomeAgent, OlderLends("r"), false},
+		{queue.HomeAgent, OlderLends("r"), true},
+		{"", "", false},
+	} {
+		srv, q := newServerQ(t)
+		e := enroll(t, srv, 1)
+		body, _ := json.Marshal(RunnerBeat{Protocol: ProtocolVersion, Capacity: 1, Probed: true, HomesProbed: true, Generation: 1,
+			Capabilities: &queue.Capabilities{OS: "linux", Machine: testConnector,
+				Logins: []queue.HomeLogin{{Agent: agent, Harness: "codex", Login: harness.LoginYes, Own: true}},
+				CLIs:   []harness.Report{{Name: "codex", Installed: true, Login: harness.LoginYes}}}})
+		if code, b := raw(t, srv.URL, e.Token, "/api/v0/runner/heartbeat", string(body)); code != 200 {
+			t.Fatalf("report: %d %s", code, b)
+		}
+		makeJob(t, q, queue.Spec{Harness: "codex", AgentID: agent, AgentBox: "none", AgentHome: c.home, Folder: "/x", Prompt: "hi"})
+		var taken TakenWork
+		if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
+			t.Fatalf("take: %d", code)
+		}
+		if c.chosen {
+			if _, _, err := q.Start(e.Runner.ID, taken.Attempt.ID, 1, Lease); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := q.PinLogin(e.Runner.ID, taken.Attempt.ID, 1, queue.LoginChoice{Own: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var started AttemptStarted
+		if code := send(t, srv, e.Token, "POST", "/api/v0/runner/attempts/"+taken.Attempt.ID+"/start", AttemptCall{Number: 1, Protocol: 22}, &started); code != 200 {
+			t.Fatalf("start: %d", code)
+		}
+		if started.Signin != c.want {
+			t.Fatalf("home %s: signin %q, want %q", c.home, started.Signin, c.want)
+		}
 	}
 }

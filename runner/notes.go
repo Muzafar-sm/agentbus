@@ -25,36 +25,42 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"time"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/notice"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/replay"
 )
 
-// noteText is a note as the agent gets it: marked as AgentBus's, and, for a
-// message sent while the turn ran, naming who sent it, so the agent never
-// takes an agent's words, or AgentBus's, for the person's.
+// noteText is a note as the agent gets it: a notice of AgentBus's, or one that
+// carries a message sent while the turn ran and says who sent it, so the
+// agent never takes an agent's words, or AgentBus's, for the person's. A piece
+// of the turn's context is a notice already (run.contextText) and goes as it
+// is.
 func noteText(n queue.Note) string {
 	if n.From == nil {
-		return event.NotePrefix + n.Text
+		if c, ok := notice.Read(n.Text); ok && c.Kind == notice.Context {
+			return n.Text
+		}
+		return notice.Of(notice.Note, n.Text)
 	}
-	var who string
+	m := notice.Message{By: "AgentBus", ID: string(n.Message), Text: n.Text}
 	switch n.From.Kind {
 	case event.ByPerson:
-		who = "from the person"
+		m.By = "the person"
 	case event.ByAgent:
-		who = "from another agent, not from the person"
+		m.By = "another agent"
 		if n.From.Agent != "" {
-			who = "from agent " + string(n.From.Agent) + ", not from the person"
+			m.Agent = string(n.From.Agent)
+			m.By = "agent " + m.Agent
 		}
 		if n.From.Turn != "" {
-			who += " (session " + n.From.Session + ", turn " + n.From.Turn + ")"
+			m.By += " (session " + n.From.Session + ", turn " + n.From.Turn + ")"
 		}
-	default:
-		who = "from AgentBus, not from the person"
 	}
-	return event.NoteMessage + who + event.NoteMessageSent + " (message " + string(n.Message) +
-		"). It is the session's next message: it will not be sent again. You decide whether to act on it now or after the work in hand.\n\n" + n.Text
+	return m.Notice().Text()
 }
 
 // heardNotes keeps the notes control sent that the attempt has neither given
@@ -213,14 +219,14 @@ func (at *attempt) claimNotes(ids []int64) ([]int64, error) {
 // errClaim: control did not hold or refuse the claim; the notes wait.
 var errClaim = errors.New("runner: control did not answer the notes claim")
 
+// askTimeout bounds the one call to control a main-thread model call may wait for.
+const askTimeout = 2 * time.Second
+
 // TakeNotes gives the running turn of session with this id the notes it
 // keeps, for its next main-thread model call (replay.Notes). A turn this
 // runner does not run, or one of another session, has none.
 func (r *Runner) TakeNotes(session, turn string) []event.Added {
 	if at := r.sessionAttempt(session, turn); at != nil {
-		// The agent waits for this call: the moment the copy may take in
-		// the folder, when it asked (turnupdate.go).
-		at.updateIfAsked()
 		return at.takeNotes(at.claimNotes)
 	}
 	return nil
@@ -234,17 +240,28 @@ func (r *Runner) ReturnNotes(session, turn string, notes []event.Added) {
 	}
 }
 
+// localNote keeps a note the runner itself gives the turn, such as its wall's, to
+// go with its next main-thread call. Its id is below zero: it is no note of
+// control's, and the record holds it as given.
+func (at *attempt) localNote(text string) {
+	at.mu.Lock()
+	defer at.mu.Unlock()
+	at.local--
+	at.notes = append(at.notes, queue.Note{ID: at.local, Text: text})
+}
+
 // Refused says the turn's agent read a refusal of the system (replay.Notes):
 // the turn gets its wall's note for it (run.Engine.WallNote) as a note of the
 // runner's own, for the call being made: the refusal the wall's report holds
-// and the one way round it, each kind once a turn, or the general note once.
+// and the one way round it, each kind once a turn, or the general note once,
+// and the calls whose results hold it.
 // A turn with no wall gets nothing. It answers whether it kept a note now.
-func (r *Runner) Refused(session, turn string) bool {
+func (r *Runner) Refused(session, turn string, calls []replay.RefusedCall) bool {
 	at := r.sessionAttempt(session, turn)
 	if at == nil || r.cfg.Engine == nil {
 		return false
 	}
-	text := r.cfg.Engine.WallNote(session, turn)
+	text := r.cfg.Engine.WallNote(session, turn, calls)
 	if text == "" {
 		return false
 	}

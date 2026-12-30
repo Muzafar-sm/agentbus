@@ -158,3 +158,123 @@ func TestDirIsPrivate(t *testing.T) {
 		t.Errorf("mode %v", fi.Mode().Perm())
 	}
 }
+
+// A rotation whose new file cannot be opened loses no line and does not end
+// the log: lines go on into the file already open, and a later line tries
+// again. The folder moved away stands for any reason the open fails, such as
+// a process out of file descriptors.
+func TestLogRotatesOnceItsFileCanBeOpenedAgain(t *testing.T) {
+	top := t.TempDir()
+	logs, away := filepath.Join(top, "logs"), filepath.Join(top, "away")
+	if err := Dir(logs); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Open(filepath.Join(logs, "service.log"), 60, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.Printf("before the rotation, a line of some length")
+	if err := os.Rename(logs, away); err != nil {
+		t.Fatal(err)
+	}
+	l.Printf("while the file cannot be opened")
+	if err := os.Rename(away, logs); err != nil {
+		t.Fatal(err)
+	}
+	l.Printf("after it can be opened again")
+
+	old, err := os.ReadFile(filepath.Join(logs, "service.log.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"before the rotation", "while the file cannot be opened"} {
+		if !strings.Contains(string(old), want) {
+			t.Errorf("service.log.1 lacks %q: %q", want, old)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(logs, "service.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "after it can be opened again") || strings.Count(string(b), "\n") != 1 {
+		t.Errorf("service.log: %q", b)
+	}
+}
+
+// A rotation that renamed the file but could not finish the new one puts the
+// old file back, so the next try does not rename an empty file over it.
+func TestLogKeepsItsLinesWhenTheNewFileIsLeftEmpty(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "service.log")
+	l, err := Open(p, 60, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.Printf("before the rotation, a line of some length")
+	open := l.openFile
+	l.openFile = func(path string) (*os.File, error) {
+		f, err := open(path)
+		if err != nil {
+			return nil, err
+		}
+		f.Close()
+		return nil, os.ErrPermission // as when its mode cannot be set
+	}
+	l.Printf("while the new file cannot be finished")
+	l.openFile = open
+	l.Printf("after it can be again")
+	old, err := os.ReadFile(p + ".1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"before the rotation", "while the new file"} {
+		if !strings.Contains(string(old), want) {
+			t.Errorf("service.log.1 lacks %q: %q", want, old)
+		}
+	}
+}
+
+func TestLogKeepsItsLinesWhenTheOldFileCannotGetItsNameBack(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "service.log")
+	l, err := Open(p, 60, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.Printf("before the rotation, a line of some length")
+	open := l.openFile
+	l.openFile = func(path string) (*os.File, error) {
+		// A folder in its place: the old file cannot be renamed back.
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Error(err)
+		}
+		return nil, os.ErrPermission
+	}
+	l.Printf("while the new file cannot be opened")
+	l.openFile = open
+	// What is left in its place is an empty file.
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.Printf("after it can be again")
+	old, err := os.ReadFile(p + ".1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"before the rotation", "while the new file"} {
+		if !strings.Contains(string(old), want) {
+			t.Errorf("service.log.1 lacks %q: %q", want, old)
+		}
+	}
+	cur, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cur), "after it can be again") {
+		t.Errorf("service.log lacks the new line: %q", cur)
+	}
+}

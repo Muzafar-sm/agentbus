@@ -1,18 +1,14 @@
 # AgentBus's tools bundle: the Node.js and srt that every Copy turn's wall
-# runs, the git that isolation's private repo runs, and on Linux the bwrap,
-# socat and ripgrep srt runs. Shipped beside agentbus
-# (libexec/agentbus-tools/<bundle>) and compiled into it (wall/tools.go).
+# runs, and on Linux the bwrap, socat and ripgrep srt runs. Shipped beside
+# agentbus (libexec/agentbus-tools/<bundle>) and compiled into it (wall/tools.go).
 # tools/pack-tools.sh builds each platform's bundle from the sources below
 # and checks it against its line. plans/DESIGN_own_tools.md in the notes says
 # why. Change a tool: raise bundle, run tools/pack-tools.sh -print, and put
 # its sums here.
 
-bundle 2
+bundle 3
 node 22.23.5
 srt 0.0.83
-# git: GitHub Desktop's builds (dugite-native, release v<git>). The bundle
-# takes the git program alone; its licence is git's COPYING at that tag.
-git 2.56.1
 # ripgrep: the upstream static (musl) release builds.
 rg 16.0.0
 # bwrap and socat: built static from the source tarballs below, in this
@@ -28,18 +24,12 @@ source node-v22.23.5-darwin-x64.tar.gz c53383238206b9ae4db23c5d8a63645e2e753bec8
 source node-v22.23.5-linux-arm64.tar.gz 8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3
 source node-v22.23.5-linux-x64.tar.gz c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1
 
-# git, by the sha256 dugite-native publishes beside each asset, and its licence.
-source dugite-native-v2.56.1-238326e-macOS-arm64.tar.gz a882ec6882416b57d212a22bac845ae27944f96cf73453a864f6a12c17863a79
-source dugite-native-v2.56.1-238326e-macOS-x64.tar.gz 3fdb0c2f102fe0273d64b5d5fb77315c19f2b4648a154593723cb9ed98f2bc7d
-source dugite-native-v2.56.1-238326e-ubuntu-arm64.tar.gz 8626f036e1235f5b209d8331c368d85a9790988fb21a443e5f61662a178abcb6
-source dugite-native-v2.56.1-238326e-ubuntu-x64.tar.gz e5bc3e8e80b57a5bcd8da18d59b23f5b39533d19019ac1d50b0bd34f051d111d
-source git-COPYING-v2.56.1 5b2198d1645f767585e8a88ac0499b04472164c0d2da22e75ecf97ef443ab32e
-
 # ripgrep, by the sha256 its release publishes beside each asset.
 source ripgrep-16.0.0-aarch64-unknown-linux-musl.tar.gz 374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110
 source ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz 54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
 
-# bwrap's and socat's sources.
+# bwrap's and socat's sources. Published as assets of every release too
+# (THIRD_PARTY.md).
 source bubblewrap-0.11.0.tar.xz 988fd6b232dafa04b8b8198723efeaccdb3c6aa9c1c7936219d5791a8b7a8646
 source socat-1.8.1.3.tar.gz 06602ffd591e98c75b3dc1d66f0f19136cc666b0b2d95caad987d6ab2cb28097
 # The licences of what the builder links into them: libcap (bwrap) and musl
@@ -51,15 +41,7 @@ source libcap-License-2.78 68467e731f4744bd6e0bb69e8df9c3a994e09cd6b203d0c41327a
 source musl-COPYRIGHT-1.2.5 f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af
 
 # Each platform's bundle, unpacked, by wall.Sum (go run ./tools/toolsum DIR).
-darwin_arm64 95982023006a26fdfd77698957f23a51d28a5f9f82b7a0c1b13481d60c1d451b
-darwin_amd64 21328d796467972489781ac9df4b2c78f33f8bc5c897ef6644416d610fbd4e87
-linux_arm64 2865e70855696d33adc0437ece23c758dfaf736d72f7ad5982863c7d367f7fdf
-linux_amd64 25426c04e6635b9fb29d097ae595fe4027f4da0286b8ebf84f00b665cf050cb9
-
-# The corresponding source of git (GPL 2.0), and the scripts dugite-native
-# builds it with. The dugite-native tag's git submodule is upstream's v2.56.1
-# commit, with no patch. Published as assets of every release (THIRD_PARTY.md).
-# git-2.56.1.tar.xz is kernel.org's, by the sha256 in its sha256sums.asc. The
-# bubblewrap and socat sources above are published too.
-source git-2.56.1.tar.xz f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
-source dugite-native-v2.56.1-build-scripts.tar.gz 5d02183296b2e3b711c71d23f495739359245ead00c36f810620dba653f5c936
+darwin_arm64 f457f97e46fa4dcc0addd607287a9b593f1d1abdad20b2b039247a38b1135af2
+darwin_amd64 5ada13f725f9691fc13ddc2cb7f271945bbfe4c19fef4e5659336e219ce03f4f
+linux_arm64 81cc012a3b039d39d0ce0622aa4c71b1d187d5c3d963500b6e3a4f889fe588ee
+linux_amd64 52a5f005b250d21ce7b950394ea542c76f9fbd36fffec692bd6b9923eaba6477

@@ -81,14 +81,14 @@ func TestErrorReason(t *testing.T) {
 	if tail := errorTail([]byte(b), false); strings.Contains(tail, "invalid model") {
 		t.Fatalf("the tail still holds the error line; the test needs a longer list:\n%s", tail)
 	}
-	got := errorReason([]byte(b), false, 1)
+	got, _ := errorReason([]byte(b), false, 1)
 	if !strings.HasPrefix(got, `error: invalid model selection (--model "x")`) || strings.Contains(got, "AbCdEf0123456789") {
 		t.Fatalf("reason %q", got)
 	}
-	if got := errorReason([]byte("  Gemini 3.1 Pro (Low)\n"), false, 2); got != "the agent exited with code 2 and wrote no reason to its error output" {
+	if got, _ := errorReason([]byte("  Gemini 3.1 Pro (Low)\n"), false, 2); got != "the agent exited with code 2 and wrote no reason to its error output" {
 		t.Fatalf("a list only: %q", got)
 	}
-	if got := errorReason([]byte("b2c3d4 secret rest\nError: boom\n"), true, 1, "sk-or-v1-a1b2c3d4"); got != "Error: boom" {
+	if got, _ := errorReason([]byte("b2c3d4 secret rest\nError: boom\n"), true, 1, "sk-or-v1-a1b2c3d4"); got != "Error: boom" {
 		t.Fatalf("cut: %q", got)
 	}
 }
@@ -148,7 +148,7 @@ func TestErrorKnownBeforeCut(t *testing.T) {
 	const key = "FAKEopaque0123456789abcdef"
 	redact.Known.Remember(key)
 	b := []byte("Error: " + strings.Repeat("x ", 140) + key + "\n")
-	for _, got := range []string{errorReason(b, false, 1), errorTail(b, false)} {
+	for _, got := range []string{line(errorReason(b, false, 1)), errorTail(b, false)} {
 		if strings.Contains(got, "FAKEopaque") || strings.Contains(got, "6789abcdef") {
 			t.Fatalf("kept part of the key: %q", got)
 		}
@@ -184,7 +184,7 @@ func TestSecretValuesSkipPlainNames(t *testing.T) {
 // before the tail keeps the last lines, which drops the label. Made up.
 func TestErrorTailLabelOnTheLineBefore(t *testing.T) {
 	b := []byte("Error: api_key:\nFAKEmultiline0123456789\n" + strings.Repeat("detail\n", 19))
-	for _, got := range []string{errorTail(b, false), errorReason(b, false, 1)} {
+	for _, got := range []string{errorTail(b, false), line(errorReason(b, false, 1))} {
 		if strings.Contains(got, "FAKEmultiline") {
 			t.Fatalf("kept the key: %q", got)
 		}
@@ -253,7 +253,7 @@ func TestErrorTailCutInsideAPrivateKey(t *testing.T) {
 	if !strings.HasSuffix(got, "\nError: the key could not be read") {
 		t.Errorf("the reason is not kept:\n%s", got)
 	}
-	if got := errorReason(b, true, 1); got != "Error: the key could not be read" {
+	if got, _ := errorReason(b, true, 1); got != "Error: the key could not be read" {
 		t.Errorf("reason %q", got)
 	}
 	// CodeRabbit on #229: body lines may end in spaces or tabs (RFC 7468).
@@ -281,7 +281,34 @@ func TestErrorTailPrivateKeyCutBeforeItsEnd(t *testing.T) {
 	if got := errorTail(b, true); got != redact.Marker {
 		t.Errorf("tail %q", got)
 	}
-	if got := errorReason(b, true, 1); got != redact.Marker {
+	if got, _ := errorReason(b, true, 1); got != redact.Marker {
 		t.Errorf("reason %q", got)
+	}
+}
+
+func line(why string, _ bool) string { return why }
+
+// An agent's own line is said to be, and its exit code, which AgentBus words, is not.
+func TestErrorReasonSaysWhoseItIs(t *testing.T) {
+	for b, want := range map[string]bool{"Error: boom\n": true, "": false} {
+		if why, said := errorReason([]byte(b), false, 1); said != want {
+			t.Errorf("%q is the agent's: %v, want %v", why, said, want)
+		}
+	}
+}
+
+// The line our words replace is the tail's last, once, and the tail keeps its bounds.
+func TestTailWithKeepsTheLineWithinItsBounds(t *testing.T) {
+	for _, c := range [][3]string{{"", "why", "why"}, {"a\nb", "why", "a\nb\nwhy"}, {"a\nwhy\nb", "why", "a\nwhy\nb"}} {
+		if got := tailWith(c[0], c[1]); got != c[2] {
+			t.Errorf("tailWith(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
+		}
+	}
+	got := tailWith(strings.Repeat("x\n", ErrorTailLines), "why")
+	if n := len(strings.Split(got, "\n")); n > ErrorTailLines || !strings.HasSuffix(got, "\nwhy") {
+		t.Errorf("a full tail: %d lines, %q", n, got)
+	}
+	if got := tailWith(strings.Repeat("y", ErrorTailMax), "why"); len(got) > ErrorTailMax || !strings.HasSuffix(got, "why") {
+		t.Errorf("a long tail: %d bytes", len(got))
 	}
 }

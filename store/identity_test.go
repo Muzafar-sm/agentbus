@@ -188,3 +188,17 @@ func TestIdentityOfCallerThatNeverStarted(t *testing.T) {
 		})
 	}
 }
+
+// Every event of a turn names the cockpit sign-in its start names, beside the key: a
+// call control's relay stored too, which knows of neither, and none keeps a sender's own.
+func TestATurnsEventsNameItsSignIn(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	mustAppend(t, s, event.Event{ID: "started", Kind: event.TurnStarted, Session: "s", Turn: "t", AgentID: "a_w",
+		KeyID: "key_0123456789abcdef", KeyName: "held", SignIn: &event.SignInRef{ID: "si_0123456789abcdef"}})
+	for id, own := range map[string]*event.SignInRef{"relayed": nil, "claimed": {ID: "si_ffffffffffffffff"}} {
+		out := mustAppend(t, s, event.Event{ID: id, Kind: event.TurnCompleted, Session: "s", Turn: "t", SignIn: own})
+		if out.SignIn == nil || out.SignIn.ID != "si_0123456789abcdef" {
+			t.Errorf("%s: sign-in %+v, want the turn's", id, out.SignIn)
+		}
+	}
+}

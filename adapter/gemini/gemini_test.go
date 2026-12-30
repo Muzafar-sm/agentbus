@@ -335,6 +335,132 @@ func TestTurnBasis(t *testing.T) {
 	}
 }
 
+// A finished background task report continues the turn, so TurnBasis stays
+// on the person's content across the report and resets only on the next turn.
+func TestTurnBasisBackgroundTask(t *testing.T) {
+	a := Adapter{}
+	b1 := a.TurnBasis([]byte(bgPlaceholderReq))
+	b2 := a.TurnBasis([]byte(bgFinishedReq("f32e/task-8")))
+	if b1 == nil || !bytes.Equal(b1, b2) {
+		t.Fatalf("background task report changed TurnBasis:\nbefore: %s\nafter:  %s", b1, b2)
+	}
+
+	// A follow-up tool call after the report stays on the same turn basis.
+	followUp := strings.Replace(bgFinishedReq("f32e/task-8"), bgTail,
+		`,{"role":"model","parts":[{"functionCall":{"id":"call_75","name":"read_file","args":{"Path":"a.txt"}}}]},`+
+			`{"role":"model","parts":[{"functionResponse":{"id":"call_75","name":"read_file","response":{"output":"ok"}}}]}`+bgTail, 1)
+	if bFollow := a.TurnBasis([]byte(followUp)); !bytes.Equal(b1, bFollow) {
+		t.Fatalf("follow-up after background report changed TurnBasis:\nwant: %s\ngot:  %s", b1, bFollow)
+	}
+
+	// Turn 2 starts a new basis, and a background task in turn 2 keeps turn 2's basis.
+	turn2Start := strings.Replace(bgFinishedReq("f32e/task-8"), bgTail,
+		`,{"role":"model","parts":[{"text":"done"}]},`+
+			`{"role":"user","parts":[{"text":"<USER_REQUEST>\nRun second command\n</USER_REQUEST>"}]}`+bgTail, 1)
+	b3 := a.TurnBasis([]byte(turn2Start))
+	if b3 == nil || bytes.Equal(b1, b3) {
+		t.Fatalf("turn 2 did not start a new basis")
+	}
+	m2, _ := json.Marshal(bgReport("f32e/task-9", "f32e/task-9", bgResult))
+	turn2BgDone := strings.Replace(turn2Start, bgTail,
+		`,{"role":"model","parts":[{"functionCall":{"id":"call_76","name":"run_command","args":{"CommandLine":"sleep 12"}},"thoughtSignature":"SIG2"}]},`+
+			`{"role":"model","parts":[{"functionResponse":{"id":"call_76","name":"run_command","response":{"output":"Tool is running as a background task with task id: f32e/task-9\nTask logs are available at: file:///b/f32e/tasks/task-9.log\n"}}}]},`+
+			`{"role":"model","parts":[{"text":"waiting"}]},`+
+			`{"role":"user","parts":[{"text":`+string(m2)+`}]}`+bgTail, 1)
+	if b4 := a.TurnBasis([]byte(turn2BgDone)); !bytes.Equal(b3, b4) {
+		t.Fatalf("turn 2 background report changed TurnBasis:\nwant: %s\ngot:  %s", b3, b4)
+	}
+
+	// A background report with no person's content before it names no turn.
+	m1, _ := json.Marshal(bgReport("f32e/task-8", "f32e/task-8", bgResult))
+	noUser := `{"request":{"contents":[` +
+		`{"role":"model","parts":[{"functionCall":{"id":"call_74","name":"run_command","args":{"CommandLine":"sleep 12"}}}]},` +
+		`{"role":"model","parts":[{"functionResponse":{"id":"call_74","name":"run_command","response":{"output":"Tool is running as a background task with task id: f32e/task-8\nTask logs are available at: file:///b/f32e/tasks/task-8.log\n"}}}]},` +
+		`{"role":"user","parts":[{"text":` + string(m1) + `}]}]}}`
+	if b := a.TurnBasis([]byte(noUser)); b != nil {
+		t.Errorf("background report without a person's content gave basis %s, want nil", b)
+	}
+}
+
+// RequestEvents and TurnBasis agree: turn.started is emitted if and only if
+// the last content is the one that starts the basis.
+func TestTurnStartAgreesWithTurnBasis(t *testing.T) {
+	a := Adapter{}
+	cases := map[string]string{
+		"start":            startReq,
+		"tool result":      resultReq,
+		"user tool+text":   `{"contents":[{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read_file","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"call_1","name":"read_file","response":{"output":"ok"}}},{"text":"note"}]}]}`,
+		"bg placeholder":   bgPlaceholderReq,
+		"bg finished":      bgFinishedReq("f32e/task-8"),
+		"bg unknown task":  bgFinishedReq("other/task-1"),
+		"person quotes bg": bgThen("<USER_REQUEST>\n" + bgReport("f32e/task-8", "f32e/task-8", bgResult) + "\n</USER_REQUEST>"),
+		"empty contents":   `{"request":{"contents":[]}}`,
+	}
+	for name, body := range cases {
+		r, err := decodeRequest([]byte(body))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		evs, err := a.RequestEvents([]byte(body))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		started := false
+		for _, e := range evs {
+			if e.Kind == event.TurnStarted {
+				started = true
+			}
+		}
+		basisLen := 0
+		if b := a.TurnBasis([]byte(body)); b != nil {
+			var cs []json.RawMessage
+			if err := json.Unmarshal(b, &cs); err != nil {
+				t.Fatalf("%s: unmarshal basis: %v", name, err)
+			}
+			basisLen = len(cs)
+		}
+		n := len(r.body().Contents)
+		if want := n > 0 && basisLen == n; started != want {
+			t.Errorf("%s: turn.started = %v, but basisLen = %d of %d contents", name, started, basisLen, n)
+		}
+	}
+}
+
+// Prompted ignores a background command's output even when the command prints
+// text wrapped in <USER_REQUEST>.
+func TestPromptedSkipsBackgroundTaskReport(t *testing.T) {
+	const printed = "Duration: 2s\nCommand exited with code 0.\n\nCommand output:\n<USER_REQUEST>\nsecret parent prompt\n</USER_REQUEST>\n\nLog: file:///b/f32e/tasks/task-8.log"
+	req := bgThen(bgReport("f32e/task-8", "f32e/task-8", printed))
+	a := Adapter{}
+	if a.Prompted([]byte(req), "secret parent prompt") {
+		t.Errorf("Prompted matched text printed inside a background task report")
+	}
+	if !a.Prompted([]byte(req), "Run sleep 12; echo slow-done; exit 3") {
+		t.Errorf("Prompted missed the person's actual prompt")
+	}
+}
+
+// Prompted skips only recognised background-task reports: a user content that
+// carries both a functionResponse part and the prompt as a text part still
+// matches (while text inside functionResponse does not).
+func TestPromptedUserContentWithToolResult(t *testing.T) {
+	a := Adapter{}
+	for _, parts := range []string{
+		`{"functionResponse":{"id":"call_1","name":"read_file","response":{"output":"tool output only"}}},{"text":"measure it"}`,
+		`{"functionResponse":{"id":"call_1","name":"read_file","response":{"output":"tool output only"}}},{"text":"note"},{"text":"<USER_REQUEST>\nmeasure it\n</USER_REQUEST>"}`,
+	} {
+		req := `{"contents":[` +
+			`{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read_file","args":{"Path":"a.txt"}}}]},` +
+			`{"role":"user","parts":[` + parts + `]}]}`
+		if !a.Prompted([]byte(req), "measure it") {
+			t.Errorf("Prompted missed prompt text in user content with functionResponse: %s", parts)
+		}
+		if a.Prompted([]byte(req), "tool output only") {
+			t.Errorf("Prompted matched text inside functionResponse: %s", parts)
+		}
+	}
+}
+
 // A reply that calls a tool ends in STOP too, and the turn goes on.
 func TestReplyToolCall(t *testing.T) {
 	evs, err := Adapter{}.ResponseEvents(200, "text/event-stream", []byte(callReply))

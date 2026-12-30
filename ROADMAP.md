@@ -2,33 +2,29 @@
 
 The basic direction. Not a dated plan. Each issue sits in a milestone, so you can see what comes first.
 
-## Done: one developer, many agents (0.6.x, up to 0.6.15)
+## Done: one developer, many agents (up to 0.7.5)
 
 - **Any agent, any model.** Claude Code, Codex, Antigravity and OpenCode, and any model through OpenRouter.
 - **Agents work together.** One agent asks another, from any vendor, to answer, build or check its work.
-- **Each agent has a mode.** Direct works in your folder; Copy works in its own copy, and your code changes only when
-  you Apply; Sandbox is Copy with your permission rules on.
+- **Work in your folder, or away from it.** On a folder of yours, an agent's edits land there at once. With no folder it
+  works in a scratch of the session's own.
+- **Start with an agent and a prompt.** Archiving a session takes all it started with it.
 - **Talk to a busy agent.** A message reaches it while it works.
-- **See everything.** Every model call and what it cost, and a live map of who asked whom.
-- **API keys.** Scripts and tools reach AgentBus with keys of their own.
+- **See everything.** Every model call, a live map of who asked whom, and what each agent, key, session and turn cost.
+- **One permission system.** Each agent has its own key, and the key's lines say what it may do, with integrations too.
+- **GitHub without handing out your token.** AgentBus adds it to each call; no agent holds it.
+- **Ready-made agents and integrations,** each saying what it needs.
 
-## Now: a clearer record, a cleaner machine (0.6.16 and after)
+## Now: simpler, one release at a time
 
-- **What each agent spent,** per agent and per request.
-- **A finished turn leaves nothing running** on your machine.
-- **Fewer surprises inside the wall** for the tools an agent runs.
-- **Agents that run AgentBus:** a Direct agent can manage it as you can. Approvals stay yours.
-- **Agents that build a team:** an agent starts another agent in its own workspace, and hears back when the work
-  is done.
-- **Pick or make a folder** for a session, from the cockpit or the API.
-- **AgentBus under other tools:** another tool can drive your agents with its own key, and its own approval before
-  anything is applied.
-
-## Next: programs (0.7)
-
-Standing instructions that react to events: something happens (a new pull request, a message), agents do the work,
-an action goes out (a review, a reply). Checks, landings and choosing a model within a budget become programs, outside
-the core.
+- **0.7.6, tools and automations:** a tool is one action an agent can take, such as asking another agent, and you can add
+  your own. An automation runs several in order: on a timer, after an event or when asked.
+- **0.7.7, agents work without copies:** an agent that needs a place of its own works in an empty scratch and opens a
+  pull request. This took the place of Copy and Apply, which are gone.
+- **0.7.8, work runs anywhere:** agents in containers, each turn sent to a machine that has what it needs, and sessions
+  that move to another machine.
+- **0.7.9, folders by rule:** choose which folders each agent may read, write or not see at all.
+- **0.7.10, knowledge:** any agent can search a folder of markdown notes and add to it, by your rules.
 
 ## Then
 
@@ -44,7 +40,6 @@ code; **design first** means: post a short plan in the issue before writing code
 - **Usage reports:** use AgentBus on your own work and tell us what got in the way (see CONTRIBUTING.md).
 - **More model routes:** local OpenAI-compatible endpoints (Ollama, LM Studio), the OpenAI Chat Completions format.
 - **More harnesses:** the Gemini CLI, Muse Code.
-- **Roles:** start an agent from a role file, such as the ones in agency-agents.
 - **The first-run path:** clearer messages, the install script, the README.
 - **Prices that stay current:** where the built-in price table drifts from a public source.
 - **Testing:** the first ten minutes (UI and UX rough edges), and security holes.

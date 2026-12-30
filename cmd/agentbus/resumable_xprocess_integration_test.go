@@ -35,7 +35,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + upstream.URL})
 	x.setModelKey("openrouter", testORKey)
-	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
+	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	var ag struct {
 		ID string `json:"id"`
@@ -52,13 +52,10 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 			f = c
 		}
 	}
-	code, raw = x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "mode": "copy"})
 	var w struct {
 		Workspace string `json:"workspace"`
 	}
-	if code != http.StatusCreated || json.Unmarshal(raw, &w) != nil {
-		t.Fatalf("workspace: %d %s", code, raw)
-	}
+	w.Workspace = x.directWorkspace(f)
 	code, raw = x.post("/api/v0/sessions", map[string]any{"workspace": w.Workspace})
 	var s struct {
 		Session string `json:"session"`

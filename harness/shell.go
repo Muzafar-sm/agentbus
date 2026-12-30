@@ -4,8 +4,8 @@ import "os"
 
 // shell is no agent: a turn of it runs its prompt as one shell command line,
 // /bin/sh -c <prompt>, in the turn's folder, and makes no model call. It is
-// what run_command runs (plans/DESIGN_one_writer.md section 2): an asked turn
-// of it, in a fork of the asker's copy, whose result is the command's exit
+// what a command runs (POST /api/v0/turns with command, as the tool run_command
+// sends it): a turn where its caller works, whose result is the command's exit
 // code and the end of its output (Info.NoModel).
 //
 // Its flags are /bin/sh's own: -c, --, then the line, so a line that starts
@@ -13,12 +13,15 @@ import "os"
 // dash on 2026-11-28).
 type shell struct{}
 
+// Shell is the name of the harness a command runs on.
+const Shell = "shell"
+
 // ShellProgram is the program a shell turn starts.
 const ShellProgram = "/bin/sh"
 
 func (shell) Info() Info {
 	return Info{
-		Name:    "shell",
+		Name:    Shell,
 		Label:   "Shell",
 		Product: "a POSIX shell at " + ShellProgram,
 		Program: ShellProgram,
@@ -48,6 +51,5 @@ func (shell) Args(t Turn) []string { return []string{"-c", "--", t.Prompt} }
 // ResumeID: a shell turn has no session of its own to continue.
 func (shell) ResumeID(_ []byte, current string) string { return current }
 
-// Refuse: a shell turn is decided before it is made (its command rules, at
-// the call that asks for it), never by the gateway, which sees no call of it.
+// Refuse: nothing. Who may ask for a command is its key's to say.
 func (shell) Refuse(Turn) string { return "" }

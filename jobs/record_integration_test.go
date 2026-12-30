@@ -19,7 +19,7 @@ import (
 // so a batch sent again after one control took stores nothing twice.
 func TestRecordAfterTheAttemptEnded(t *testing.T) {
 	e := newOutcomeEnv(t)
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
 	j, base := e.take(t, queue.KindTurn)

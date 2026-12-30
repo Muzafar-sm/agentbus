@@ -16,7 +16,7 @@ import (
 func TestOpenerChoosesWhenItHears(t *testing.T) {
 	t.Parallel()
 	e, dir := askEnv(t)
-	p := e.firstTurn(t, gitRepo(t), "claude", "parent", true)
+	p := e.firstTurn(t, gitRepo(t), "claude", "parent")
 	ptok := tokenOf(t, dir, "parent")
 	open := func(body string) string {
 		t.Helper()
@@ -86,10 +86,10 @@ func TestAskerHearsASessionItDidNotOpen(t *testing.T) {
 	e, dir := askEnv(t)
 	// A Direct parent, so b can have a workspace of its own: a turn in the
 	// parent's would wait for the parent's turn to end.
-	p := e.firstTurn(t, gitRepo(t), "claude", "parent", false)
+	p := e.firstTurn(t, gitRepo(t), "claude", "parent")
 	ptok := tokenOf(t, dir, "parent")
 	ref, machine := e.folderRef(t, gitRepo(t))
-	other := e.makeWorkspace(t, ref, machine, true)
+	other := e.makeWorkspace(t, ref, machine, false)
 	open := func(tok, body string) string {
 		t.Helper()
 		code, out := as(t, e, tok, "POST", "/api/v0/sessions", body)
@@ -124,8 +124,8 @@ func TestAskerHearsASessionItDidNotOpen(t *testing.T) {
 		return got
 	}
 
-	// The parent opens b and asks there; b's turn opens c. c is in the
-	// parent's branch, and the parent asks into it twice.
+	// The parent opens b and asks there; b's turn opens c. c
+	// belongs to the parent's key, and the parent asks into it twice.
 	b := open(ptok, `{"workspace":"`+other+`"}`)
 	ask(ptok, b, "child")
 	ctok := tokenOf(t, dir, "child")

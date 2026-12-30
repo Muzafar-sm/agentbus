@@ -13,10 +13,9 @@
 # Every download is checked by its sha256 in the lock. Node.js is the
 # official build from nodejs.org, and only bin/node and LICENSE are taken,
 # unchanged. srt is npm ci of packaging/srt, run with the downloaded Node.js
-# of this machine, with no install scripts and no bin links. git is GitHub
-# Desktop's build (dugite-native): only the git program is taken, unchanged,
-# with git's COPYING. On Linux, ripgrep is its upstream static build, and
-# bwrap and socat are built static from source in the lock's Alpine image
+# of this machine, with no install scripts and no bin links. On Linux,
+# ripgrep is its upstream static build, and bwrap and socat are built static
+# from source in the lock's Alpine image
 # (tools/linux-tools.sh), one container per arch, so a Linux bundle needs
 # docker (an amd64 one on an arm64 machine runs emulated). Downloads are kept
 # in build/tools-cache (AGENTBUS_TOOLS_CACHE). It needs curl, tar, xz, go,
@@ -24,8 +23,8 @@
 #
 # It also gathers the corresponding source of the GPL and LGPL tools in the
 # bundles, for the release to publish beside them (.goreleaser.yaml):
-# build/tools-source/upstream/ holds git's, dugite-native's build scripts,
-# bubblewrap's and socat's source, each checked by its sha256 in the lock, and
+# build/tools-source/upstream/ holds bubblewrap's and socat's source, each
+# checked by its sha256 in the lock, and
 # build/tools-source/agentbus-tools-build.tar.gz holds our own scripts that
 # build the bundles (this one, linux-tools.sh, the lock and the licence texts
 # kept in wall/licenses). None of the tools carries a patch of ours.
@@ -76,7 +75,6 @@ lockline() {
 }
 bundle=$(lockline bundle)
 node_version=$(lockline node)
-git_version=$(lockline git)
 
 # node_name is nodejs.org's folder name for platform $1.
 node_name() {
@@ -124,20 +122,6 @@ fetch_node() {
 	fetch "$(node_name "$1").tar.gz" "https://nodejs.org/dist/v$node_version/$(node_name "$1").tar.gz"
 }
 
-# fetch_git fetches platform $1's git build: the lock's dugite-native source
-# for it, from the release v<git>.
-fetch_git() {
-	case $1 in
-	darwin_arm64) d=macOS-arm64 ;;
-	darwin_amd64) d=macOS-x64 ;;
-	linux_arm64) d=ubuntu-arm64 ;;
-	linux_amd64) d=ubuntu-x64 ;;
-	esac
-	f=$(awk -v v="$git_version" -v d="$d" '$1 == "source" && index($2, "dugite-native-v" v "-") == 1 && $2 ~ ("-" d "\\.tar\\.gz$") { print $2 }' "$lock")
-	[ -n "$f" ] || fail "no dugite-native source for $1 in $lock"
-	fetch "$f" "https://github.com/desktop/dugite-native/releases/download/v$git_version/$f"
-}
-
 # linux_tools puts platform $1's ripgrep, bwrap and socat, each with its
 # licence, in the bundle at $2.
 linux_tools() {
@@ -182,14 +166,12 @@ publish_source() {
 	src="$root/build/tools-source"
 	rm -rf "$src"
 	mkdir -p "$src/upstream"
-	cp "$(fetch "git-$git_version.tar.xz" "https://mirrors.edge.kernel.org/pub/software/scm/git/git-$git_version.tar.xz")" "$src/upstream/"
-	cp "$(fetch "dugite-native-v$git_version-build-scripts.tar.gz" "https://github.com/desktop/dugite-native/archive/refs/tags/v$git_version.tar.gz")" "$src/upstream/"
 	bwrap=$(lockline bwrap)
 	socat=$(lockline socat)
 	cp "$(fetch "bubblewrap-$bwrap.tar.xz" "https://github.com/containers/bubblewrap/releases/download/v$bwrap/bubblewrap-$bwrap.tar.xz")" "$src/upstream/"
 	cp "$(fetch "socat-$socat.tar.gz" "http://www.dest-unreach.org/socat/download/socat-$socat.tar.gz")" "$src/upstream/"
 	tar -czf "$src/agentbus-tools-build.tar.gz" -C "$root" tools/pack-tools.sh tools/linux-tools.sh wall/tools.lock wall/licenses
-	echo "pack-tools: source of git, bubblewrap and socat, and our build scripts, in $src"
+	echo "pack-tools: source of bubblewrap and socat, and our build scripts, in $src"
 }
 
 umask 022
@@ -217,21 +199,15 @@ cp "$root/packaging/srt/package.json" "$root/packaging/srt/package-lock.json" "$
 
 publish_source
 
-copying=$(fetch "git-COPYING-v$git_version" "https://raw.githubusercontent.com/git/git/v$git_version/COPYING")
-
 for p in $platforms; do
 	d="$out/$p/agentbus-tools/$bundle"
 	rm -rf "$out/$p"
-	mkdir -p "$d/node/bin" "$d/git/libexec/git-core" "$tmp/$p/git"
+	mkdir -p "$d/node/bin" "$tmp/$p"
 	name=$(node_name "$p")
 	tar -xzf "$(fetch_node "$p")" -C "$tmp/$p" "$name/bin/node" "$name/LICENSE"
 	cp "$tmp/$p/$name/bin/node" "$d/node/bin/node"
 	cp "$tmp/$p/$name/LICENSE" "$d/node/LICENSE"
 	cp -R "$tmp/srt" "$d/srt"
-	tar -xzf "$(fetch_git "$p")" -C "$tmp/$p/git" ./libexec/git-core/git
-	cp "$tmp/$p/git/libexec/git-core/git" "$d/git/libexec/git-core/git"
-	chmod 755 "$d/git/libexec/git-core/git"
-	cp "$copying" "$d/git/COPYING"
 	case $p in linux_*) linux_tools "$p" "$d" ;; esac
 	# A file beside the bundle's folder: goreleaser takes the files' longest
 	# common folder off their paths, and without it that would be the

@@ -1,6 +1,8 @@
 package run
 
-import "testing"
+import (
+	"testing"
+)
 
 // A turn's address (harness.URLEnv) is never plain http to a host off this
 // machine: the turn's key goes with every call to it (review P2 8,

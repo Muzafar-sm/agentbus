@@ -33,7 +33,7 @@ func TestFolderJob(t *testing.T) {
 	if got := takes(t, q, connA); got != "" {
 		t.Fatalf("a turn place took the folder job %s", got)
 	}
-	taken, _, ok, _, err := q.Take(connA.ID, lease, LaneFolders)
+	taken, _, ok, err := q.Take(connA.ID, lease, LaneFolders)
 	if err != nil || !ok || taken.ID != j.ID || taken.Spec.Folder != "/home/me/code" {
 		t.Fatalf("the named connector took %+v %v %v", taken.Spec, ok, err)
 	}
@@ -63,7 +63,7 @@ func TestFolderJob(t *testing.T) {
 
 	// A connector not seen within RunnerFresh is not listed.
 	clk.add(RunnerFresh + time.Second)
-	if _, _, _, _, err := q.Take(connB.ID, lease, LaneFolders); err != nil {
+	if _, _, _, err := q.Take(connB.ID, lease, LaneFolders); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := q.Machines(DefaultTeam); len(got) != 1 || got[0].ID != conB {
@@ -76,7 +76,7 @@ func TestFolderJob(t *testing.T) {
 func TestFolderPathNeverStored(t *testing.T) {
 	dir := t.TempDir()
 	clk := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(filepath.Join(dir, "jobs.db"), clk.now, "own_0123456789abcdef")
+	q, err := openRooted(filepath.Join(dir, "jobs.db"), clk.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestFolderPathNeverStored(t *testing.T) {
 	conn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	const path = "/home/me/very-private-folder-name"
 	lost, _, _ := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: conA, Paths: []string{path}})
-	if j, _, ok, _, _ := q.Take(conn.ID, lease, LaneFolders); !ok || j.Spec.Folder != path {
+	if j, _, ok, _ := q.Take(conn.ID, lease, LaneFolders); !ok || j.Spec.Folder != path {
 		t.Fatalf("take: %+v %v", j.Spec, ok)
 	}
 	waiting, _, _ := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: conB, Paths: []string{path + "-2"}})
@@ -109,7 +109,7 @@ func TestFolderPathNeverStored(t *testing.T) {
 			t.Errorf("job %s did not end: %+v", id, got)
 		}
 	}
-	if _, _, ok, _, _ := q.Take(conn.ID, lease, LaneFolders); ok {
+	if _, _, ok, _ := q.Take(conn.ID, lease, LaneFolders); ok {
 		t.Fatal("an ended folder job was taken again")
 	}
 	// Nor is either path still in memory: one went with its take, the other
@@ -146,7 +146,7 @@ func TestFolderJobPaths(t *testing.T) {
 	if _, _, err := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: conA}); !errors.Is(err, ErrTypedCount) {
 		t.Fatalf("no path: %v", err)
 	}
-	taken, _, ok, _, err := q.Take(conn.ID, lease, LaneFolders)
+	taken, _, ok, err := q.Take(conn.ID, lease, LaneFolders)
 	if err != nil || !ok || taken.ID != j.ID || taken.Spec.Folder != "" || strings.Join(taken.Spec.TypedFolders, ",") != "/src/a,~/b" {
 		t.Fatalf("take: %+v %v %v", taken.Spec, ok, err)
 	}
@@ -154,7 +154,7 @@ func TestFolderJobPaths(t *testing.T) {
 	if _, err := q.Sweep(); err != nil {
 		t.Fatal(err)
 	}
-	if again, _, ok, _, _ := q.Take(conn.ID, lease, LaneFolders); ok && (again.Spec.Folder != "" || len(again.Spec.TypedFolders) != 0) {
+	if again, _, ok, _ := q.Take(conn.ID, lease, LaneFolders); ok && (again.Spec.Folder != "" || len(again.Spec.TypedFolders) != 0) {
 		t.Fatalf("taken again with its paths: %+v", again.Spec)
 	}
 }

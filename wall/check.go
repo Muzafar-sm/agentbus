@@ -40,9 +40,10 @@ type Protected struct {
 // rule names, by real paths:
 //
 //   - Every allowed write is the turn's own (p.Turn), a state path of
-//     p.State as the wall puts it in (rootedPaths: none with a link below
-//     its folder), or the machine's own
-//     (machineWrites). Nothing else is on the list.
+//     p.State (none with a link below its folder), or the machine's own
+//     (machineWrites). Nothing else is on the list. Each is asked of the
+//     path itself, as it is now, never of a second listing of the files a
+//     pattern matches (allowedWrite).
 //   - The turn's own folders are never the home or a folder above it, but
 //     for a session's home in Ours: the person's home is never a turn's.
 //   - srt's own writes (srtOwnWrites: /tmp/claude, ~/.npm/_logs,
@@ -98,11 +99,9 @@ func Check(settings []byte, p Protected) error {
 		}
 		named[rt] = true
 	}
-	for _, s := range rootedPaths(append(append([]Rooted{}, p.State...), machineWrites()...)) {
-		named[s] = true
-	}
+	state := append(append([]Rooted{}, p.State...), machineWrites()...)
 	for _, a := range allow {
-		if !named[a] {
+		if !named[a] && !allowedWrite(a, state) {
 			return ErrUnprotected
 		}
 	}

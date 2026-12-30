@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +11,8 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/staysup/agentbus/tokenshape"
 )
 
 // shortHome is a data folder whose socket path fits every system's limit:
@@ -205,7 +206,7 @@ func TestOpenSocketRefusesAnotherUser(t *testing.T) {
 }
 
 // A caller of the person's own uid that cannot read the data folder -- a
-// Copy or Sandbox turn, whose wall hides the folder but on macOS cannot shut
+// Copy turn, whose wall hides the folder but on macOS cannot shut
 // one Unix path (srt 0.0.83: no network filter is (allow network*)) -- gets
 // no code: POST /code needs the proof from the data folder (found
 // 2026-12-09, a real wall on macOS). The proof is 0600, new at each start,

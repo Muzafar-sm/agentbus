@@ -6,7 +6,7 @@ labels: usage report
 
 ## What you ran
 
-The project, the agents and models, the mode (Direct, Copy or Sandbox), and for how long.
+The project, the agents and models, where they worked (a folder of yours, or no folder), and for how long.
 
 ## What worked
 

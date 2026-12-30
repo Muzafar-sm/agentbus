@@ -59,7 +59,7 @@ func TestFolderBrowseActions(t *testing.T) {
 	}
 	end := func(id string, args []string, f queue.Finish) {
 		t.Helper()
-		j, a, ok, _, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
+		j, a, ok, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
 		if err != nil || !ok || j.ID != id || !slices.Equal(j.Spec.FolderArgs, args) {
 			t.Fatalf("take: %+v %v %v, want %s with %q", j.Spec, ok, err, id, args)
 		}
@@ -142,7 +142,7 @@ func TestFolderBrowseActions(t *testing.T) {
 			t.Errorf("POST %s: %d %s", body, code, raw)
 		}
 	}
-	if j, _, ok, _, _ := e.q.Take(e.reporter, time.Minute, queue.LaneFolders); ok {
+	if j, _, ok, _ := e.q.Take(e.reporter, time.Minute, queue.LaneFolders); ok {
 		t.Fatalf("a refused body queued %+v", j.Spec)
 	}
 	// A machine not online is said at once.

@@ -746,7 +746,7 @@ var defaultHTTP = sync.OnceValue(func() *atomic.Int32 {
 // outside code put in http.DefaultTransport's TLSNextProto before its first
 // use, as an init in a program can. A Clone of the default transport would
 // carry it (Go 1.27.5 copies TLSNextProto unless Go filled it itself); a
-// Sender sets up HTTP/2 itself. No other test of this package sends HTTP/2
+// Sender offers no h2. No other test of this package sends HTTP/2
 // through the default transport.
 var defaultNextProto atomic.Int32
 
@@ -788,7 +788,7 @@ func TestSenderTakesNothingOfTheDefaultTransport(t *testing.T) {
 		t.Fatalf("a protocol registered on http.DefaultTransport saw %d keyed calls", got)
 	}
 
-	// A vendor that speaks HTTP/2, which every Sender offers.
+	// A vendor that would rather speak HTTP/2: a Sender offers it HTTP/1.1 only.
 	vendor := httptest.NewUnstartedServer(ok)
 	vendor.EnableHTTP2 = true
 	vendor.StartTLS()
@@ -804,8 +804,8 @@ func TestSenderTakesNothingOfTheDefaultTransport(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.ProtoMajor != 2 {
-		t.Fatalf("the call went %s, not HTTP/2: the test checks nothing", resp.Proto)
+	if resp.ProtoMajor != 1 {
+		t.Fatalf("the call went %s, not HTTP/1.1", resp.Proto)
 	}
 }
 
@@ -1116,5 +1116,77 @@ func TestUseSaysWhetherItSent(t *testing.T) {
 	err = f.Use(n, Call{Req: post(t, "http://"+host+"/x"), Host: host, Via: v.via, Reply: &resp})
 	if err == nil || errors.Is(err, ErrNotSent) {
 		t.Fatalf("a dropped connection: %v, want the round trip's own error", err)
+	}
+}
+
+// waitingBody is a call's body that sends a little and then waits, until it
+// is closed.
+type waitingBody struct {
+	sent   bool
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (b *waitingBody) Read(p []byte) (int, error) {
+	if !b.sent {
+		b.sent = true
+		return copy(p, "PACK"), nil
+	}
+	<-b.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (b *waitingBody) Close() error {
+	b.once.Do(func() { close(b.closed) })
+	return nil
+}
+
+// A call of an OwnConn Sender ends once its vendor has gone, though its body
+// waits: straight to the vendor, and through a proxy, whose own TLS lies
+// under the vendor's (Codex, third round on the git pass-through).
+func TestOwnConnEndsAWaitingBody(t *testing.T) {
+	vendor := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadFull(r.Body, make([]byte, 4)); err != nil {
+			t.Error(err)
+		}
+		panic(http.ErrAbortHandler)
+	}))
+	t.Cleanup(vendor.Close)
+	tunnel := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up, err := net.Dial("tcp", r.Host)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer up.Close()
+		w.WriteHeader(http.StatusOK)
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		go func() { _, _ = io.Copy(up, rw) }()
+		_, _ = io.Copy(conn, up)
+	})
+	plain, secure := httptest.NewServer(tunnel), httptest.NewTLSServer(tunnel)
+	t.Cleanup(plain.Close)
+	t.Cleanup(secure.Close)
+	for name, proxy := range map[string]string{"straight": "", "http proxy": plain.URL, "https proxy": secure.URL} {
+		t.Run(name, func(t *testing.T) {
+			via := NewSender(SenderOptions{OwnConn: true, RootsPEM: rootsOf(vendor)})
+			via.t.Proxy = nil
+			if proxy != "" {
+				u, _ := url.Parse(proxy)
+				via.t.Proxy = http.ProxyURL(u)
+			}
+			r, _ := http.NewRequest("POST", vendor.URL+"/x", &waitingBody{closed: make(chan struct{})})
+			r.ContentLength = 1 << 20
+			resp, err := via.t.RoundTrip(closesBody(r))
+			if err == nil {
+				resp.Body.Close()
+				t.Fatal("a vendor that went away gave an answer")
+			}
+		})
 	}
 }

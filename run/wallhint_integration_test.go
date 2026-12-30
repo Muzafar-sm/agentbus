@@ -72,12 +72,12 @@ func walledTurnNote(t *testing.T, h string, copy bool) {
 		t.Fatal(err)
 	}
 	t.Cleanup(e.StopAll)
-	folder, temp := realTemp(t), realTemp(t)
-	turn, err := e.Start(Request{Harness: h, Folder: folder, Copy: copy, Temp: temp, Prompt: "hi"})
+	folder := realTemp(t)
+	turn, err := e.Start(Request{Harness: h, Folder: folder, Boxed: copy, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("copy %v: Start: %v", copy, err)
 	}
-	note := e.WallNote(turn.Session, turn.ID)
+	note := e.WallNote(turn.Session, turn.ID, nil)
 	if !copy {
 		if note != "" {
 			t.Errorf("a Direct turn has a note: %q", note)
@@ -96,7 +96,7 @@ func walledTurnNote(t *testing.T, h string, copy bool) {
 			t.Errorf("the general note does not hold %q:\n%s", want, note)
 		}
 	}
-	if e.WallNote(turn.Session, "t_0000000000000000") != "" || e.WallNote("other", turn.ID) != "" {
+	if e.WallNote(turn.Session, "t_0000000000000000", nil) != "" || e.WallNote("other", turn.ID, nil) != "" {
 		t.Error("another turn's note is this turn's")
 	}
 	mu.Lock()
@@ -104,19 +104,19 @@ func walledTurnNote(t *testing.T, h string, copy bool) {
 	mu.Unlock()
 	want := "Refused by this turn's wall: writing /private/tmp/gate.95226. To keep temporary files, use $TMPDIR (" + tmp + "/).\n" +
 		"Don't try another path or tool to get around it; the wall refuses the same."
-	if got := e.WallNote(turn.Session, turn.ID); got != want {
+	if got := e.WallNote(turn.Session, turn.ID, nil); got != want {
 		t.Errorf("a refused /tmp write:\n got %q\nwant %q", got, want)
 	}
 	mu.Lock()
 	report = append(report, WallRefusal{Path: "/Users/me/project/a.txt", Operation: "file-write-create", Process: "touch"})
 	mu.Unlock()
-	if got := e.WallNote(turn.Session, turn.ID); !strings.HasPrefix(got, "Refused by this turn's wall: writing /Users/me/project/a.txt. This turn may write only in: "+folder+", ") ||
+	if got := e.WallNote(turn.Session, turn.ID, nil); !strings.HasPrefix(got, "Refused by this turn's wall: writing /Users/me/project/a.txt. This turn may write only in: "+folder+", ") ||
 		!strings.Contains(got, ", /state/of/a/cli.\n") {
 		t.Errorf("a refused write outside the copy: %q", got)
 	}
 	e.Stop(turn.ID)
 	turn.Ended()
-	if n := e.WallNote(turn.Session, turn.ID); n != "" {
+	if n := e.WallNote(turn.Session, turn.ID, nil); n != "" {
 		t.Errorf("the note outlived its turn: %q", n)
 	}
 }

@@ -206,7 +206,7 @@ func TestOutboxLeavesOnlyOnControlsAnswer(t *testing.T) {
 	}
 
 	// Control refuses the batch: its answer, so the attempt leaves.
-	refusing := w.runner(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadRequest) }), nil)
+	refusing := w.runner(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { markControl(w); w.WriteHeader(http.StatusBadRequest) }), nil)
 	refusing.drainOutbox(context.Background())
 	if n := w.entries(t); n != 0 {
 		t.Fatalf("%d attempts in the outbox after control refused the record, want 0", n)
@@ -259,7 +259,8 @@ func (w *outboxWorld) stopped(t *testing.T) {
 func TestOutboxGivesUpAfterRepeated5xx(t *testing.T) {
 	w := newOutboxWorld(t)
 	w.stopped(t)
-	failing := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+	// Control's own failure: a 500 with its error body (await.go).
+	failing := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { controlFails(w, http.StatusInternalServerError) })
 	for pass := 1; pass <= recordTries; pass++ {
 		// A runner of its own each pass: the count is the entry's, on disk.
 		w.runner(t, failing, nil).drainOutbox(context.Background())

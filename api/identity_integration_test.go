@@ -5,47 +5,33 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
 func TestPersonAskAndReviewEventIdentity(t *testing.T) {
 	t.Parallel()
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\", \"review_turn\"]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), "settings.db"), nil)
+	e, dir := askEnv(t)
+	var err error
+	e.api.cfg.Agents, err = agents.Open(e.q, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
-	e.api.cfg.Agents, err = agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(e.store.Owner())}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Saved in Copy mode before Copy was retired; their asks open in the
+	// root's copy, which exists (copyWorkspace).
 	save := func(name, harness string) string {
 		t.Helper()
-		code, raw := as(t, e, token, "POST", "/api/v0/agents", fmt.Sprintf(`{"name":%q,"harness":%q,"access":"subscription","mode":"copy"}`, name, harness))
-		var a struct{ ID string }
-		if code != 201 || json.Unmarshal([]byte(raw), &a) != nil || a.ID == "" {
-			t.Fatalf("save agent: %d %s", code, raw)
-		}
-		return a.ID
+		return string(saveWorker(t, e, fmt.Sprintf(`{"name":%q,"harness":%q,"access":"subscription","mode":"direct"}`, name, harness)).ID)
 	}
 	caller, worker, reviewer := save("caller", "claude"), save("worker", "claude"), save("reviewer", "codex")
-	root := e.firstTurn(t, t.TempDir(), caller, "root", true)
+	root := e.firstTurn(t, t.TempDir(), caller, "root")
 	tok := tokenOf(t, dir, "root")
 	asked, askedSession := callAskAgent(t, e, tok, fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ask_agent","arguments":{"agent":%q,"prompt":"quick"}}}`, worker))
-	review, reviewSession := callAskAgent(t, e, tok, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"review_turn","arguments":{"agent":%q,"turn":%q}}}`, reviewer, root.Turn))
+	review, reviewSession := callAskAgent(t, e, tok, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ask_agent","arguments":{"agent":%q,"prompt":"Review PR #1 at commit abc"}}}`, reviewer))
 	release(dir, "root")
 	for _, turn := range []string{root.Turn, asked, review} {
 		waitEnded(t, e, turn)

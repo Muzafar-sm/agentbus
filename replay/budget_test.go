@@ -52,6 +52,7 @@ func turnPrompt(n int) string { return fmt.Sprintf("Turn %d: remember the number
 type played struct {
 	first, loop []json.RawMessage
 	events      []event.Event
+	changed     *event.ReplayChanged // what the first request says was left out
 	// fitted is the size of the history the turn started with, by the
 	// budget's own count: what fit returned, the one thing it guarantees.
 	fitted int
@@ -90,18 +91,18 @@ func (s session) runSrc(t *testing.T, n, budget int) ([]played, *fakeSource) {
 		}
 		loop := s.loop(i, p)
 		if i > 1 {
-			rw := r.Rewrite("s", id, []byte(s.first(i, p)))
+			rw := r.Rewrite("s", id, []byte(s.first(i, p)), allBetas)
 			if rw.Body == nil || rw.Refuse != nil {
 				t.Fatalf("%s %s: first request not spliced: %+v", s.name, id, rw.Events)
 			}
 			out[i].first = mustElements(t, field(rw.Body, s.key))
-			out[i].events = rw.Events
+			out[i].events, out[i].changed = rw.Events, rw.Changed
 			r.mu.Lock()
 			for _, m := range r.fits[[2]string{"s", id}].messages {
 				out[i].fitted += approxTokens(m)
 			}
 			r.mu.Unlock()
-			rw2 := r.Rewrite("s", id, []byte(loop))
+			rw2 := r.Rewrite("s", id, []byte(loop), allBetas)
 			if rw2.Body == nil || rw2.Refuse != nil || len(rw2.Events) != 0 {
 				t.Fatalf("%s %s: loop request: %+v", s.name, id, rw2.Events)
 			}

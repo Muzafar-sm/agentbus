@@ -20,7 +20,9 @@ package toolreg
 
 import (
 	"errors"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,7 +35,9 @@ const WhereControl = "control"
 
 // What a tool's run is.
 //
-//   - api: one call on the AgentBus API, run on control.
+//   - api: one call on the AgentBus API, run on control. A tool package's
+//     (From is set) writes its path and its body out, with references to the
+//     inputs (Fields, fill.go).
 //
 //   - app: an Arazzo workflow, several API operations in order, outputs passed
 //     forward (B15). An api tool is the one-step case; an app is the many-step
@@ -42,7 +46,8 @@ const WhereControl = "control"
 //   - call: one call on the AgentBus API that the call itself names: its
 //     method, its path and its body are inputs (CallInputs), so one tool
 //     reaches every route the caller's own token may (call_api, 0.6.12).
-//     The run holds no other field.
+//     The run may fix the method, as read_api fixes GET: the call then names
+//     its path only. It holds no other field.
 //
 //   - integration: one tool of an integration's MCP server, called by
 //     control with the integration's secret (package integration). The run
@@ -61,6 +66,9 @@ const (
 // under /api/v0/ and an optional JSON body. Its inputs schema must have each
 // as a property.
 var CallInputs = []string{"method", "path", "body"}
+
+// ReadInputs are the inputs of a call tool whose run fixes the method GET.
+var ReadInputs = []string{"path"}
 
 // MaxSteps bounds how many steps an app's workflow may have.
 const MaxSteps = 32
@@ -87,16 +95,25 @@ type Tool struct {
 	Where string `json:"where" doc:"Where the call runs: control."`
 	// Run is what the call runs.
 	Run Run `json:"run" doc:"What the call runs."`
+	// From is the tool package it was made from. Such a tool is for turns
+	// only, as an app is.
+	From *ToolFrom `json:"from,omitempty" doc:"The tool package it was made from. Absent for any other tool."`
+}
+
+// ToolFrom is the package a tool was made from.
+type ToolFrom struct {
+	Package string `json:"package" doc:"The tool package's name, as GET /api/v0/packages?kind=tool lists it."`
+	Version int    `json:"version" doc:"The version of the package it was made from."`
 }
 
 // Run is what a tool call runs. For an api tool it is one HTTP request on the
 // AgentBus API, built from these fields and the call's arguments.
 type Run struct {
 	// Kind is api.
-	Kind string `json:"kind" doc:"api: a call on the AgentBus API. app: several calls in order (app). call: one call whose method, path and body are the call's own inputs. integration: one tool of an integration's server (integration and tool), made from the integrations control keeps; never added through POST /api/v0/tools."`
+	Kind string `json:"kind" doc:"api: a call on the AgentBus API. app: several calls in order. call: one call whose method, path and body are the call's own inputs. integration: one tool of an integration's server (integration and tool), made from the integrations control keeps; never added through POST /api/v0/tools."`
 	// Method and Path are the API request the call makes. Path may hold {id}.
-	Method string `json:"method" doc:"The API method, such as GET or POST."`
-	Path   string `json:"path" doc:"The API path, such as /api/v0/turns/{id}/diff. {id} is filled from id_input."`
+	Method string `json:"method" doc:"The API method, such as GET or POST. For call: GET for a tool that only reads, else empty."`
+	Path   string `json:"path" doc:"The API path, such as /api/v0/turns/{id}/tools. {id} is filled from id_input."`
 	// IDInput is the input that fills {id} in Path; "" when Path has none.
 	IDInput string `json:"id_input,omitempty" doc:"The input whose value fills {id} in path; absent when the path has no {id}."`
 	// OwnSession makes IDInput optional: absent, {id} is the caller's own
@@ -109,17 +126,20 @@ type Run struct {
 	// id and not in Query. False sends no body, as a GET or a bodyless POST
 	// does.
 	Body bool `json:"body,omitempty" doc:"Whether the request carries a JSON body of the inputs that are not the id and not in query."`
+	// Fields is the body a package's call sends, whole, with {inputs.<name>}
+	// where an input goes. Path may hold the same.
+	Fields map[string]any `json:"fields,omitempty" doc:"For a tool made from a package (from): the JSON body its call sends, with {inputs.<name>} where an input goes, as path may hold too. A reference that stands alone keeps the input's type, and an absent optional input leaves its field out."`
 	// App is the workflow an app runs; present only when Kind is app. Its
 	// shape is one Arazzo workflow over AgentBus's own openapi.json.
-	App *App `json:"app,omitempty" doc:"The workflow an app runs: an Arazzo workflow over the AgentBus API. Present only when kind is app."`
+	App *App `json:"app,omitempty" doc:"The steps of a tool of kind app: an Arazzo workflow over the AgentBus API. Present only when kind is app."`
 	// Integration and Tool name an integration tool's integration and its
 	// tool at the server; present only when Kind is integration.
 	Integration string `json:"integration,omitempty" doc:"The integration whose server the call goes to. Present only when kind is integration."`
 	Tool        string `json:"tool,omitempty" doc:"The tool's name at the integration's server. Present only when kind is integration."`
 	// IntegrationKind is what the tool does, from its package: tool:read,
-	// tool:send or tool:delete. A fact for the record and MCP's hints, never
-	// a grant: the rules decide a call by the tool's name.
-	IntegrationKind string `json:"integration_kind,omitempty" doc:"What the tool does, from the integration's package: tool:read, tool:send or tool:delete. Present only when kind is integration. The rules still decide each call by the tool's name."`
+	// tool:write, tool:send or tool:delete. The caller's key decides at its
+	// level whether the tool is listed (integration.Level).
+	IntegrationKind string `json:"integration_kind,omitempty" doc:"What the tool does, from the integration's package: tool:read, tool:write, tool:send or tool:delete. Present only when kind is integration. The caller's key decides at that level, read, write, send or delete: use on Integration::<integration>."`
 }
 
 // App is one Arazzo workflow: ordered steps over AgentBus API operations, each
@@ -128,10 +148,10 @@ type Run struct {
 // step names an operation by its operationId alone.
 type App struct {
 	// Steps run in order. A failed step stops the app.
-	Steps []Step `json:"steps" doc:"The workflow's steps, run in order. A step that fails stops the app."`
+	Steps []Step `json:"steps" doc:"The workflow's steps, run in order. A step that fails stops the tool."`
 	// Outputs are the app's own result, each an expression reading a step
 	// output ($steps.<id>.outputs.<name>).
-	Outputs map[string]string `json:"outputs,omitempty" doc:"The app's result: each value reads a step output, $steps.<id>.outputs.<name>."`
+	Outputs map[string]string `json:"outputs,omitempty" doc:"The tool's result: each value reads a step output, $steps.<id>.outputs.<name>."`
 }
 
 // Step is one step of a workflow: an API operation named by its operationId,
@@ -206,6 +226,12 @@ func Check(t *Tool) string {
 	case !objectSchema(t.Inputs):
 		return "inputs must be a JSON Schema object: type object, with properties that are each a schema object, and required a list of its property names"
 	}
+	if t.From != nil && t.Run.Kind != RunAPI {
+		return "a tool package makes one call: its run kind is api"
+	}
+	if t.From == nil && (t.Run.Fields != nil || strings.Contains(t.Run.Path, "{inputs.")) {
+		return "run fields and {inputs.<name>} are a tool package's: add one with from"
+	}
 	var why string
 	switch t.Run.Kind {
 	case RunAPI:
@@ -233,7 +259,7 @@ func Check(t *Tool) string {
 func checkAPIRun(t *Tool) string {
 	switch {
 	case t.Run.App != nil:
-		return "an api tool has no app; set run.app only when kind is app"
+		return "a tool of kind api has no run.app; set it only when kind is app"
 	case t.Run.Integration != "" || t.Run.Tool != "" || t.Run.IntegrationKind != "":
 		return "only an integration tool names an integration"
 	case !methods[t.Run.Method]:
@@ -246,6 +272,12 @@ func checkAPIRun(t *Tool) string {
 	// Every input the run references must be a property, so a call can supply
 	// it and the serving path accepts it: the id and the query inputs.
 	props, _ := t.Inputs["properties"].(map[string]any)
+	if t.From != nil {
+		if t.Run.IDInput != "" || t.Run.OwnSession || len(t.Run.Query) > 0 || t.Run.Body != (t.Run.Fields != nil) {
+			return "a package's call has a method, a path and fields only"
+		}
+		return ""
+	}
 	if t.Run.IDInput != "" {
 		if _, ok := props[t.Run.IDInput]; !ok {
 			return "run id_input must be one of the inputs (a property of inputs)"
@@ -272,14 +304,23 @@ func checkIntegrationRun(t *Tool) string {
 	return ""
 }
 
-// checkCallRun validates a call tool's run: it holds no other field, and its
-// inputs are the method, the path and the body (CallInputs).
+// checkCallRun validates a call tool's run: it holds no other field but the
+// method GET, for a tool that only reads, and its inputs are the method, the
+// path and the body (CallInputs), or the path alone (ReadInputs).
 func checkCallRun(t *Tool) string {
 	r := t.Run
-	if r.Method != "" || r.Path != "" || r.IDInput != "" || r.OwnSession || len(r.Query) > 0 || r.Body || r.App != nil || r.Integration != "" || r.Tool != "" || r.IntegrationKind != "" {
-		return "a call tool's run is its kind only: the call names its method, path and body as inputs"
+	if r.Method != "" && r.Method != "GET" || r.Path != "" || r.IDInput != "" || r.OwnSession || len(r.Query) > 0 || r.Body || r.App != nil || r.Integration != "" || r.Tool != "" || r.IntegrationKind != "" {
+		return "a call tool's run is its kind only, or its kind and method GET: the call names the rest as inputs"
 	}
 	props, _ := t.Inputs["properties"].(map[string]any)
+	if r.Method != "" {
+		for _, in := range CallInputs {
+			if _, ok := props[in]; ok != slices.Contains(ReadInputs, in) {
+				return "the inputs of a call tool that only reads must have path, and no method or body"
+			}
+		}
+		return ""
+	}
 	for _, in := range CallInputs {
 		if _, ok := props[in]; !ok {
 			return "a call tool's inputs must have method, path and body"
@@ -297,11 +338,11 @@ func checkAppRun(t *Tool) string {
 	r := t.Run
 	switch {
 	case r.Method != "" || r.Path != "" || r.IDInput != "" || r.OwnSession || len(r.Query) > 0 || r.Body || r.Integration != "" || r.Tool != "" || r.IntegrationKind != "":
-		return "an app's run uses app, not the api fields (method, path, id_input, own_session, query, body)"
+		return "a tool of kind app uses run.app, not the api fields (method, path, id_input, own_session, query, body)"
 	case r.App == nil || len(r.App.Steps) == 0:
-		return "an app's run needs app.steps: at least one step"
+		return "a tool of kind app needs run.app.steps: at least one step"
 	case len(r.App.Steps) > MaxSteps:
-		return "an app has too many steps"
+		return "a tool has too many steps"
 	}
 	props, _ := t.Inputs["properties"].(map[string]any)
 	seen := map[string]bool{}            // step ids declared so far
@@ -346,7 +387,7 @@ func checkAppRun(t *Tool) string {
 	// The app's own outputs read declared step outputs.
 	for name, expr := range r.App.Outputs {
 		if why := checkStepsExpr(expr, seen, outs); why != "" {
-			return "app output " + quote(name) + ": " + why
+			return "tool output " + quote(name) + ": " + why
 		}
 	}
 	return ""
@@ -367,8 +408,7 @@ func checkAppRun(t *Tool) string {
 //
 // that resolves to "then" when "if_present" resolves to a non-empty string and
 // to "else" otherwise. It lets one app answer a call that gives an optional
-// input and one that omits it (review_turn: a named turn, or the workspace's
-// whole unapplied set). "then" and "else" are themselves values, so each may
+// input and one that omits it. "then" and "else" are themselves values, so each may
 // embed its own {$...} references. A plain object with no "if_present" key
 // holds values: each of its fields is resolved as a value (0.6.8, so an app can
 // send POST /api/v0/ons a filter naming the session an earlier step made), and
@@ -615,6 +655,9 @@ type Registry struct {
 	// integrations are the integrations' tools, in order, made from the
 	// integrations control keeps (SetIntegrations). Never in the overlay.
 	integrations []Tool
+	// owned are the names the integrations have, served or not, each with its
+	// integration's name (SetIntegrations). No custom tool takes one.
+	owned map[string]string
 	// added are the person's tools and re-added defaults, by name.
 	added map[string]Tool
 	// removed are the names of defaults the person removed.
@@ -661,11 +704,42 @@ func (r *Registry) SetDefaults(defaults []Tool) {
 // SetIntegrations sets the integrations' tools, in place of those set
 // before. They are made from the integrations control keeps, as the defaults
 // are made from code; the overlay never holds them. A name a default
-// already serves is left out (an integration's add refuses it).
-func (r *Registry) SetIntegrations(tools []Tool) {
+// already serves is left out (an integration's add refuses it). owned are all
+// the names the integrations have, with those of tools their servers do not
+// list now, each with its integration's name.
+func (r *Registry) SetIntegrations(tools []Tool, owned map[string]string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.integrations = append([]Tool(nil), tools...)
+	r.owned = maps.Clone(owned)
+}
+
+// Owned is a name an integration has, which no custom tool takes.
+type Owned struct{ Integration string }
+
+func (e *Owned) Error() string {
+	return "the integration " + e.Integration + " has this name, and keeps it until it is removed, whether or not its service lists the tool now; use another name"
+}
+
+// Taken reports whether a tool is served by name, or an integration has it.
+func (r *Registry) Taken(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.taken(name) != nil
+}
+
+// taken is why no tool may be added by name: *Owned, ErrExists, or nil when
+// it is free. The one rule of it, for a custom tool and for an integration.
+func (r *Registry) taken(name string) error {
+	if owner := r.owned[name]; owner != "" {
+		return &Owned{owner}
+	}
+	for _, s := range r.list() {
+		if s.Name == name {
+			return ErrExists
+		}
+	}
+	return nil
 }
 
 // List is the tools served, in a stable order: the defaults in their order,
@@ -693,7 +767,9 @@ func (r *Registry) list() []Tool {
 		seen[d.Name] = true
 	}
 	for _, t := range r.integrations {
-		if !seen[t.Name] {
+		// A tool a person added has its name before a later release's package
+		// may give it to an integration.
+		if _, theirs := r.added[t.Name]; !theirs && !seen[t.Name] {
 			out = append(out, t)
 			seen[t.Name] = true
 		}
@@ -723,7 +799,8 @@ func (r *Registry) Get(name string) (Tool, error) {
 	return Tool{}, ErrNotFound
 }
 
-// Add saves t as a new tool. It refuses a name already served, unless that
+// Add saves t as a new tool. It refuses a name an integration has (*Owned),
+// by the name it saves (Check trims it), and a name already served, unless that
 // name is a default the person removed, which this re-adds as a custom tool.
 // It validates t and persists the overlay.
 func (r *Registry) Add(t Tool) (Tool, error) {
@@ -732,10 +809,8 @@ func (r *Registry) Add(t Tool) (Tool, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, s := range r.list() {
-		if s.Name == t.Name {
-			return Tool{}, ErrExists
-		}
+	if err := r.taken(t.Name); err != nil {
+		return Tool{}, err
 	}
 	if len(r.added) >= MaxTools {
 		return Tool{}, ErrFull
@@ -783,7 +858,10 @@ func (r *Registry) Remove(name string) error {
 	if !served {
 		return ErrNotFound
 	}
-	if _, custom := r.added[name]; !custom && !isDefault {
+	// The one served by that name is an integration's when no custom tool has
+	// it and no built-in is served by it: a built-in removed before left the
+	// name free.
+	if _, custom := r.added[name]; !custom && (!isDefault || r.removed[name]) {
 		for _, t := range r.integrations {
 			if t.Name == name {
 				return ErrIntegration

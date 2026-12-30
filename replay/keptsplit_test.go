@@ -60,12 +60,12 @@ func widen(src *fakeSource) {
 // byte for byte as one that reads them whole, and splices.
 func sameRewrite(t *testing.T, src *fakeSource, mk func(Source) *Replayer, req string) []byte {
 	t.Helper()
-	want := mk(src).Rewrite("s", "t2", []byte(req))
+	want := mk(src).Rewrite("s", "t2", []byte(req), allBetas)
 	if want.Refuse != nil || want.Body == nil {
 		t.Fatalf("not spliced from whole tops: %+v", want.Events)
 	}
 	keptSplit(t, src)
-	got := mk(src).Rewrite("s", "t2", []byte(req))
+	got := mk(src).Rewrite("s", "t2", []byte(req), allBetas)
 	if !bytes.Equal(got.Body, want.Body) || got.Replayed != want.Replayed {
 		t.Fatalf("a replay from split tops differs\n got %s\nwant %s", got.Body, want.Body)
 	}

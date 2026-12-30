@@ -105,14 +105,8 @@ func TestStateInTheConfigFolderNamesItsVariable(t *testing.T) {
 }
 
 // Only agy runs in the session's home in a wall, and links its login file
-// there. The local login, for a turn in its agent's own home, is data per
-// harness and covers the default places only: claude sets one variable and
-// links nothing (on Linux its file may be replaced by rename,
-// DESIGN_packages 16.7), codex links ~/.codex/auth.json, inside its default
-// config folder; agy and opencode have none.
+// there.
 func TestOnlyAgyRunsInTheSessionsHome(t *testing.T) {
-	vars := map[string][]string{"claude": {"CLAUDE_SECURESTORAGE_CONFIG_DIR="}}
-	links := map[string][]string{"codex": {".codex/auth.json"}}
 	for _, h := range All() {
 		i := h.Info()
 		if i.WallHome != (i.Name == "agy") {
@@ -120,17 +114,6 @@ func TestOnlyAgyRunsInTheSessionsHome(t *testing.T) {
 		}
 		if want := map[string][]string{"agy": {".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/antigravity-unified-session"}}[i.Name]; !slices.Equal(i.HomeLinks, want) {
 			t.Errorf("%s links %v", i.Name, i.HomeLinks)
-		}
-		if !slices.Equal(i.LocalLoginEnv, vars[i.Name]) {
-			t.Errorf("%s local login variables %v", i.Name, i.LocalLoginEnv)
-		}
-		if !slices.Equal(i.LocalLoginLinks, links[i.Name]) {
-			t.Errorf("%s local login links %v", i.Name, i.LocalLoginLinks)
-		}
-		for _, l := range i.LocalLoginLinks {
-			if !strings.HasPrefix(l, i.ConfigDir+"/") {
-				t.Errorf("%s: local login link %s is outside its default config folder %s", i.Name, l, i.ConfigDir)
-			}
 		}
 	}
 }

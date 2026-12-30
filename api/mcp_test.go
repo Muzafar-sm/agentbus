@@ -5,14 +5,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/staysup/agentbus/gateway"
-	"github.com/staysup/agentbus/policy"
+	"github.com/staysup/agentbus/packages"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -24,35 +22,19 @@ const (
 )
 
 // mcpEnv is an API whose runner tokens are two turn tokens of session s1,
-// under a policy with tools = true. Read-only turns retired (B12), so both are
-// ordinary turn tokens; the second keeps its old name.
-func mcpEnv(t *testing.T) *env { return mcpEnvTools(t, true) }
-
-// mcpEnvTools is mcpEnv with [agent_api] tools as given.
-func mcpEnvTools(t *testing.T, tools bool) *env {
+// both ordinary turn tokens; the second keeps its old name.
+func mcpEnv(t *testing.T) *env {
 	t.Helper()
-	return mcpEnvGrants(t, tools, map[string]run.Grant{
-		mcpWriteTok: {Session: "s1", Turn: "t_1", Root: "s1"},
-		mcpReadTok:  {Session: "s1", Turn: "t_1", Root: "s1"},
+	return mcpEnvGrants(t, map[string]run.Grant{
+		mcpWriteTok: {Session: "s1", Turn: "t_copy", Root: "s1"},
+		mcpReadTok:  {Session: "s1", Turn: "t_copy", Root: "s1"},
 	})
 }
 
 // mcpEnvGrants is an API whose runner tokens are grants' keys, each with its
-// grant, and tool:* rule as given.
-func mcpEnvGrants(t *testing.T, tools bool, grants map[string]run.Grant) *env {
+// grant.
+func mcpEnvGrants(t *testing.T, grants map[string]run.Grant) *env {
 	t.Helper()
-	dir := t.TempDir()
-	p := settings.DefaultPolicy() // a fresh install's policy (allows every command and tool)
-	if tools {
-		p.Allow = append(p.Allow, "tool:*")
-		p.Forbid = slices.DeleteFunc(p.Forbid, func(s string) bool { return s == "tool:*" })
-	} else {
-		p.Allow = slices.DeleteFunc(p.Allow, func(s string) bool { return s == "tool:*" })
-		p.Forbid = append(p.Forbid, "tool:*")
-	}
-	if err := os.WriteFile(filepath.Join(dir, settings.PolicyFile), settings.FormatPolicy(p), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +42,7 @@ func mcpEnvGrants(t *testing.T, tools bool, grants map[string]run.Grant) *env {
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port,
-		Settings:     settings.NewFiles(dir),
+		Settings: settings.NewFiles(t.TempDir()), Packages: builtIns(t),
 		RunnerTokens: fakeTurns(st, grants)})
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +51,16 @@ func mcpEnvGrants(t *testing.T, tools bool, grants map[string]run.Grant) *env {
 	srv.Start()
 	t.Cleanup(func() { srv.Close(); st.Close() })
 	return &env{srv: srv, api: a, store: st, port: port}
+}
+
+// builtIns are the packages this build carries, as control serves them.
+func builtIns(t *testing.T) *packages.Set {
+	t.Helper()
+	s, err := packages.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
 // rpc sends one JSON-RPC message with tok and decodes the answer.
@@ -108,7 +100,7 @@ func TestMCPInitialize(t *testing.T) {
 	}
 	// [agent_api] apply is off by default, so apply_turn is not listed and
 	// the server's instructions do not offer it (0.5.1).
-	if got := dig(v, "result", "instructions"); got != settings.ToolServerInstructions() {
+	if got := dig(v, "result", "instructions"); got != run.ToolServerInstructions {
 		t.Errorf("instructions with apply off: %v", got)
 	}
 	if code, _ := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","method":"notifications/initialized"}`); code != 202 {
@@ -123,7 +115,7 @@ func TestMCPInitialize(t *testing.T) {
 }
 
 // B15 (his call, 2026-11-19): apps are for agents only. A turn token sees the
-// apps (ask_agent, review_turn); the MAIN token does not — it reaches the API
+// apps (ask_agent, start_agent); the MAIN token does not — it reaches the API
 // directly. The read-tool copies are gone (read via call_api), so none of
 // those is listed, nor continue_session.
 func TestMCPToolListFollowsTheToken(t *testing.T) {
@@ -131,14 +123,14 @@ func TestMCPToolListFollowsTheToken(t *testing.T) {
 	e := mcpEnv(t)
 	// A turn token sees the apps.
 	turn := toolNames(t, e, mcpWriteTok)
-	for _, app := range []string{"ask_agent", "review_turn"} {
+	for _, app := range []string{"ask_agent", "start_agent"} {
 		if !slices.Contains(turn, app) {
 			t.Errorf("turn token: %s missing from %v", app, turn)
 		}
 	}
 	// The main token sees no app.
 	main := toolNames(t, e, token)
-	for _, app := range []string{"ask_agent", "review_turn"} {
+	for _, app := range []string{"ask_agent", "start_agent"} {
 		if slices.Contains(main, app) {
 			t.Errorf("main token lists the app %s; apps are for agents only: %v", app, main)
 		}
@@ -152,66 +144,6 @@ func TestMCPToolListFollowsTheToken(t *testing.T) {
 	// A write turn and the second turn see the same list.
 	if ro := toolNames(t, e, mcpReadTok); !slices.Equal(ro, turn) {
 		t.Errorf("second turn: %v, want %v", ro, turn)
-	}
-}
-
-// Every remaining tool is listed to a turn token within its tree; tools
-// refused refuses the tool server, naming the switch as Settings shows it. (B11
-// removed the write route copies, so there is no apply_turn to gate off.)
-func TestMCPToolListFollowsAgentAPI(t *testing.T) {
-	t.Parallel()
-	e := mcpEnv(t)
-	// A real turn token: it has a turn, so it may see the apps (listedApp).
-	g := run.ForTurn(run.Grant{Session: "s1", Root: "s1", Turn: "t_1", Policy: policy.Of(policy.Copy)})
-	// Apps list to a turn token whose tool server is on; route tools follow the
-	// gateway rules (B16). Both read the same rules now.
-	names := func(rules gateway.Rules) []string {
-		var out []string
-		for _, st := range e.api.toolSnap.Load().list {
-			visible := false
-			p := settings.DefaultPolicy()
-			p.Allow, p.Ask, p.Forbid = rules.Allow, rules.Ask, rules.Forbid
-			c := &caller{Grant: g, rules: p, limits: agentLimits{a: e.api, g: g, rules: p}}
-			c.Reach = c.limits
-			if st.rt == nil { // an app has no single route (apps.go)
-				visible = listedApp(c)
-			} else {
-				visible = c.lists(st.rt)
-			}
-			if visible {
-				out = append(out, st.def.Name)
-			}
-		}
-		return out
-	}
-	defaultRules := gateway.Rules{
-		Allow:  []string{"tool:*", "tool:edit"},
-		Forbid: []string{"tool:subagent"},
-	}
-	for _, tc := range []struct {
-		rules gateway.Rules
-		gone  []string
-	}{
-		{defaultRules, nil},
-	} {
-		got := names(tc.rules)
-		for _, n := range tc.gone {
-			if slices.Contains(got, n) {
-				t.Errorf("%s listed with its switch off: %v", n, got)
-			}
-		}
-		if n := len(e.api.toolSnap.Load().list); len(got) != n-len(tc.gone) {
-			t.Errorf("%v: %d tools, want %d", tc.gone, len(got), n-len(tc.gone))
-		}
-	}
-	// tool:* refused refuses the tool server to a turn token, naming the
-	// switch as Settings shows it.
-	toolListRoute := &route{at: atBody, toolsSwitch: true, action: run.ActRun}
-	forbidTools := settings.DefaultPolicy()
-	forbidTools.Allow, forbidTools.Ask, forbidTools.Forbid = nil, nil, []string{"tool:*"}
-	if msg := (agentLimits{}).route(toolListRoute, forbidTools); !strings.Contains(msg, "AgentBus tools is off in Settings (Permissions)") ||
-		strings.Contains(msg, "permissions.toml") {
-		t.Errorf("tools off: %q", msg)
 	}
 }
 
@@ -249,10 +181,12 @@ func TestMCPCallSendsTheRoute(t *testing.T) {
 		return dig(v, "result", "isError") == true, c[0].(map[string]any)["text"].(string)
 	}
 	for params, want := range map[string]string{
-		`{"name":"ask_agent","arguments":{"prompt":"x"}}`:                             "agent is required",
-		`{"name":"ask_agent","arguments":{"agent":"a_x","prompt":"x","folder":"/x"}}`: "no input of that name",
-		// No folder: the asking session's folder, always.
-		`{"name":"ask_agent","arguments":{"agent":"a_x","folder":"/x","prompt":"x"}}`: "no input of that name",
+		`{"name":"ask_agent","arguments":{"prompt":"x"}}`:                                  "agent is required",
+		`{"name":"ask_agent","arguments":{"agent":"a_x","prompt":"x","workspace":"ws_x"}}`: "no input of that name",
+		// folder and scratch go on to the route, which says what it makes of them
+		// (here: no queue).
+		`{"name":"ask_agent","arguments":{"agent":"a_x","folder":"x","prompt":"x"}}`:    "keeps no queue",
+		`{"name":"ask_agent","arguments":{"agent":"a_x","scratch":"own","prompt":"x"}}`: "keeps no queue",
 		// read_only retired (B12): ask_agent no longer takes it.
 		`{"name":"ask_agent","arguments":{"agent":"a_x","prompt":"x","read_only":true}}`: "no input of that name",
 		// A session that is not a string is refused, never read as none
@@ -310,18 +244,12 @@ func TestOpenAPINamesTools(t *testing.T) {
 		t.Errorf("start turn still names ask_agent as a route tool; it is an app now: %s", b)
 	}
 	// The read-tool copies retired in 0.6 (B12): the read routes name no tool.
-	for _, p := range []string{"/api/v0/turns/{id}/diff", "/api/v0/turns/{id}/changes"} {
+	for _, p := range []string{"/api/v0/turns/{id}/calls", "/api/v0/turns/{id}/tools"} {
 		op := doc.Paths.Value(p).Get
 		b, _ := json.Marshal(op.Extensions["x-agentbus-tools"])
 		if strings.Contains(string(b), "turn_") {
 			t.Errorf("%s still names a tool: %s", p, b)
 		}
-	}
-	// The removed write route copies no longer name a tool.
-	op = doc.Paths.Value("/api/v0/workspaces/{id}/apply").Post
-	b, _ = json.Marshal(op.Extensions["x-agentbus-tools"])
-	if strings.Contains(string(b), "apply_turn") {
-		t.Errorf("apply still names apply_turn: %s", b)
 	}
 }
 
@@ -367,34 +295,28 @@ func TestMCPRefusesABadID(t *testing.T) {
 	}
 }
 
-// With tools refused the tool server refuses a turn token; the main token
-// still reaches it. tools is allowed by default.
-func TestMCPOff(t *testing.T) {
-	t.Parallel()
-	if p := settings.DefaultPolicy(); !slices.Contains(p.Allow, "tool:*") {
-		t.Fatal("tool:* is not allowed by default")
-	}
-	e := mcpEnvTools(t, false)
-	if code, _ := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); code != 403 {
-		t.Errorf("turn token with tools off: %d, want 403", code)
-	}
-	if code, _ := rpc(t, e, token, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); code != 200 {
-		t.Errorf("main token: %d", code)
-	}
-}
-
 // No tool is marked destructive: codex would ask for approval a turn cannot
 // give. Reads are marked read-only.
 func TestMCPAnnotations(t *testing.T) {
 	t.Parallel()
 	e := mcpEnv(t)
-	_, v := rpc(t, e, token, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	_, v := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	for _, x := range dig(v, "result", "tools").([]any) {
 		m := x.(map[string]any)
 		a := m["annotations"].(map[string]any)
-		read := strings.Contains("list_agents list_turns get_turn turn_diff turn_changes turn_calls turn_tools turn_context search_history session_context", m["name"].(string))
+		read := m["name"] == ReadAPITool
 		if a["destructiveHint"] != false || a["readOnlyHint"] != read {
 			t.Errorf("%s: %v", m["name"], a)
 		}
 	}
+}
+
+// resultText is a tool result's one piece of text.
+func resultText(v map[string]any) string {
+	c, _ := dig(v, "result", "content").([]any)
+	if len(c) == 0 {
+		return ""
+	}
+	s, _ := c[0].(map[string]any)["text"].(string)
+	return s
 }

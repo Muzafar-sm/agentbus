@@ -114,6 +114,7 @@ func writeError(w http.ResponseWriter, status int, why string) {
 		Error string `json:"error"`
 	}{why})
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(ReplyHeader, ReplyControl)
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
 }

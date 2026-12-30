@@ -38,7 +38,7 @@ func pendingEnv(t *testing.T) (*env, pendingCheck) {
 // control's finisher (which makes the workspace) with finish f.
 func endCheck(t *testing.T, e *env, c pendingCheck, f queue.Finish) {
 	t.Helper()
-	j, a, ok, _, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
+	j, a, ok, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
 	if err != nil || !ok || j.ID != c.ID {
 		t.Fatalf("take the check: %+v %v %v", j, ok, err)
 	}
@@ -78,7 +78,7 @@ func TestSessionOnAWorkspaceStillCheckedRunsOnceItIsMade(t *testing.T) {
 	t.Parallel()
 	e, c := pendingEnv(t)
 	session, st := sessionAndTurn(t, e, c.Workspace)
-	if j, _, ok, _, err := e.q.Take(e.reporter, time.Minute, queue.LaneInteractive); err != nil || ok {
+	if j, _, ok, err := e.q.Take(e.reporter, time.Minute, queue.LaneInteractive); err != nil || ok {
 		t.Fatalf("a runner took %+v before the workspace was made (%v)", j, err)
 	}
 	const ref = "fld_0123456789abcdef"
@@ -93,7 +93,7 @@ func TestSessionOnAWorkspaceStillCheckedRunsOnceItIsMade(t *testing.T) {
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &again) != nil || again.Turn != st.Turn {
 		t.Fatalf("a retry once the workspace is made: %d %s, want turn %s", resp.StatusCode, raw, st.Turn)
 	}
-	j, _, ok, _, err := e.q.Take(e.reporter, time.Minute, queue.LaneInteractive)
+	j, _, ok, err := e.q.Take(e.reporter, time.Minute, queue.LaneInteractive)
 	if err != nil || !ok || j.Turn != st.Turn {
 		t.Fatalf("take the turn once the workspace is made: %+v %v %v", j, ok, err)
 	}

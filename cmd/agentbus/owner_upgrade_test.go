@@ -25,7 +25,7 @@ func TestUpgradeGivesOlderJobsTheOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
+	old, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, queue.Links{})
 	q.Close()
 	if err != nil {
 		t.Fatal(err)

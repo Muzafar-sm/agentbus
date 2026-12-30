@@ -42,7 +42,8 @@ func openPrivate(path string) (*os.File, error) {
 
 // Log is a line log in one file that rotates by size: when a line would take
 // the file past Max bytes, the file becomes <path>.1 (replacing any older one)
-// and a new file starts. At most about 2×Max bytes are kept.
+// and a new file starts. At most about 2×Max bytes are kept, unless the new
+// file cannot be opened: then the old one grows until it can be.
 type Log struct {
 	mu   sync.Mutex
 	path string
@@ -50,6 +51,11 @@ type Log struct {
 	now  func() time.Time
 	f    *os.File
 	size int64
+	// moved is set while f is still <path>.1, after a rotation that failed
+	// and could not give it its name back.
+	moved bool
+	// openFile is openPrivate; a test sets it to one that fails.
+	openFile func(path string) (*os.File, error)
 }
 
 // Open opens or creates the log at path. max at or below zero means 10 MiB.
@@ -61,7 +67,7 @@ func Open(path string, max int64, now func() time.Time) (*Log, error) {
 	if now == nil {
 		now = time.Now
 	}
-	l := &Log{path: path, max: max, now: now}
+	l := &Log{path: path, max: max, now: now, openFile: openPrivate}
 	if err := l.open(); err != nil {
 		return nil, err
 	}
@@ -69,7 +75,7 @@ func Open(path string, max int64, now func() time.Time) (*Log, error) {
 }
 
 func (l *Log) open() error {
-	f, err := openPrivate(l.path)
+	f, err := l.openFile(l.path)
 	if err != nil {
 		return err
 	}
@@ -96,11 +102,20 @@ func (l *Log) Printf(format string, args ...any) {
 		return
 	}
 	if l.size > 0 && l.size+int64(len(line)) > l.max {
-		l.f.Close()
-		l.f = nil
-		_ = os.Rename(l.path, l.path+".1")
-		if err := l.open(); err != nil {
-			return
+		// The old file is closed only once the new one is open. When the open
+		// fails (no descriptor free, say), the old file gets its name back,
+		// lines go on into it, past Max, and the next line tries again. When
+		// it cannot get its name back, it stays <path>.1, and the next try
+		// must not rename what is at path over it.
+		old := l.f
+		if !l.moved {
+			l.moved = os.Rename(l.path, l.path+".1") == nil
+		}
+		if err := l.open(); err == nil {
+			old.Close()
+			l.moved = false
+		} else if l.moved {
+			l.moved = os.Rename(l.path+".1", l.path) != nil
 		}
 	}
 	n, _ := io.WriteString(l.f, line)

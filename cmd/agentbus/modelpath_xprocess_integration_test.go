@@ -21,6 +21,7 @@ import (
 // Host, goes to no vendor and adds nothing to the record: no turn, no event.
 func TestXProcServerServesNoModelPath(t *testing.T) {
 	t.Parallel()
+	ownEnv(t).Setenv(newFolderEnv, "1")
 	var hits atomic.Int32
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)

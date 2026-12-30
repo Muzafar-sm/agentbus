@@ -12,14 +12,12 @@ package api
 // control's data folder as it is. Each machine's login of each tool is
 // in its runner's report (GET /api/v0/runners). Plan
 // usage is read from the replies of turns on the tools' own logins, keyed by
-// account, else by runner. An API key or a Direct turn only: a Copy or
-// Sandbox turn's token never sees or changes these. No reply ever holds a token or a key. The one exception is
+// account, else by runner. They are at permissions, which a copy
+// agent's key forbids by default. No reply ever holds a token or a key. The one exception is
 // plan usage (GET /api/v0/plan-usage), which a turn token reads so an agent
 // can plan around a limit: numbers, times and the vendor's word, nothing else.
 
 import (
-	"github.com/staysup/agentbus/policy"
-	"github.com/staysup/agentbus/run"
 	"net/http"
 	"path"
 	"sort"
@@ -29,6 +27,7 @@ import (
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/policy"
 )
 
 // SubscriptionList is GET /api/v0/subscriptions.
@@ -101,16 +100,15 @@ const keysGoneDoc = "Removed in 0.7.1. It answers 410, whatever is sent, with on
 // the list, so each route has one action and one reply shape, whoever calls
 // it.
 var subscriptionRoutes = []route{
-	{method: "GET", path: "/api/v0/plan-usage", op: "listPlanUsage", level: policy.Read, action: run.ActRead,
+	{method: "GET", path: "/api/v0/plan-usage", op: "listPlanUsage", level: policy.Read, in: inNone,
 		tag:     "Settings",
 		summary: "List plan usage",
 		doc: "How much of each tool's plan is used, per window, with when each window resets and the vendor's word for it, as read from the replies of turns on the tool's own login: the usage of GET /api/v0/subscriptions and nothing else of it. " +
 			"A turn token reads it too, so an agent can see whether a plan is near its 5-hour or weekly limit before it asks that agent for work. " +
 			"No login, token, key or account is in it.",
 		replies: []reply{ok(200, PlanUsageList{}, "The usage."), fail(404, noSubscriptions)},
-		at:      atNothing,
 		serve:   plain((*API).listPlanUsage)},
-	{method: "GET", path: "/api/v0/subscriptions", op: "listSubscriptions", level: policy.Permissions, action: run.ActAdmin,
+	{method: "GET", path: "/api/v0/subscriptions", op: "listSubscriptions", level: policy.Permissions, in: inNone,
 		tag:     "Settings",
 		summary: "List keys and plans",
 		doc: "What the Keys tab shows from control: whether each model key is set (api_keys, read from the secret store: the secret model/<name>, set with PUT /api/v0/secrets/model/<name>), and for each harness whose own login a plan turn uses, how much of its plan is used (usage, with usage_known false when no reading has come yet). " +
@@ -128,13 +126,13 @@ func keyRoutes() []route {
 	gone := []reply{fail(http.StatusGone, "Removed: a model key is the secret model/<name> (PUT /api/v0/secrets/model/<name>). error says what to call instead.")}
 	for _, name := range credentials.KeyNames {
 		op, p := keyOp(name), path.Join("/api/v0/subscriptions", name, "key")
-		out = append(out, route{method: "PUT", path: p, op: "set" + op + "Key", level: policy.Permissions, action: run.ActAdmin,
+		out = append(out, route{method: "PUT", path: p, op: "set" + op + "Key", level: policy.Permissions, in: inNone,
 			tag:     "Settings",
 			summary: "Set a model key (removed)",
 			doc:     keysGoneDoc,
 			replies: gone,
 			serve:   keysRetired(name)},
-			route{method: "DELETE", path: p, op: "remove" + op + "Key", level: policy.Permissions, action: run.ActAdmin,
+			route{method: "DELETE", path: p, op: "remove" + op + "Key", level: policy.Permissions, in: inNone,
 				tag:     "Settings",
 				summary: "Remove a model key (removed)",
 				doc:     keysGoneDoc,

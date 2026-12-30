@@ -31,63 +31,6 @@ func TestMarksFor(t *testing.T) {
 	}
 }
 
-// Under the tight mark the runner clears a quiet copy's cache and temps and
-// nothing else of it; a copy whose line holds a job keeps both. What it
-// cleared is counted on its kinds' rows.
-func TestMakeRoomClearsQuietCopiesOnly(t *testing.T) {
-	r, root := storageRunner(t)
-	copies := filepath.Join(root, "work", "copies")
-	quiet, held := "ws_0123456789abcdef", "ws_fedcba9876543210"
-	for _, ws := range []string{quiet, held} {
-		writeN(t, filepath.Join(copies, ws, "work.txt"), 1000)
-		writeRecord(t, copies, ws, "")
-		writeN(t, filepath.Join(copies, ".caches", ws, "go-build", "x"), 5000)
-		writeN(t, filepath.Join(copies, ".temps", ws, "s", "y"), 5000)
-	}
-	// A cache of a copy with no record is not the runner's to clear.
-	writeN(t, filepath.Join(copies, ".caches", "ws_1111111111111111", "z"), 5000)
-	release, ok := r.tryHoldCopy(keyOf(t, held))
-	if !ok {
-		t.Fatal("the held copy's line was not empty")
-	}
-	if _, again := r.tryHoldCopy(keyOf(t, held)); again {
-		t.Fatal("a second hold of one copy was given")
-	}
-	d := r.readDisk()
-	if d.state != queue.DiskFull {
-		t.Fatalf("state %q, want full with the test's 1 byte free", d.state)
-	}
-	r.makeRoom(context.Background(), d)
-	release()
-
-	for _, p := range []string{filepath.Join(copies, ".caches", quiet), filepath.Join(copies, ".temps", quiet)} {
-		if _, err := os.Lstat(p); !os.IsNotExist(err) {
-			t.Errorf("%s: %v, want it cleared", p, err)
-		}
-	}
-	for _, p := range []string{filepath.Join(copies, quiet, "work.txt"), filepath.Join(copies, ".isolation", quiet, "space.json"),
-		filepath.Join(copies, held, "work.txt"), filepath.Join(copies, ".caches", held, "go-build", "x"),
-		filepath.Join(copies, ".temps", held, "s", "y"), filepath.Join(copies, ".caches", "ws_1111111111111111", "z")} {
-		if _, err := os.Stat(p); err != nil {
-			t.Errorf("%s: %v, want it kept", p, err)
-		}
-	}
-	rep := r.measureStorage(time.Now())
-	r.disk.fill(rep, r.readDisk(), t.Logf)
-	if c := kindOf(t, rep, queue.StorageCaches); c.Freed <= 0 {
-		t.Errorf("caches %+v, want bytes cleared", c)
-	}
-	if c := kindOf(t, rep, queue.StorageTemps); c.Freed <= 0 {
-		t.Errorf("temps %+v, want bytes cleared", c)
-	}
-	if c := kindOf(t, rep, queue.StorageCopies); c.Freed != 0 {
-		t.Errorf("copies %+v, want nothing cleared", c)
-	}
-	if rep.FreedBytes <= 0 || rep.Why == "" {
-		t.Errorf("freed %d why %q, want both", rep.FreedBytes, rep.Why)
-	}
-}
-
 // The walled turns' temp folders are in a short root outside the work
 // folder (run.TurnTempRoot): the walk counts them with the temps, and under
 // the tight mark the runner clears what a turn's end left there.
@@ -163,11 +106,17 @@ func TestDiskStateReportedBeforeTheClear(t *testing.T) {
 	r.cfg.HTTP, r.cfg.Queue = srv.Client(), srv.URL
 	r.ctlProto.Store(jobs.ProtocolVersion)
 	var during *queue.StorageReport
-	r.cfg.Storage.SweepBlobCache = func(context.Context) error {
-		mu.Lock()
-		during = last
-		mu.Unlock()
-		return nil
+	// An agent's cache used just now: only the tight mark clears it.
+	r.cfg.Caches = filepath.Join(r.cfg.Storage.Work, "caches")
+	writeN(t, r.built(cacheKey), 5000)
+	logf := r.cfg.Logf
+	r.cfg.Logf = func(f string, a ...any) {
+		if strings.HasPrefix(f, "runner.disk_cleared") && during == nil {
+			mu.Lock()
+			during = last
+			mu.Unlock()
+		}
+		logf(f, a...)
 	}
 	r.storageStep(context.Background())
 	if during == nil || during.State != queue.DiskFull || during.TakesTurns() {

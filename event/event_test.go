@@ -22,17 +22,3 @@ func TestJSONLinesNeverDropsAnEvent(t *testing.T) {
 		t.Errorf("first line = %q", lines[0])
 	}
 }
-
-// MessageOfNote reads back who sent a message's note and the message's text,
-// blank lines and all, and takes no other text for one.
-func TestMessageOfNote(t *testing.T) {
-	note := NoteMessage + "from the person" + NoteMessageSent + " (message m_0000000000000004). It is the session's next message.\n\nfirst\n\nsecond"
-	if who, text, ok := MessageOfNote(note); !ok || who != "from the person" || text != "first\n\nsecond" {
-		t.Fatalf("read %q, %q, %v", who, text, ok)
-	}
-	for _, s := range []string{"", "first\n\nsecond", NoteMark, NotePrefix + "your folder changed", NoteMessage + "from the person\n\n" + NoteMessageSent} {
-		if who, text, ok := MessageOfNote(s); ok {
-			t.Errorf("%q read as a message's note: %q, %q", s, who, text)
-		}
-	}
-}

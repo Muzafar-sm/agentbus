@@ -62,7 +62,7 @@ func TestXProcOpenCodeVersionGateUsesRunnerProbe(t *testing.T) {
 			})
 
 			code, raw := x.post("/api/v0/agents", map[string]any{
-				"mode": "direct", "name": "GLM", "harness": "opencode",
+				"mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
 				"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY",
 			})
 			var agent struct {
@@ -75,7 +75,7 @@ func TestXProcOpenCodeVersionGateUsesRunnerProbe(t *testing.T) {
 			f := x.folders()[0]
 			code, turn := x.startTurnX(map[string]any{
 				"agent": agent.ID, "folder_ref": f.Ref, "machine": f.Machine,
-				"prompt": "check the runner's version", "isolate": false,
+				"prompt": "check the runner's version",
 			})
 			if code != http.StatusAccepted || turn.Turn == "" {
 				t.Fatalf("start OpenCode turn: %d %+v", code, turn)

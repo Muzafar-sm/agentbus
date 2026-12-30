@@ -36,7 +36,7 @@ func storageRunner(t *testing.T) (*Runner, string) {
 	}
 	r := &Runner{cfg: Config{Engine: eng, Workdir: filepath.Join(work, "copies"), Logf: t.Logf,
 		Storage: &Storage{State: state, Work: work, Store: filepath.Join(state, "events.db"),
-			BlobCache: filepath.Join(state, "blob-cache"), Logs: filepath.Join(state, "logs"), TestFree: func() (int64, error) { return 1, nil }}},
+			Logs: filepath.Join(state, "logs"), TestFree: func() (int64, error) { return 1, nil }}},
 		meter: meter{kick: make(chan struct{}, 1)}}
 	return r, root
 }
@@ -67,10 +67,10 @@ func count(row queue.StorageKind) int {
 	return *row.Count
 }
 
-// Each kind is counted where the runner keeps it, by its record: a copy
-// with its record, an agent home and a session home with theirs; a copy,
-// a home or a name in work/ with no record is unrecorded, and is left
-// where it is.
+// Each kind is counted where the runner keeps it: an agent home and a session
+// home by their record. What a release before 0.7.7 left in the copies' folder is in
+// the whole only, and in no row. A home or a name in
+// work/ with no record is unrecorded, and is left where it is.
 func TestStorageKinds(t *testing.T) {
 	r, root := storageRunner(t)
 	work, state := filepath.Join(root, "work"), filepath.Join(root, "state")
@@ -80,7 +80,9 @@ func TestStorageKinds(t *testing.T) {
 	writeRecord(t, copies, ws, "")
 	writeN(t, filepath.Join(copies, ".caches", ws, "go", "x"), 5000)
 	writeN(t, filepath.Join(copies, ".temps", ws, "t1", "y"), 5000)
-	writeN(t, filepath.Join(copies, "ws_fedcba9876543210", "b.txt"), 1000) // no record
+	r.cfg.Caches = filepath.Join(work, "caches")
+	writeN(t, filepath.Join(r.cfg.Caches, "key_0123456789abcdef", "go", "x"), 5000)
+	writeN(t, filepath.Join(r.cfg.Engine.TurnTemps(), "0badc0de", "y"), 5000)
 	agent, session := "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
 	writeN(t, filepath.Join(work, "homes", "agents", agent, ".claude", "c"), 3000)
 	writeN(t, filepath.Join(state, "homes-made", "agents", agent), 0)
@@ -89,9 +91,10 @@ func TestStorageKinds(t *testing.T) {
 	planted := filepath.Join(work, "homes", "agents", "made-by-hand", "f")
 	writeN(t, planted, 2000)
 	writeN(t, filepath.Join(work, "stray", "g"), 2000)
+	r.cfg.Scratch = filepath.Join(work, "scratch")
+	writeN(t, filepath.Join(r.cfg.Scratch, "0123456789abcdef", "clone", "h"), 3000)
 	writeN(t, filepath.Join(state, "logs", "runner.log"), 4000)
-	// A link in place of a folder of the copies' own is one unrecorded
-	// name, and nothing it points at is listed or measured.
+	// Nothing a link among the copies points at is listed or measured.
 	outside := filepath.Join(t.TempDir(), "shared")
 	writeN(t, filepath.Join(outside, ws, "big"), 1<<20)
 	if err := os.Symlink(outside, filepath.Join(copies, ".discard")); err != nil {
@@ -100,9 +103,6 @@ func TestStorageKinds(t *testing.T) {
 
 	rep := r.measureStorage(time.Now())
 	r.disk.fill(rep, r.readDisk(), t.Logf)
-	if c := kindOf(t, rep, queue.StorageCopies); count(c) != 1 || c.Bytes <= 0 {
-		t.Errorf("copies %+v, want count 1 and bytes", c)
-	}
 	for _, k := range []string{queue.StorageCaches, queue.StorageTemps, queue.StorageStore, queue.StorageLogs} {
 		if c := kindOf(t, rep, k); c.Bytes <= 0 || c.Count != nil {
 			t.Errorf("%s %+v, want bytes and no count", k, c)
@@ -114,17 +114,19 @@ func TestStorageKinds(t *testing.T) {
 	if c := kindOf(t, rep, queue.StorageSessionHomes); count(c) != 1 || c.Bytes <= 0 {
 		t.Errorf("session homes %+v, want count 1", c)
 	}
-	// The copy with no record, the planted home, the stray folder and the
-	// link, which counts as itself only.
-	if c := kindOf(t, rep, queue.StorageUnrecorded); count(c) != 4 || c.Bytes <= 0 || c.Bytes >= 1<<20 {
-		t.Errorf("unrecorded %+v, want count 4 and nothing behind the link", c)
+	if c := kindOf(t, rep, queue.StorageScratch); count(c) != 1 || c.Bytes <= 0 {
+		t.Errorf("scratch %+v, want count 1 and bytes", c)
+	}
+	// The planted home and the stray folder.
+	if c := kindOf(t, rep, queue.StorageUnrecorded); count(c) != 2 || c.Bytes <= 0 {
+		t.Errorf("unrecorded %+v, want count 2", c)
 	}
 	var sum int64
 	for _, k := range rep.Kinds {
 		sum += k.Bytes
 	}
-	if rep.Bytes < sum {
-		t.Errorf("bytes %d is less than its kinds' %d", rep.Bytes, sum)
+	if rest := rep.Bytes - sum; rest < 20000 || rest >= 1<<20 {
+		t.Errorf("bytes %d, its kinds' %d: want the old copies in the whole, and nothing behind the link", rep.Bytes, sum)
 	}
 	if !rep.Low || rep.DiskFree != 1 || rep.DiskTotal <= 0 || rep.State != queue.DiskFull || rep.Taking == nil || *rep.Taking {
 		t.Errorf("disk: free %d total %d low %v state %q, want the test's free, the disk's total, low and full, taking no turns", rep.DiskFree, rep.DiskTotal, rep.Low, rep.State)
@@ -142,49 +144,43 @@ func TestStorageKinds(t *testing.T) {
 // until storageMaxAge.
 func TestStorageWalksOnlyWhatAJobTouched(t *testing.T) {
 	r, root := storageRunner(t)
-	copies := filepath.Join(root, "work", "copies")
-	a, b := "ws_aaaaaaaaaaaaaaaa", "ws_bbbbbbbbbbbbbbbb"
-	for _, ws := range []string{a, b} {
-		writeN(t, filepath.Join(copies, ws, "f"), 4096)
-		writeRecord(t, copies, ws, "")
-	}
+	a, b := "s_aaaaaaaaaaaaaaaa", "s_bbbbbbbbbbbbbbbb"
+	homeA, homeB := homeOf(t, root, a), homeOf(t, root, b)
 	now := time.Now()
-	first := kindOf(t, r.measureStorage(now), queue.StorageCopies).Bytes
+	bytes := func(at time.Time) int64 { return kindOf(t, r.measureStorage(at), queue.StorageSessionHomes).Bytes }
+	first := bytes(now)
 
 	// Both grow; only a's job ends.
-	writeN(t, filepath.Join(copies, a, "g"), 1<<20)
-	writeN(t, filepath.Join(copies, b, "g"), 1<<20)
-	r.meter.jobBegan(copyTouch(t, a))
-	r.meter.jobEnded(copyTouch(t, a))
-	second := kindOf(t, r.measureStorage(now.Add(time.Second)), queue.StorageCopies).Bytes
+	writeN(t, filepath.Join(homeA, "g"), 1<<20)
+	writeN(t, filepath.Join(homeB, "g"), 1<<20)
+	r.meter.jobBegan(sessionTouch(a))
+	r.meter.jobEnded(sessionTouch(a))
+	second := bytes(now.Add(time.Second))
 	if second-first < 1<<20 || second-first >= 2<<20 {
 		t.Errorf("after a's job: grew %d, want a's new MB only", second-first)
 	}
 	// Nothing touched: kept.
-	if again := kindOf(t, r.measureStorage(now.Add(2*time.Second)), queue.StorageCopies).Bytes; again != second {
+	if again := bytes(now.Add(2 * time.Second)); again != second {
 		t.Errorf("a walk with nothing touched: %d, want %d kept", again, second)
 	}
 	// A running job's parts are measured on every walk.
-	r.meter.jobBegan(copyTouch(t, b))
-	running := kindOf(t, r.measureStorage(now.Add(3*time.Second)), queue.StorageCopies).Bytes
+	r.meter.jobBegan(sessionTouch(b))
+	running := bytes(now.Add(3 * time.Second))
 	if running-second < 1<<20 {
 		t.Errorf("while b's job runs: grew %d, want b's new MB", running-second)
 	}
-	r.meter.jobEnded(copyTouch(t, b))
+	r.meter.jobEnded(sessionTouch(b))
 	// Past storageMaxAge everything is measured again.
-	writeN(t, filepath.Join(copies, a, "h"), 1<<20)
-	if late := kindOf(t, r.measureStorage(now.Add(storageMaxAge+time.Hour)), queue.StorageCopies).Bytes; late-running < 1<<20 {
+	writeN(t, filepath.Join(homeA, "h"), 1<<20)
+	if late := bytes(now.Add(storageMaxAge + time.Hour)); late-running < 1<<20 {
 		t.Errorf("past the max age: grew %d, want a's new MB", late-running)
 	}
-	// A closed copy leaves the report.
-	if err := os.RemoveAll(filepath.Join(copies, a)); err != nil {
+	// A removed home leaves the report.
+	if err := os.RemoveAll(homeA); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(filepath.Join(copies, ".isolation", a)); err != nil {
-		t.Fatal(err)
-	}
-	if c := kindOf(t, r.measureStorage(now.Add(storageMaxAge+2*time.Hour)), queue.StorageCopies); count(c) != 1 {
-		t.Errorf("after a's close: copies %+v, want count 1", c)
+	if c := kindOf(t, r.measureStorage(now.Add(storageMaxAge+2*time.Hour)), queue.StorageSessionHomes); count(c) != 1 {
+		t.Errorf("after a's home went: %+v, want count 1", c)
 	}
 }
 

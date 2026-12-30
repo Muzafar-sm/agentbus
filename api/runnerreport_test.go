@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -24,13 +23,13 @@ func reportEnv(t *testing.T) (e *env, mac jobs.Enrolled, held, other string) {
 	e = newJobsEnv(t)
 	held, _ = e.folderRef(t, t.TempDir())
 	other, _ = e.folderRef(t, t.TempDir())
-	r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(`{"name":"mac","capacity":2,"protocol":13,"capabilities":{"os":"darwin","arch":"arm64","machine":"con_fedcba9876543210"}}`))
+	r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(`{"name":"mac","capacity":2,"protocol":26,"capabilities":{"os":"darwin","arch":"arm64","machine":"con_fedcba9876543210"}}`))
 	r.Header.Set("Authorization", "Bearer "+enrollTok)
 	resp, raw := do(t, r)
 	if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &mac) != nil {
 		t.Fatalf("register: %d %s", resp.StatusCode, raw)
 	}
-	hb := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"capacity":2,"protocol":13,"generation":7,"probed":true,"capabilities":{"os":"darwin","arch":"arm64","machine":"con_fedcba9876543210",`+
+	hb := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"capacity":2,"protocol":26,"generation":7,"probed":true,"capabilities":{"os":"darwin","arch":"arm64","machine":"con_fedcba9876543210",`+
 		`"inventory":{"turns":{"total":2},"folder_jobs":{"total":4},"cpus":4},`+
 		`"folders":[{"ref":"fld_00000000000000aa","name":"site","method":"clone"}],`+
 		`"clis":[{"name":"claude","installed":true,"version":"2.1.319","login":"yes"},{"name":"codex","installed":true,"version":"0.9.0","login":"no"}]}}`))
@@ -201,27 +200,21 @@ func TestViewsReadTheRunnerReport(t *testing.T) {
 
 // The folders section of GET /api/v0/runners shows a turn token the folders
 // its reach holds, as GET /api/v0/folders does, in every mode: a Direct
-// turn's machine whole, a Copy or Sandbox turn's own workspace's folder.
+// turn's machine whole, a Copy turn's own workspace's folder.
 func TestRunnerFoldersHeldToReach(t *testing.T) {
 	t.Parallel()
 	e, _, held, other := reportEnv(t)
 	withAgents(t, e)
 	grants := map[string]run.Grant{}
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, grants)
-	for _, mode := range []string{store.ModeDirect, store.ModeCopy, store.ModeSandbox} {
-		resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(fmt.Sprintf(`{"folder_ref":%q,"machine":%q,"mode":%q}`, held, e.fr.Machine(), mode))))
-		var w store.Workspace
-		if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &w) != nil {
-			t.Fatalf("a %s workspace: %d %s", mode, resp.StatusCode, raw)
-		}
-		s := e.makeSession(t, w.ID)
+	for _, mode := range []string{store.ModeDirect, store.ModeCopy} {
+		s := e.makeSession(t, e.makeWorkspace(t, held, e.fr.Machine(), mode == store.ModeCopy))
 		grants["tok_"+mode] = run.Grant{Session: s, Turn: "t_" + mode, Root: s}
 	}
 	for tok, want := range map[string][]string{
-		token:         {held, other, "fld_00000000000000aa"},
-		"tok_direct":  {held, other, "fld_00000000000000aa"},
-		"tok_copy":    {held},
-		"tok_sandbox": {held},
+		token:        {held, other, "fld_00000000000000aa"},
+		"tok_direct": {held, other, "fld_00000000000000aa"},
+		"tok_copy":   {held},
 	} {
 		var list RunnerList
 		if err := json.Unmarshal([]byte(getAs(t, e, tok, "/api/v0/runners")), &list); err != nil {

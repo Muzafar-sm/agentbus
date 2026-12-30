@@ -15,7 +15,7 @@ import (
 // submitted, which they give for a turn no runner has started.
 func TestOpenAPITurnStateFieldsNameEveryState(t *testing.T) {
 	t.Parallel()
-	states := []string{queue.TurnSubmitted, queue.TurnWorking, queue.TurnWaitingForApproval,
+	states := []string{queue.TurnSubmitted, queue.TurnWorking,
 		queue.TurnCompleted, queue.TurnFailed, queue.TurnCanceled}
 	doc := loadSpec(t)
 	names := make([]string, 0, len(doc.Components.Schemas))
@@ -45,22 +45,21 @@ func TestOpenAPITurnStateFieldsNameEveryState(t *testing.T) {
 	}
 }
 
-// /diff and /record give submitted for a turn no runner has started, as
+// /record gives submitted for a turn no runner has started, as
 // GET /api/v0/turns/{id} does.
-func TestDiffAndRecordSaySubmitted(t *testing.T) {
+func TestRecordSaysSubmitted(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
-	e.q.ReadAppliedWith(e.store.Applied) // as the server wires it
 	ref, machine := e.folderRef(t, t.TempDir())
-	e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine})
-	sess := e.makeSession(t, e.makeWorkspace(t, ref, machine, true))
+	e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine})
+	sess := e.makeSession(t, e.makeWorkspace(t, ref, machine, false))
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(
 		`{"session":"`+sess+`","agent":"claude","prompt":"first"}`)))
 	var st Started
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.Turn == "" {
 		t.Fatalf("POST /api/v0/turns: %d %s", resp.StatusCode, raw)
 	}
-	for _, route := range []string{"diff", "record"} {
+	for _, route := range []string{"record"} {
 		resp, raw := do(t, e.req(t, "GET", "/api/v0/turns/"+st.Turn+"/"+route, nil))
 		var got struct{ State string }
 		if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(raw), &got) != nil || got.State != queue.TurnSubmitted {

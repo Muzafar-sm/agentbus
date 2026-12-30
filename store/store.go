@@ -66,13 +66,18 @@ CREATE INDEX IF NOT EXISTS events_idempotency ON events(json_extract(data, '$.id
 -- spells the same expression, as the queries in this package do.
 -- An event by its id, within its session and turn (AppendOnce, EventByID).
 CREATE INDEX IF NOT EXISTS events_id ON events(session, turn, json_extract(data, '$.id'));
--- A workspace's events by the workspace they name (Applied, lastAction,
--- WorkspaceOutcome, LatestPreview).
+-- A workspace's events by the workspace they name (Workspace).
 CREATE INDEX IF NOT EXISTS events_workspace ON events(json_extract(data, '$.workspace'), kind);
 -- A turn's workspace: the one its turn.started names, else its session
 -- (resolvedWorkspace).
 CREATE INDEX IF NOT EXISTS events_turn_workspace ON events((COALESCE(NULLIF(json_extract(data, '$.workspace'), ''), session)), session, turn)
 	WHERE kind = 'turn.started';
+-- An integration's calls, in order (LastIntegrationCall).
+CREATE INDEX IF NOT EXISTS events_integration ON events(json_extract(data, '$.integration'), seq)
+	WHERE kind = 'integration.completed';
+-- The runs of one automation, by its name, in order (LastRuns, RunPage).
+CREATE INDEX IF NOT EXISTS events_automation_run ON events(json_extract(data, '$.automation.name'), seq)
+	WHERE kind = 'automation.run.started';
 -- A session's events of one kind, and a turn's: the turn list counts a turn's
 -- calls and numbers its turns through them without reading an event's row.
 -- Each ends in its equality columns, so the seq (the rowid) that follows
@@ -99,6 +104,13 @@ CREATE INDEX IF NOT EXISTS events_replies ON events(kind, session, turn, COALESC
 	json_extract(data, '$.usage.cache_write_30m_tokens'), json_extract(data, '$.usage.cache_write_12h_tokens'),
 	json_extract(data, '$.usage.output_incomplete'), json_extract(data, '$.cost_usd'), json_extract(data, '$.cost_complete'))
 	WHERE kind = 'model.responded';
+-- Every field of a reply a cost is summed by (costsSQL), by the reply's time,
+-- so a week's cost reads that week's entries and no reply's row.
+CREATE INDEX IF NOT EXISTS events_costs ON events(kind, time, session, turn,
+	json_extract(data, '$.key_id'), json_extract(data, '$.agent_key_id'), json_extract(data, '$.to'),
+	json_extract(data, '$.model'), json_type(data, '$.usage'),
+	json_extract(data, '$.cost_usd'), json_extract(data, '$.cost_complete'))
+	WHERE kind = 'model.responded';
 -- A model call is one turn's: its first event claims its exchange here, in
 -- the same step as the event's write (appendIn), and an event of another
 -- turn naming it is never stored (ErrCallOfAnotherTurn). A schema rule, so
@@ -109,6 +121,27 @@ CREATE TABLE IF NOT EXISTS call_turns (
 	session  TEXT NOT NULL,
 	turn     TEXT NOT NULL
 );
+-- The runs of automations with something left to do, by the seq of their start:
+-- those that have not ended, and those that have (ended) whose result has yet to
+-- reach the session that hears it (hears). An index over the events, written in
+-- the same step as they are (appendIn), so control reads what is left and never
+-- every run (OpenRuns, RunsToDeliver). The events are the truth: without its
+-- mark in meta it is made of them again.
+CREATE TABLE IF NOT EXISTS left_runs (
+	seq   INTEGER PRIMARY KEY,
+	run   TEXT NOT NULL UNIQUE,
+	hears INTEGER NOT NULL,
+	ended INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS left_runs_ended ON left_runs(ended, seq);
+-- Of the open runs of left_runs, by the seq of their start: what each is below,
+-- its automation and every run it carries. Kept and made again with left_runs.
+CREATE TABLE IF NOT EXISTS runs_below (
+	above TEXT NOT NULL,
+	seq   INTEGER NOT NULL,
+	PRIMARY KEY (above, seq)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS runs_below_seq ON runs_below(seq);
 -- folder_grants was retired with the file routes (his call, 2026-11-25). A
 -- record made before keeps its table; nothing reads or writes it.
 -- The owner of this record: one row, made once. Every event names it (owner).
@@ -159,6 +192,11 @@ type Store struct {
 	idx *indexer
 	// idxStopped: Close has stopped the feeder; none starts after.
 	idxStopped bool
+	// placeBounds bound the feeder's batches and a search's walk of the
+	// places (searchplaces.go); a test makes them small.
+	placeBounds placeBounds
+	// placesTo, under mu, is the seq the places were last seen filled to.
+	placesTo int64
 	// pieceRead, when set, is told of each piece Search reads: a test's
 	// hook, to see which pieces the search index let it skip.
 	pieceRead func(hash string)
@@ -251,7 +289,7 @@ func OpenReadOnly(path string) (*Store, error) {
 		return nil, fmt.Errorf("store: open %s read-only: %w", path, err)
 	}
 	r.SetMaxOpenConns(4)
-	return &Store{r: r, w: r, subs: map[chan struct{}]struct{}{}}, nil
+	return &Store{r: r, w: r, subs: map[chan struct{}]struct{}{}, placeBounds: searchPlaceBounds}, nil
 }
 
 func openLocked(path string) (*Store, error) {
@@ -266,7 +304,7 @@ func openLocked(path string) (*Store, error) {
 		return nil, fmt.Errorf("store: open: %w", err)
 	}
 	w.SetMaxOpenConns(1)
-	s := &Store{w: w, subs: map[chan struct{}]struct{}{}}
+	s := &Store{w: w, subs: map[chan struct{}]struct{}{}, placeBounds: searchPlaceBounds}
 	if err := s.init(); err != nil {
 		_ = w.Close()
 		return nil, err
@@ -384,6 +422,16 @@ func (s *Store) init() error {
 		return fmt.Errorf("store: keep plan readings: %w", err)
 	}
 	step("plan_readings")
+	var kept int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM meta WHERE key = 'left_runs' AND value = '` + indexRunsMark + `'`).Scan(&kept); err != nil {
+		return fmt.Errorf("store: index runs: %w", err)
+	}
+	if kept == 0 {
+		if _, err := tx.Exec(indexRunsSQL); err != nil {
+			return fmt.Errorf("store: index runs: %w", err)
+		}
+	}
+	step("left_runs")
 	// The next seq follows the highest the record holds, or the floor a
 	// rewrite kept when it left out the newest events (store/compact.go,
 	// seqFloorKey), so a seq is never handed out twice.
@@ -522,10 +570,11 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 	if s.closed {
 		return e, false, ErrClosed
 	}
-	if !claims(e) {
+	if !claims(e) && !indexed(e) {
 		out, stored, err = s.appendIn(s.w, e)
 	} else {
-		// A call's claim and its event are one transaction.
+		// A call's claim and its event are one transaction, and so are a
+		// run's event and its place in left_runs.
 		tx, terr := s.w.Begin()
 		if terr != nil {
 			return e, false, fmt.Errorf("store: write %s: %w", e.Kind, terr)
@@ -553,20 +602,26 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_, stored, err = s.appendOnceAllLocked(evs)
+	return stored, err
+}
+
+// appendOnceAllLocked is AppendOnceAll with s.mu held. out is evs as stored.
+func (s *Store) appendOnceAllLocked(evs []event.Event) (out []event.Event, stored []bool, err error) {
 	if s.closed {
-		return nil, ErrClosed
+		return nil, nil, ErrClosed
 	}
 	tx, err := s.w.Begin()
 	if err != nil {
-		return nil, fmt.Errorf("store: write events: %w", err)
+		return nil, nil, fmt.Errorf("store: write events: %w", err)
 	}
 	last := s.last
-	fail := func(err error) ([]bool, error) {
+	fail := func(err error) ([]event.Event, []bool, error) {
 		_ = tx.Rollback()
 		s.last = last
-		return nil, err
+		return nil, nil, err
 	}
-	stored = make([]bool, len(evs))
+	out, stored = slices.Clone(evs), make([]bool, len(evs))
 	for i, e := range evs {
 		if e.ID == "" {
 			return fail(errors.New("store: an event sent on needs its id"))
@@ -578,7 +633,7 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 		if n > 0 {
 			continue
 		}
-		if _, stored[i], err = s.appendIn(tx, e); err != nil {
+		if out[i], stored[i], err = s.appendIn(tx, e); err != nil {
 			return fail(err)
 		}
 	}
@@ -588,7 +643,7 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 	if slices.Contains(stored, true) {
 		s.notify()
 	}
-	return stored, nil
+	return out, stored, nil
 }
 
 // ErrCallOfAnotherTurn: an event names a model call another turn's events
@@ -654,11 +709,7 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 	}
 	// Every event reaches the record through here, so no credential does
 	// (event.Event.Clean). The event handed back is the one stored.
-	e, err = e.Clean()
-	if err != nil {
-		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
-	}
-	data, err := json.Marshal(e)
+	e, data, err := e.CleanJSON()
 	if err != nil {
 		return e, false, fmt.Errorf("%w: encode %s: %w", ErrNeverStored, e.Kind, err)
 	}
@@ -675,6 +726,11 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 		e.Seq = 0
 		return e, false, nil
 	}
+	if indexed(e) {
+		if err := indexRun(x, e); err != nil {
+			return e, false, err
+		}
+	}
 	s.last = e.Seq
 	return e, true, nil
 }
@@ -682,6 +738,9 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 // notify signals each reader after a write.
 func (s *Store) notify() {
 	s.committed.Store(s.last)
+	if s.last-s.placesTo >= placeWakeEvents {
+		s.wakeIndex()
+	}
 	for ch := range s.subs {
 		select {
 		case ch <- struct{}{}:
@@ -767,8 +826,9 @@ type Filter struct {
 	// no turn that name Turn as their run (event.Event Run): a probe the
 	// run's agent made. A runner sends a run's calls by it.
 	Run bool
-	// Kinds, with Session and Only and no Turn, keeps only that session's
-	// events of these kinds, and no events.dropped.
+	// Kinds, with Session and Only and no Turn, or with Turn and TurnSession
+	// and no Run, keeps only that session's, or that turn's, events of these
+	// kinds, and no events.dropped.
 	Kinds []string
 }
 
@@ -784,31 +844,12 @@ func (s *Store) After(after int64, f Filter, limit int) ([]Record, error) {
 	return recs, err
 }
 
-// ApprovalEvents returns every approval.requested and approval.decided event in
-// the store, oldest first, decoded. Control derives the pending approvals from
-// them (a requested with no decided for the same approval id), from whichever
-// runner's gateway refused the command. Approvals are low-volume, like
-// plan.usage, so a scan by kind is enough.
-func (s *Store) ApprovalEvents() ([]event.Event, error) {
-	rows, err := s.r.Query(`SELECT data FROM events WHERE kind IN (?, ?) ORDER BY seq`,
-		string(event.ApprovalRequested), string(event.ApprovalDecided))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []event.Event
-	for rows.Next() {
-		var data []byte
-		if err := rows.Scan(&data); err != nil {
-			return nil, err
-		}
-		var e event.Event
-		if err := json.Unmarshal(data, &e); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
+// turnKindsSQL reads a page of a turn's events of n kinds. The page's seqs come
+// from events_turn_kind alone, so no event of another kind is read.
+func turnKindsSQL(n int) string {
+	return `SELECT seq, kind, data FROM events WHERE seq IN (
+		SELECT seq FROM events INDEXED BY events_turn_kind WHERE session = ? AND turn = ? AND kind IN (?` + strings.Repeat(",?", n-1) + `)
+			AND seq > ? ORDER BY seq LIMIT ?) ORDER BY seq`
 }
 
 // Page returns events with seq greater than after, oldest first: at most
@@ -827,6 +868,12 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 				SELECT seq, kind, data FROM events WHERE session = ? AND turn = '' AND seq > ? AND json_extract(data, '$.run') = ?
 			) ORDER BY seq LIMIT ?`,
 			f.TurnSession, f.Turn, after, f.TurnSession, after, f.Turn, limit+1)
+	} else if f.Turn != "" && f.TurnSession != "" && len(f.Kinds) > 0 {
+		args := []any{f.TurnSession, f.Turn}
+		for _, k := range f.Kinds {
+			args = append(args, k)
+		}
+		rows, err = s.r.Query(turnKindsSQL(len(f.Kinds)), append(args, after, limit+1)...)
 	} else if f.Turn != "" && f.TurnSession != "" {
 		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE turn = ? AND session = ? AND seq > ? AND kind <> 'session.status_changed' ORDER BY seq LIMIT ?`,
 			f.Turn, f.TurnSession, after, limit+1)
@@ -1014,7 +1061,8 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 	return c, nil
 }
 
-// madeHere is a session.created that names a workspace: AgentBus made the
+// madeHere is a session.created that names a workspace, or for a session with no
+// folder the session whose scratch it works in (ScratchOf): AgentBus made the
 // session (POST /api/v0/sessions), so it builds every turn's context from its
 // own record and the session takes its next turn whatever its turns ran. A
 // session first seen from a terminal has none. The session list's resumable
@@ -1035,8 +1083,6 @@ func (s *Store) Made(session string) (bool, error) {
 // SessionHarness returns the harness of the session's own agent
 // (session.agent), such as claude, or shell for a command session: the
 // session row's agent (ownHarness). It is "" for a session with no agent.
-// Control shows it as the agent that asked for an approval, in place of the
-// shell tool the command came from.
 func (s *Store) SessionHarness(session string) (string, error) {
 	var id, h string
 	err := s.r.QueryRow(`SELECT COALESCE(json_extract(data, '$.agent_id'), ''), COALESCE(json_extract(data, '$.agent'), '')
@@ -1205,6 +1251,29 @@ func (s *Store) OpenHoldsOfTurn(turn string) ([]OpenHold, error) {
 		}
 		h.Hold = hold.String
 		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// OpenTurns lists the turns of session's holds opened and not closed, one for
+// each hold: "" for a run.started that named no turn.
+func (s *Store) OpenTurns(session string) ([]string, error) {
+	rows, err := s.r.Query(`SELECT MAX(turn) FROM events
+		WHERE session = ? AND kind IN ('run.started', 'run.ended')
+		GROUP BY json_extract(data, '$.hold')
+		HAVING SUM(kind = 'run.started') > 0 AND SUM(kind = 'run.ended') = 0
+		ORDER BY MIN(seq)`, session)
+	if err != nil {
+		return nil, fmt.Errorf("store: read holds: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var turn sql.NullString
+		if err := rows.Scan(&turn); err != nil {
+			return nil, fmt.Errorf("store: read holds: %w", err)
+		}
+		out = append(out, turn.String)
 	}
 	return out, rows.Err()
 }

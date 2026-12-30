@@ -12,56 +12,31 @@ import (
 )
 
 // Workspace is a workspace as its events describe it. A workspace is where
-// turns run: it owns the folder, the machine, the sandbox mode (a copy behind a
-// wall, or the person's real folder), its checkpoints, Apply and Discard. One
-// workspace backs the sessions that run in it: the person's and any it asks,
-// which share its one copy.
+// turns run: a folder on a machine, and the one line its turns share, those of
+// every session in it.
 //
-// The core facts (folder, folder_ref, machine, sandbox, created) come from the
-// single workspace.created. The apply and discard history comes from the
-// workspace's workspace.applied and workspace.discarded, and, for a workspace
-// migrated from a pre-workspace session, its old turn.applied events (read the
-// same way, since a migrated workspace's id is its session's id). head_turn is
-// the workspace's latest turn that recorded a changeset.
+// All of it comes from the single workspace.created.
 type Workspace struct {
 	ID        string `json:"workspace"`
 	Folder    string `json:"folder,omitempty" doc:"The person's folder the workspace runs in, for a workspace made before 0.6.11. Absent since: control keeps no path, and GET /api/v0/folders names the folder of folder_ref and machine."`
 	FolderRef string `json:"folder_ref,omitempty" doc:"The folder's reference (fld_ and 16 hex digits), as its connector issued it."`
 	Machine   string `json:"machine,omitempty" doc:"The machine that owns the folder (con_ and 16 hex digits). Absent only on a workspace recorded before machines were named."`
-	Sandbox   bool   `json:"sandbox" doc:"True for a copy behind a wall (mode copy or sandbox), false for the person's real folder (mode direct). Kept for clients from before mode."`
-	// Mode is the workspace's mode, one of ModeDirect, ModeCopy and
-	// ModeSandbox, from its workspace.created: Sandbox false is direct, and
-	// a copy is sandbox when the event's mode says so, else copy.
-	Mode string `json:"mode" doc:"The mode. direct: turns run in the person's folder as it is, with no wall and no permission rules. copy: turns run in a copy behind the Copy wall, with no permission rules; their changes reach the folder only by an apply. sandbox: as copy, and its turns run under the permission rules (allow, ask, forbid, the tool rules), in the Sandbox wall."`
+	// Mode is ModeDirect or ModeCopy, from its workspace.created (modeOf). The
+	// place of a scratch has none.
+	Mode string `json:"mode" doc:"The mode. direct: turns run in the person's folder as it is. copy: a workspace from before 0.7.7, whose turns ran in a copy of the folder. Copy is retired, so it takes no more turns. One made as sandbox by a release before 0.7.4 reads as copy."`
 	// Folders are the workspace's folders, in order: one for a workspace made
 	// with one folder (also in Folder and FolderRef, as before), several for
 	// one made with several (Folder and FolderRef then empty, so nothing reads
 	// one folder as the whole workspace). Empty for a workspace with no folder.
 	Folders []WorkspaceFolder `json:"folders,omitempty" doc:"The workspace's folders, in order. One for a workspace with one folder, which folder and folder_ref also name; several for a workspace made with several, whose folder and folder_ref are then absent."`
 	Created time.Time         `json:"created" doc:"When the workspace was created."`
+	// ScratchOwn, on the place of a scratch only (api's scratchPlace, never
+	// stored or shown): its session was asked for with scratch own.
+	ScratchOwn bool `json:"-"`
 	// From: the workspace's copy is made from another workspace's copy, at one
 	// of its checkpoints (workspace.created's made_from). Nil for one made from
 	// its folders.
-	// Asked: AgentBus made it for an asked session (event.Event.Asked).
-	Asked bool                 `json:"asked,omitempty" doc:"True for a workspace AgentBus made for an asked agent whose mode was narrower than its asker's workspace (ask_agent, review_turn). Its copy is put away when a turn of it ends with nothing left to apply. Absent otherwise."`
-	From  *event.WorkspaceFrom `json:"from,omitempty" doc:"For a workspace made from another workspace's copy: that workspace and the checkpoint its copy starts from. Its changes are kept in the record and never applied to the folders. Absent for a workspace made from its folders."`
-	// HeadTurn is the workspace's latest turn that recorded a changeset
-	// (turn.changed), the turn an apply would go up to. Empty when no turn of
-	// the workspace has ended with a changeset.
-	HeadTurn string `json:"head_turn,omitempty" doc:"The workspace's latest turn that recorded a changeset; an apply goes up to it. Absent when none has."`
-	// AppliedTurn is the turn the workspace's latest successful apply went up
-	// to (workspace.applied, or a pre-workspace turn.applied with result
-	// applied). Empty when nothing was applied.
-	AppliedTurn string `json:"applied_turn,omitempty" doc:"The turn the workspace's latest successful apply went up to. Absent when nothing was applied."`
-	// DiscardedAt is set when the workspace's latest apply-or-discard action
-	// was a discard, so its unapplied changes were dropped and no apply has run
-	// since. Nil otherwise.
-	DiscardedAt *time.Time `json:"discarded_at,omitempty" doc:"When the workspace's latest action was a discard. Absent when its latest action was an apply, or it has neither."`
-	Closed      *time.Time `json:"closed,omitempty" doc:"When the copy was removed, by Close or by AgentBus putting it away once its work was settled and quiet. Absent once a later turn starts and rebuilds it."`
-	// LastAction is the newest outcome of an apply, discard, update or close
-	// of the workspace, as the record holds it. The routes answer before the
-	// work runs and name the outcome's id; this is where a caller reads it.
-	LastAction *event.Event `json:"last_action,omitempty" doc:"The newest outcome of an apply, discard, update or close of the workspace, as the record holds it: workspace.applied (applied, refused with the files and why, or failed), workspace.discarded, workspace.updated (updated, merged or conflict, with the files), workspace.closed, or workspace.failed (the action did nothing, and why). Those routes answer 202 before the work runs and name the event it will be; read your own by that event with GET /api/v0/workspaces/{id}/outcome, since a later action replaces this one. Absent when the workspace has had none."`
+	From *event.WorkspaceFrom `json:"from,omitempty" doc:"For a workspace made from another workspace's copy: that workspace and the checkpoint its copy starts from. Its changes are kept in the record and never applied to the folders. Absent for a workspace made from its folders."`
 }
 
 // WorkspaceFolder is one folder of a workspace.
@@ -73,20 +48,18 @@ type WorkspaceFolder struct {
 
 // A workspace's modes (Workspace.Mode).
 const (
-	ModeDirect  = "direct"
-	ModeCopy    = "copy"
-	ModeSandbox = "sandbox"
+	ModeDirect = "direct"
+	ModeCopy   = "copy"
 )
 
-// modeOf is a workspace's mode from its workspace.created's sandbox and mode.
-func modeOf(sandbox bool, mode string) string {
-	switch {
-	case !sandbox:
-		return ModeDirect
-	case mode == ModeSandbox:
-		return ModeSandbox
+// modeOf is a workspace's mode from its workspace.created's sandbox. That
+// event's mode adds nothing: one that says sandbox, from a release before
+// 0.7.4, is a copy.
+func modeOf(sandbox bool) string {
+	if sandbox {
+		return ModeCopy
 	}
-	return ModeCopy
+	return ModeDirect
 }
 
 // ErrNoWorkspace means no workspace.created names the id.
@@ -102,15 +75,14 @@ const resolvedWorkspace = `COALESCE(NULLIF(json_extract(ts.data, '$.workspace'),
 // workspace.created names it.
 func (s *Store) Workspace(id ids.WorkspaceID) (w Workspace, found bool, err error) {
 	w.ID = string(id)
-	var folder, ref, machine, list, from, mode sql.NullString
-	var sandbox, asked int
+	var folder, ref, machine, list, from sql.NullString
+	var sandbox int
 	var created int64
 	err = s.r.QueryRow(`SELECT json_extract(data, '$.folder'), json_extract(data, '$.folder_ref'),
 			json_extract(data, '$.machine'), COALESCE(json_extract(data, '$.sandbox'), 0), time,
-			json_extract(data, '$.folders'), json_extract(data, '$.made_from'), json_extract(data, '$.mode'),
-			COALESCE(json_extract(data, '$.asked'), 0)
+			json_extract(data, '$.folders'), json_extract(data, '$.made_from')
 		FROM events WHERE kind = ? AND json_extract(data, '$.workspace') = ? ORDER BY seq LIMIT 1`,
-		string(event.WorkspaceCreated), string(id)).Scan(&folder, &ref, &machine, &sandbox, &created, &list, &from, &mode, &asked)
+		string(event.WorkspaceCreated), string(id)).Scan(&folder, &ref, &machine, &sandbox, &created, &list, &from)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, false, nil
 	}
@@ -138,86 +110,13 @@ func (s *Store) Workspace(id ids.WorkspaceID) (w Workspace, found bool, err erro
 		}
 		w.From = &f
 	}
-	w.Sandbox = sandbox != 0
-	w.Asked = asked != 0
-	w.Mode = modeOf(w.Sandbox, mode.String)
+	w.Mode = modeOf(sandbox != 0)
 	w.Created = time.Unix(0, created).UTC()
-	if err := s.workspaceState(&w); err != nil {
-		return w, false, err
-	}
 	return w, true, nil
 }
 
-// workspaceState fills HeadTurn, AppliedTurn and DiscardedAt from the
-// workspace's applied state (Applied), the one fold the queue reads too.
-func (s *Store) workspaceState(w *Workspace) error {
-	a, err := s.Applied(ids.WorkspaceID(w.ID))
-	if err != nil {
-		return err
-	}
-	w.HeadTurn, w.AppliedTurn, w.DiscardedAt = a.Head(), a.AppliedTurn, a.DiscardedAt
-	w.Closed = a.ClosedAt
-	last, found, err := s.lastAction(w.ID)
-	if err != nil {
-		return err
-	}
-	if found {
-		w.LastAction = &last
-	}
-	return nil
-}
-
-// An outcome of a workspace's action, by its id, and its latest: each one
-// read of events_workspace.
-const (
-	workspaceOutcomeSQL = `SELECT data FROM events WHERE kind IN ('workspace.applied', 'workspace.discarded',
-		'workspace.updated', 'workspace.closed', 'workspace.failed')
-		AND json_extract(data, '$.workspace') = ? AND json_extract(data, '$.id') = ? ORDER BY seq LIMIT 1`
-	lastActionSQL = `SELECT data FROM events WHERE kind IN ('workspace.applied', 'workspace.discarded',
-		'workspace.updated', 'workspace.closed', 'workspace.failed')
-		AND json_extract(data, '$.workspace') = ? ORDER BY seq DESC LIMIT 1`
-)
-
-// WorkspaceOutcome reads the outcome of one apply, discard, update or close
-// of the workspace by its event id, the id the route's 202 named. found is
-// false while the action has not run (or the id names none of ws's outcomes).
-// last_action holds only the newest, so a caller whose action was followed by
-// another reads its own here.
-func (s *Store) WorkspaceOutcome(ws, id string) (e event.Event, found bool, err error) {
-	var data string
-	err = s.r.QueryRow(workspaceOutcomeSQL, ws, id).Scan(&data)
-	if errors.Is(err, sql.ErrNoRows) {
-		return e, false, nil
-	}
-	if err != nil {
-		return e, false, fmt.Errorf("store: read outcome: %w", err)
-	}
-	if err := json.Unmarshal([]byte(data), &e); err != nil {
-		return e, false, fmt.Errorf("store: read outcome: %w", err)
-	}
-	return e, true, nil
-}
-
-// lastAction reads the workspace's newest outcome of an apply, discard, update
-// or close (LastAction). A pre-workspace turn.applied is not one: it names a
-// session, and its workspace's routes never queued it.
-func (s *Store) lastAction(ws string) (e event.Event, found bool, err error) {
-	var data string
-	err = s.r.QueryRow(lastActionSQL, ws).Scan(&data)
-	if errors.Is(err, sql.ErrNoRows) {
-		return e, false, nil
-	}
-	if err != nil {
-		return e, false, fmt.Errorf("store: read last action: %w", err)
-	}
-	if err := json.Unmarshal([]byte(data), &e); err != nil {
-		return e, false, fmt.Errorf("store: read last action: %w", err)
-	}
-	return e, true, nil
-}
-
 // Workspaces lists every workspace, newest first. Low volume: one read per
-// workspace for its apply/discard state.
+// workspace.
 func (s *Store) Workspaces() ([]Workspace, error) {
 	rows, err := s.r.Query(`SELECT json_extract(data, '$.workspace') FROM events
 		WHERE kind = ? ORDER BY seq DESC`, string(event.WorkspaceCreated))
@@ -321,40 +220,23 @@ func (s *Store) SessionWorkspace(session string) (workspace, title string, found
 	return ws.String, t.String, true, nil
 }
 
-// SessionReviews reads what a review session reviews, from its
-// session.created: the one turn (ReviewsTurn), or the one workspace whose
-// unapplied set it reviews (ReviewsWorkspace). Both are empty for any other
-// session.
-func (s *Store) SessionReviews(session string) (turn, workspace string, err error) {
-	var t, w sql.NullString
-	err = s.r.QueryRow(`SELECT json_extract(data, '$.reviews_turn'), json_extract(data, '$.reviews_workspace') FROM events
-		WHERE kind = ? AND session = ? ORDER BY seq LIMIT 1`, string(event.SessionCreated), session).Scan(&t, &w)
+// SessionOpening is what session's session.created says of who opened it: its
+// origin, whose Session is the one it is below, and the keys it belongs to. Both are
+// empty for a session with none; no owners also for one from before 0.7.6.
+func (s *Store) SessionOpening(session string) (by event.Origin, owners []string, err error) {
+	var origin, keys string
+	err = s.r.QueryRow(`SELECT COALESCE(json_extract(data, '$.origin'), '{}'), COALESCE(json_extract(data, '$.owners'), '[]') FROM events
+		WHERE kind = ? AND session = ? ORDER BY seq LIMIT 1`, string(event.SessionCreated), session).Scan(&origin, &keys)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", nil
+		return by, nil, nil
+	}
+	if err == nil {
+		err = errors.Join(json.Unmarshal([]byte(origin), &by), json.Unmarshal([]byte(keys), &owners))
 	}
 	if err != nil {
-		return "", "", fmt.Errorf("store: read session reviews: %w", err)
+		return event.Origin{}, nil, fmt.Errorf("store: read who opened a session: %w", err)
 	}
-	return t.String, w.String, nil
-}
-
-// SessionAsker reads the session that opened session (its session.created
-// origin), set when a turn token created the session so only that token's tree
-// may start the session's turn. found is false (asker "") when the session has
-// no session.created or it was opened by an API key (no asker). It is the
-// one source askChecks uses to tell an asked session from any other session in
-// the same workspace.
-func (s *Store) SessionAsker(session string) (asker string, found bool, err error) {
-	var a sql.NullString
-	err = s.r.QueryRow(`SELECT json_extract(data, '$.origin.session') FROM events
-		WHERE kind = ? AND session = ? ORDER BY seq LIMIT 1`, string(event.SessionCreated), session).Scan(&a)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("store: read session asker: %w", err)
-	}
-	return a.String, a.String != "", nil
+	return by, owners, nil
 }
 
 // WorkspaceMaker is the session whose turn made workspace id (its
@@ -394,4 +276,58 @@ func (s *Store) EnsureDirectWorkspace(session, folder, folderRef, machine string
 	_, err := s.AppendOnce(event.Event{ID: "wc_" + session, Kind: event.WorkspaceCreated,
 		Time: time.Now().UTC(), Workspace: session, Folder: folder, FolderRef: folderRef, Machine: machine, Sandbox: &sb, Mode: ModeDirect})
 	return err
+}
+
+// workspaceSessionsSQL is every (workspace, session) pair the record binds:
+// a session.created or a turn.started that names its workspace. A session of
+// no workspace field (from before workspaces) is its own workspace.
+const workspaceSessionsSQL = `SELECT DISTINCT COALESCE(NULLIF(json_extract(data, '$.workspace'), ''), session), session FROM events
+	WHERE kind IN ('session.created', 'turn.started') AND session <> ''`
+
+// SessionsIn are the sessions of workspace ws, in one read: those whose
+// session.created or turn.started names it, and ws itself when the record
+// knows a session of that id from before workspaces. A policy's rule on a
+// session holds for the workspace that holds it (api, decideWorkspace).
+func (s *Store) SessionsIn(ws ids.WorkspaceID) ([]string, error) {
+	rows, err := s.r.Query(`SELECT session FROM events WHERE json_extract(data, '$.workspace') = ?1 AND kind IN ('session.created', 'turn.started') AND session <> ''
+		UNION SELECT session FROM events WHERE session = ?1 AND kind IN ('session.created', 'turn.started') AND COALESCE(json_extract(data, '$.workspace'), '') = ''
+		ORDER BY 1`, string(ws))
+	if err != nil {
+		return nil, fmt.Errorf("store: read the workspace's sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: read the workspace's sessions: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read the workspace's sessions: %w", err)
+	}
+	return out, nil
+}
+
+// WorkspaceSessions are the sessions of every workspace, by workspace, in one
+// read: what a list of workspaces asks a policy about, once per request.
+func (s *Store) WorkspaceSessions() (map[ids.WorkspaceID][]string, error) {
+	rows, err := s.r.Query(workspaceSessionsSQL)
+	if err != nil {
+		return nil, fmt.Errorf("store: read the workspaces' sessions: %w", err)
+	}
+	defer rows.Close()
+	out := map[ids.WorkspaceID][]string{}
+	for rows.Next() {
+		var ws, session string
+		if err := rows.Scan(&ws, &session); err != nil {
+			return nil, fmt.Errorf("store: read the workspaces' sessions: %w", err)
+		}
+		out[ids.WorkspaceID(ws)] = append(out[ids.WorkspaceID(ws)], session)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read the workspaces' sessions: %w", err)
+	}
+	return out, nil
 }

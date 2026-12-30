@@ -1,0 +1,22 @@
+package: claude
+kind: agent
+version: 2
+title: Claude
+description: |
+  A general agent on Claude Code, with no special role.
+needs:
+  policy:
+    forbid:
+      - action: permissions
+  runner:
+    - name: claude
+      short: Install Claude Code
+      url: https://code.claude.com/docs/en/setup
+      how: >-
+        Install Claude Code on the machine that runs your turns:
+        curl -fsSL https://claude.ai/install.sh | bash. Then sign in to it there.
+spec:
+  name: claude
+  harness: claude
+  access: subscription
+  mode: direct

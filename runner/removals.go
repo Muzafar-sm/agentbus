@@ -1,8 +1,8 @@
 package runner
 
-// Remove jobs: what an archived session, or an agent the person removed, holds
-// on this machine goes (queue/remove.go). Control decided it, by an event of
-// its record the job names; this runner never decides one. The removal itself
+// Remove jobs: what an archived session, or an agent the person removed (its
+// home and its cache), holds on this machine goes (queue/remove.go). Control
+// decided it, by an event of its record the job names; this runner never decides one. The removal itself
 // is reclaimDisk's, as every removal of the runner's is (reclaimRecorded).
 //
 // The order is the record's. Every turn carries the record's place it was made
@@ -22,7 +22,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/workspace"
@@ -30,7 +29,8 @@ import (
 
 // orderFolder is the folder in the runner's state that keeps, by session home
 // ("s.<session>") and by copy ("c.<key>"), the record's place of the latest
-// turn that ran there.
+// turn that ran there. The marks of the scratches this runner made are beside
+// them (scratchMark).
 const orderFolder = "record-order"
 
 // orderPath is the file of name in orderFolder, or "" when the runner keeps no
@@ -103,36 +103,46 @@ func (r *Runner) markRan(job queue.Job) error {
 // removal could not be told from one decided after it.
 const notMarked = "this runner could not write to its state folder, so the turn did not start. Check that its disk has room and that the folder may be written, and send the turn again"
 
-// agentUse counts the turns running in each agent's own home on this runner,
-// and lets a removal of a home wait until none does.
-type agentUse struct {
+// uses counts the turns that use each folder several turns share on this
+// runner, and lets a removal of one wait until none does: an agent's own home,
+// by the agent, and an agent's cache, by the key its turns act with.
+type uses[K comparable] struct {
 	mu sync.Mutex
-	n  map[ids.AgentID]int
-	// free is closed when the home's last turn ends, or its removal does.
-	free map[ids.AgentID]chan struct{}
+	n  map[K]int
+	// free is closed when the folder's last turn ends, or its removal does.
+	free map[K]chan struct{}
 }
 
-// removing is agentUse's count of a home that is being removed.
+// removing is the count of a folder that is being removed.
 const removing = -1
 
-// take changes agent's count when may says it can, waiting for the home to be
-// free otherwise; it says false when stop closed or ctx ended first.
-func (u *agentUse) take(ctx context.Context, stop <-chan struct{}, agent ids.AgentID, may func(n int) (int, bool)) bool {
+// change changes k's count when may says it can. When it cannot, it answers
+// what closes once the folder is free.
+func (u *uses[K]) change(k K, may func(n int) (int, bool)) (free <-chan struct{}, ok bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.n == nil {
+		u.n, u.free = map[K]int{}, map[K]chan struct{}{}
+	}
+	n, ok := may(u.n[k])
+	if !ok {
+		return u.free[k], false
+	}
+	if u.free[k] == nil {
+		u.free[k] = make(chan struct{})
+	}
+	u.n[k] = n
+	return nil, true
+}
+
+// take is change that waits for the folder to be free; it says false when stop
+// closed or ctx ended first.
+func (u *uses[K]) take(ctx context.Context, stop <-chan struct{}, k K, may func(n int) (int, bool)) bool {
 	for {
-		u.mu.Lock()
-		if u.n == nil {
-			u.n, u.free = map[ids.AgentID]int{}, map[ids.AgentID]chan struct{}{}
-		}
-		if n, ok := may(u.n[agent]); ok {
-			if u.free[agent] == nil {
-				u.free[agent] = make(chan struct{})
-			}
-			u.n[agent] = n
-			u.mu.Unlock()
+		free, ok := u.change(k, may)
+		if ok {
 			return true
 		}
-		free := u.free[agent]
-		u.mu.Unlock()
 		select {
 		case <-free:
 		case <-stop:
@@ -143,34 +153,43 @@ func (u *agentUse) take(ctx context.Context, stop <-chan struct{}, agent ids.Age
 	}
 }
 
-// leave ends one use of agent's home, a turn's or a removal's.
-func (u *agentUse) leave(agent ids.AgentID) {
+// leave ends one use of k, a turn's or a removal's.
+func (u *uses[K]) leave(k K) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.n[agent]--; u.n[agent] <= 0 {
-		close(u.free[agent])
-		delete(u.n, agent)
-		delete(u.free, agent)
+	if u.n[k]--; u.n[k] <= 0 {
+		close(u.free[k])
+		delete(u.n, k)
+		delete(u.free, k)
 	}
 }
 
-// use is a turn's use of agent's home, until leave.
-func (u *agentUse) use(ctx context.Context, stop <-chan struct{}, agent ids.AgentID) bool {
-	return u.take(ctx, stop, agent, func(n int) (int, bool) { return n + 1, n != removing })
+// use is a turn's use of k, until leave.
+func (u *uses[K]) use(ctx context.Context, stop <-chan struct{}, k K) bool {
+	return u.take(ctx, stop, k, func(n int) (int, bool) { return n + 1, n != removing })
 }
 
-// remove is a removal's hold of agent's home once no turn uses it, until leave.
-func (u *agentUse) remove(ctx context.Context, stop <-chan struct{}, agent ids.AgentID) bool {
-	return u.take(ctx, stop, agent, func(n int) (int, bool) { return removing, n == 0 })
+// unused is a removal's hold of k when no turn uses it now.
+func unused(n int) (int, bool) { return removing, n == 0 }
+
+// remove is a removal's hold of k once no turn uses it, until leave.
+func (u *uses[K]) remove(ctx context.Context, stop <-chan struct{}, k K) bool {
+	return u.take(ctx, stop, k, unused)
 }
 
-// recorded is a removal control recorded, for reclaimDisk: the decision, the
-// workspace's copy as control knows it, and the attempt's own stop. done is
-// what reclaimDisk did of it.
+// tryRemove is remove without waiting: false while a turn uses k.
+func (u *uses[K]) tryRemove(k K) bool {
+	_, ok := u.change(k, unused)
+	return ok
+}
+
+// recorded is a removal control recorded, for reclaimDisk: the decision and the
+// attempt's own stop. done is what reclaimDisk did of it. A copy is no part of
+// one: a removal an older control queued may say so (Removal.Copy), and the copy
+// stays.
 type recorded struct {
 	removal queue.Removal
-	copy    queue.Workspace
-	key     workspace.CopyKey // the copy's line, empty for an agent's
+	key     workspace.CopyKey // the workspace's line, empty for an agent's
 	stale   <-chan struct{}
 	done    *removalDone
 }
@@ -179,14 +198,12 @@ type recorded struct {
 // something could not (fixed wording). left: it was let go before it began,
 // since the attempt is no longer current or the runner stops.
 type removalDone struct {
-	files queue.RemovedFiles
-	// copyGone: the workspace has no copy here any more (Result.CopyGone).
-	copyGone bool
-	failed   string
-	left     bool
+	files  queue.RemovedFiles
+	failed string
+	left   bool
 }
 
-// fail and keep add why the copy or the home could not go, or stays: each is
+// fail and keep add why the scratch or the home could not go, or stays: each is
 // said, and neither hides the other's.
 func (d *removalDone) fail(why string) { d.failed = joinWhy(d.failed, why) }
 func (d *removalDone) keep(why string) { d.files.Kept = joinWhy(d.files.Kept, why) }
@@ -206,12 +223,8 @@ func (r *Runner) removeWork(ctx context.Context, at *attempt) (f queue.Finish, o
 		return queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
 			Result: mustJSON(queue.Result{Refused: "the job names no decision of the record, so nothing was removed", Status: http.StatusBadRequest})}, true
 	}
-	w := queue.Workspace{Kind: queue.WorkspaceCopy, Space: string(d.Workspace)}
-	if at.job.Workspace != nil {
-		w = *at.job.Workspace
-	}
 	var done removalDone
-	r.reclaimDisk(ctx, candidate{kind: kindRecorded, why: d.Why, recorded: &recorded{removal: *d, copy: w, key: copyKeyOf(at.job), stale: at.stale, done: &done}})
+	r.reclaimDisk(ctx, candidate{kind: kindRecorded, why: d.Why, recorded: &recorded{removal: *d, key: copyKeyOf(at.job), stale: at.stale, done: &done}})
 	if done.left {
 		return queue.Finish{}, false
 	}
@@ -222,7 +235,7 @@ func (r *Runner) removeWork(ctx context.Context, at *attempt) (f queue.Finish, o
 		default:
 		}
 	}
-	res := queue.Result{Removed: &done.files, CopyGone: done.copyGone}
+	res := queue.Result{Removed: &done.files}
 	if done.failed == "" {
 		return queue.Finish{Status: queue.Finished, Result: mustJSON(res)}, true
 	}

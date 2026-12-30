@@ -18,6 +18,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/queue/queuetest"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
 )
@@ -371,7 +372,7 @@ func TestRecordCompactRunner(t *testing.T) {
 	recordWith(t, filepath.Join(home, "events.db"), "t-held", "t-running", "t-outbox", "t-other")
 	recordWith(t, filepath.Join(runnerStateIn(home), "events.db"), "t-held", "t-lacks", "t-running", "t-outbox", "t-other")
 	jobs := filepath.Join(home, "jobs.db")
-	q, err := queue.Open(jobs, nil, ids.OwnerID("own_test"))
+	q, err := queuetest.Open(jobs, nil, ids.OwnerID("own_test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +432,7 @@ func TestRecordCompactRunnerRefusesAnUnreadableOutboxEntry(t *testing.T) {
 	home := t.TempDir()
 	recordWith(t, filepath.Join(home, "events.db"), "t1")
 	recordWith(t, filepath.Join(runnerStateIn(home), "events.db"), "t1")
-	q, err := queue.Open(filepath.Join(home, "jobs.db"), nil, ids.OwnerID("own_test"))
+	q, err := queuetest.Open(filepath.Join(home, "jobs.db"), nil, ids.OwnerID("own_test"))
 	if err != nil {
 		t.Fatal(err)
 	}

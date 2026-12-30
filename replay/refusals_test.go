@@ -1,10 +1,13 @@
 package replay
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/notice"
 )
 
 // refusalCase is one API format's requests of a turn whose prompt is "one",
@@ -70,7 +73,7 @@ const wallHintText = "the wall's hint: write in $TMPDIR"
 // the vendor gets it.
 func sendRefusal(t *testing.T, r *Replayer, c refusalCase, req string) []string {
 	t.Helper()
-	rw := r.Rewrite("s", "t1", []byte(req))
+	rw := r.Rewrite("s", "t1", []byte(req), allBetas)
 	if rw.Refuse != nil {
 		t.Fatalf("refused: %+v", rw.Events)
 	}
@@ -107,6 +110,9 @@ func TestRefusalReadBringsTheHint(t *testing.T) {
 				got := sendRefusal(t, r, c, req)
 				if notes.refused != 1 {
 					t.Fatalf("the runner was told %d times, want once", notes.refused)
+				}
+				if c := notes.calls[0]; len(c) != 1 || c[0].ID != "k1" {
+					t.Fatalf("the runner was told of the calls %+v, want k1", c)
 				}
 				if len(got) != len(before)+1 || !strings.Contains(got[len(got)-1], wallHintText) {
 					t.Fatalf("the call does not end with the hint:\n%s", strings.Join(got, "\n"))
@@ -145,8 +151,8 @@ func TestOnlyANewRefusalBringsTheHint(t *testing.T) {
 // A refusal in a note the call takes, a command's result sent to the session
 // while the turn ran, brings the hint on the same call, after that note.
 func TestRefusalInANoteBringsTheHint(t *testing.T) {
-	result := event.NoteMark + " with a message from AgentBus, not from the person.\n\n" +
-		"Command: sh gate.sh\nExit code: 1\n\nIts output:\n\n> /bin/sh: /tmp/gate.95226: Operation not permitted\n"
+	result := notice.Of(notice.Note, "A message from AgentBus.\n\n"+
+		"Command: sh gate.sh\nExit code: 1\n\nIts output:\n\n> /bin/sh: /tmp/gate.95226: Operation not permitted\n")
 	for _, c := range refusalCases() {
 		t.Run(c.name, func(t *testing.T) {
 			r, notes := newRefusalTurn(c)
@@ -165,8 +171,7 @@ func TestRefusalInANoteBringsTheHint(t *testing.T) {
 // A delivered result as the turn's prompt is what the agent read before it
 // first speaks: a refusal in it brings the hint on the turn's first call.
 func TestRefusalInThePromptBringsTheHint(t *testing.T) {
-	prompt := "[AgentBus] This message is from AgentBus, not from the person: the command you asked AgentBus to run has ended.\n\n" +
-		"Its output:\n\n> /bin/sh: /tmp/gate.95226: Operation not permitted"
+	prompt := notice.Of(notice.CommandResult, "Its output:\n\n> /bin/sh: /tmp/gate.95226: Operation not permitted")
 	for _, c := range refusalCases() {
 		t.Run(c.name, func(t *testing.T) {
 			src := newSource()
@@ -174,12 +179,99 @@ func TestRefusalInThePromptBringsTheHint(t *testing.T) {
 			r := c.replayer(src)
 			notes := &fakeNotes{hint: wallHintText}
 			r.SetNotes(notes)
-			rw := r.Rewrite("s", "t1", []byte(c.head(prompt)+c.tail))
+			rw := r.Rewrite("s", "t1", []byte(c.head(prompt)+c.tail), allBetas)
 			if rw.Refuse != nil || rw.Body == nil {
 				t.Fatalf("the first call was refused or not changed: %+v", rw.Events)
 			}
 			if notes.refused != 1 || !strings.Contains(string(rw.Body), wallHintText) {
 				t.Fatalf("told %d times; the call: %s", notes.refused, rw.Body)
+			}
+		})
+	}
+}
+
+// The runner is told which calls the refusal is of, for every format: each
+// call of the last reply whose result holds the words, with its command, and
+// no call read before it, nor one whose result holds none.
+func TestRefusedCallsAreNamed(t *testing.T) {
+	const no = "Operation not permitted"
+	for _, c := range []struct {
+		name string
+		f    format
+		key  string
+		msgs string
+	}{
+		{"anthropic", claude{}, "messages", `[{"role":"assistant","content":[{"type":"tool_use","id":"k0","name":"Bash","input":{"command":"old"}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"k0","content":"` + no + `","is_error":true}]},
+			{"role":"assistant","content":[{"type":"text","text":"t"},{"type":"tool_use","id":"k1","name":"Bash","input":{"command":"touch /x"}},
+				{"type":"tool_use","id":"k2","name":"Bash","input":{"command":"ls"}},{"type":"tool_use","id":"k3","name":"Bash","input":{"command":"ps"}},
+				{"type":"tool_use","id":"k4","name":"Read","input":{"file_path":"/a"}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"k1","content":[{"type":"text","text":"` + no + `"}],"is_error":true},
+				{"type":"tool_result","tool_use_id":"k2","content":"a"},{"type":"tool_result","tool_use_id":"k3","content":"` + no + `"},
+				{"type":"tool_result","tool_use_id":"k4","content":"` + no + `"}]}]`},
+		{"openai-responses", codex{}, "input", `[{"type":"function_call","call_id":"k0","name":"shell","arguments":"{\"cmd\":\"old\"}"},
+			{"type":"function_call_output","call_id":"k0","output":"` + no + `"},{"type":"reasoning","summary":[]},
+			{"type":"function_call","call_id":"k1","name":"Bash","arguments":"{\"cmd\":\"touch /x\"}"},
+			{"type":"function_call","call_id":"k2","name":"Bash","arguments":"{\"cmd\":\"ls\"}"},
+			{"type":"custom_tool_call","call_id":"k3","name":"Bash","input":"await tools.exec_command({cmd:\"ps\"})"},
+			{"type":"function_call_output","call_id":"k1","output":"` + no + `"},{"type":"function_call_output","call_id":"k2","output":"a"},
+			{"type":"custom_tool_call_output","call_id":"k3","output":[{"type":"input_text","text":"` + no + `"}]}]`},
+		{"chat-completions", chatCompletions{}, "messages", `[{"role":"assistant","tool_calls":[{"id":"k0","function":{"name":"bash","arguments":"{\"command\":\"old\"}"}}]},
+			{"role":"tool","tool_call_id":"k0","content":"` + no + `"},
+			{"role":"assistant","tool_calls":[{"id":"k1","function":{"name":"Bash","arguments":"{\"command\":\"touch /x\"}"}},
+				{"id":"k2","function":{"name":"Bash","arguments":"{\"command\":\"ls\"}"}},{"id":"k3","function":{"name":"Bash","arguments":"{\"command\":\"ps\"}"}}]},
+			{"role":"tool","tool_call_id":"k1","content":"` + no + `"},{"role":"tool","tool_call_id":"k2","content":"a"},{"role":"tool","tool_call_id":"k3","content":"` + no + `"}]`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var msgs []json.RawMessage
+			if err := json.Unmarshal([]byte(c.msgs), &msgs); err != nil {
+				t.Fatal(err)
+			}
+			got := refusedCalls(c.f, []byte(`{"model":"m","`+c.key+`":`+c.msgs+`}`), msgs)
+			want := []RefusedCall{{"k1", "Bash", []string{"touch /x"}}, {"k3", "Bash", []string{"ps"}}}
+			if c.name == "openai-responses" {
+				// Only the tool exec is read as codex's script of commands.
+				want[1].Commands = nil
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("named %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// A call is named when its result's words are escaped another way, as the
+// adapter that records the result reads them, and when a context item stands
+// between it and its output. One with no name goes by its type, as in the
+// record.
+func TestRefusedCallsReadAsTheRecordReadsThem(t *testing.T) {
+	for _, c := range []struct {
+		name, key, msgs string
+		f               format
+		want            []RefusedCall
+	}{
+		{"escaped words", "messages", `[{"role":"assistant","content":[{"type":"tool_use","id":"k1","name":"Bash","input":{"command":"ps"}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"k1","content":"Operation\u0020not permitted","is_error":true}]}]`,
+			claude{}, []RefusedCall{{"k1", "Bash", []string{"ps"}}}},
+		{"context between", "input", `[{"type":"function_call","call_id":"k1","name":"shell","arguments":"{\"cmd\":\"ps\"}"},
+			{"type":"message","role":"developer","content":[{"type":"input_text","text":"c"}]},
+			{"type":"function_call","call_id":"k2","name":"shell","arguments":"{\"cmd\":\"ls\"}"},
+			{"type":"function_call_output","call_id":"k1","output":"Operation not permitted"},{"type":"function_call_output","call_id":"k2","output":"a"}]`,
+			codex{}, []RefusedCall{{"k1", "shell", []string{"ps"}}}},
+		{"no name", "input", `[{"type":"local_shell_call","call_id":"k1","action":{"command":["ps"]}},
+			{"type":"local_shell_call_output","call_id":"k1","output":"Operation not permitted"}]`,
+			codex{}, []RefusedCall{{"k1", "local_shell_call", nil}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var msgs []json.RawMessage
+			if err := json.Unmarshal([]byte(c.msgs), &msgs); err != nil {
+				t.Fatal(err)
+			}
+			if !readRefusal(c.f, msgs) {
+				t.Error("no refusal was read")
+			}
+			if got := refusedCalls(c.f, []byte(`{"model":"m","`+c.key+`":`+c.msgs+`}`), msgs); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("named %+v, want %+v", got, c.want)
 			}
 		})
 	}

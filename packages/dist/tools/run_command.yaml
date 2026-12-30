@@ -1,0 +1,44 @@
+package: run_command
+kind: tool
+version: 2
+title: Run a long command
+description: |
+  Hand a long shell command to AgentBus, so your turn can end while it runs.
+
+  Use it for work such as a 10 to 15 minute test gate.
+
+  It runs where your turn works, on the same files, and starts once your turn has
+  ended. A second command there waits for the first. Your session's next turns do
+  not wait for it, except in a session with no folder. They may edit the files
+  under it, so leave them alone until it ends.
+
+  It runs with your key, and in the box when your turn does, but without your
+  turn's token. It is refused, saying why, when it would get more than your turn
+  may do: when your turn runs read-only, or your harness runs your commands in its
+  own sandbox (codex with no box).
+
+  The reply names the command's turn (turn) at once. When it ends, its exit code
+  and the end of its output come back to your session as a later turn: end your
+  turn, and do not wait or poll for it. Stop it with call_api
+  POST /api/v0/turns/{id}/stop.
+
+  Use it in place of nohup or &: a process your turn leaves running is stopped
+  when your turn ends.
+inputs:
+  type: object
+  properties:
+    command:
+      type: string
+      description: "The shell command line, run by /bin/sh -c in the folder your turn works in, such as make gate."
+    timeout_minutes:
+      type: integer
+      minimum: 1
+      maximum: 240
+      description: "Optional. The most minutes it may run, 1 to 240; past it the command is stopped. Absent: 30."
+  required: [command]
+call:
+  method: POST
+  path: /api/v0/turns
+  body:
+    command: "{inputs.command}"
+    timeout_minutes: "{inputs.timeout_minutes}"

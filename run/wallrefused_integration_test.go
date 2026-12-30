@@ -83,7 +83,7 @@ func TestExpectedRefusalsLeaveRoomForTheRest(t *testing.T) {
 		}
 		return argv, "s", os.WriteFile(filepath.Join(w.Dir, "refused"), []byte(strings.Join(lines, "\n")+"\n"), 0o600)
 	}, nil, func(c *Config) { c.WallRefused = wallRefusals })
-	turn, err := e.Start(Request{Harness: "claude", Folder: realTemp(t), Copy: true, Temp: realTemp(t), Prompt: "hi"})
+	turn, err := e.Start(Request{Harness: "claude", Folder: realTemp(t), Boxed: true, Prompt: "hi"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ END' 2> heredoc-err; ` +
 		`echo x > f; xattr -w com.agentbus.test yes f; tar -cf "$TMPDIR/a.tar" f 2> tar-err; echo $? > tar-code; echo done > done`
 	e, st := realSrtFamily(t, script)
 	folder, temp := realDir(t), realDir(t)
-	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Temp: temp, Prompt: "hi"})
+	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Boxed: true, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestRealSrtGoTelemetry(t *testing.T) {
 				`GOTOOLCHAIN=local '` + goBin + `' vet ./... > vet-out 2>&1; echo $? > vet-code; echo done > done`
 			e, st := realSrtFamily(t, script)
 			folder, cache := realDir(t), filepath.Join(realDir(t), "cache")
-			turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Temp: realDir(t), Cache: cache, Prompt: "hi"})
+			turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Boxed: true, Cache: cache, Prompt: "hi"})
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
@@ -283,7 +283,7 @@ func TestRealSrtDeveloperToolsOnPath(t *testing.T) {
 	t.Setenv("PATH", path)
 	e, st := realSrtFamily(t, `command -v git > which-git; git --version > git-out 2> git-err; echo done > done`)
 	folder := realDir(t)
-	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Temp: realDir(t), Prompt: "hi"})
+	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Boxed: true, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -316,7 +316,7 @@ func TestRealSrtXcrunCacheInTheSessionCache(t *testing.T) {
 		`touch "$(getconf DARWIN_USER_TEMP_DIR)agentbus-wall-probe" 2> /dev/null; echo done > done`
 	e, st := realSrtFamily(t, script)
 	folder, cache := realDir(t), filepath.Join(realDir(t), "cache")
-	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Temp: realDir(t), Cache: cache, Prompt: "hi"})
+	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Boxed: true, Cache: cache, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

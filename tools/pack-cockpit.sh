@@ -3,9 +3,10 @@
 # cockpit/cockpit.go embeds, with the cockpit's `npm run build` output.
 #
 #   tools/pack-cockpit.sh v0.5.4        build the cockpit at that tag (a release: goreleaser runs this)
+#   tools/pack-cockpit.sh main          build a branch (a dry run)
 #   tools/pack-cockpit.sh --from DIR    copy DIR, a cockpit's dist folder you built yourself
 #
-# The tag build clones COCKPIT_REPO (default the public repository; a local
+# The ref build fetches COCKPIT_REPO (default the public repository; a local
 # checkout's path works too) into a temporary folder, runs npm ci and npm run
 # build there, and copies dist. It needs git and Node.js 20.19+ or 22.12+.
 # Git ignores everything in cockpit/dist but .keep, so a packed tree is
@@ -36,7 +37,16 @@ case "$1" in
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentbus-cockpit.XXXXXX")
 	trap 'rm -rf "$tmp"' EXIT
 	echo "pack-cockpit: building the cockpit at $1 from $repo"
-	git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$1" "$repo" "$tmp/cockpit"
+	# A release (v and a number) is the tag, by its full name; any other ref
+	# is a branch. Named shortly, a branch v1.2.3 would win over the tag.
+	case "$1" in
+	v[0-9]*) ref="refs/tags/$1" ;;
+	*) ref="refs/heads/$1" ;;
+	esac
+	if [ -d "$repo" ]; then repo=$(cd "$repo" && pwd); fi
+	git init --quiet "$tmp/cockpit"
+	git -C "$tmp/cockpit" fetch --quiet --depth 1 "$repo" "$ref"
+	git -C "$tmp/cockpit" -c advice.detachedHead=false checkout --quiet --detach FETCH_HEAD
 	(cd "$tmp/cockpit" && npm ci --no-audit --no-fund && npm run build)
 	src="$tmp/cockpit/dist"
 	;;

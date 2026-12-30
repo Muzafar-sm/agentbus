@@ -26,6 +26,9 @@ package run
 // log shows a write a moment after it, so the agent may ask before the
 // report holds it. Each kind comes once a turn.
 //
+// The note ends with the calls whose results hold the words (callsLine), by
+// the rule the record names them with (replay.CallRefused).
+//
 // It is a help to the agent, not a guard: the words are matched in tool
 // output, so a refusal that is not the wall's brings it too, and a refusal
 // whose program printed other words brings none.
@@ -34,6 +37,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/staysup/agentbus/redact"
+	"github.com/staysup/agentbus/replay"
 )
 
 // hintKind is a kind of refusal the hint names, each once a turn.
@@ -97,8 +103,9 @@ func (h *wallHints) dir(session, turn string) string {
 // note looked at, each kind not named yet, with the one alternative for it;
 // or, when the report holds none, the general note, once a turn. "" when
 // there is nothing new to say, for a turn with no wall, or one not running
-// here.
-func (e *Engine) WallNote(session, turn string) string {
+// here. calls are the tool calls whose results hold the refusal: the note
+// names them.
+func (e *Engine) WallNote(session, turn string, calls []replay.RefusedCall) string {
 	dir := e.wallHints.dir(session, turn)
 	if dir == "" {
 		return ""
@@ -115,7 +122,38 @@ func (e *Engine) WallNote(session, turn string) string {
 	if w == nil {
 		return ""
 	}
-	return w.note(report)
+	note := w.note(report)
+	if note == "" || len(calls) == 0 {
+		return note
+	}
+	return note + "\n" + callsLine(calls)
+}
+
+// noteCalls is the most calls a note names, and noteCommand the most bytes of
+// each one's command: the agent has both whole in its conversation.
+const (
+	noteCalls   = 5
+	noteCommand = 200
+)
+
+// callsLine names the calls whose results hold the system's refusal words.
+func callsLine(calls []replay.RefusedCall) string {
+	var b strings.Builder
+	b.WriteString("The refusal is in the result of: ")
+	for i, c := range calls {
+		if i == noteCalls {
+			b.WriteString("; and " + strconv.Itoa(len(calls)-i) + " more")
+			break
+		}
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		b.WriteString(strings.TrimSpace(c.Tool + " call " + c.ID))
+		if cmd := redact.Known.Hide(strings.Join(c.Commands, "\n")); cmd != "" {
+			b.WriteString(" (" + strings.Join(strings.Fields(redact.Cut(cmd, noteCommand)), " ") + ")")
+		}
+	}
+	return b.String() + "."
 }
 
 // note is the note for a refusal the agent read, given the wall's report as

@@ -144,6 +144,9 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 	ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
 	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
 	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
+	// The fake agent takes a set key as a turn on a Gemini API key: the
+	// person's own must never reach it (#293).
+	ownEnv(t).Setenv("GEMINI_API_KEY", "")
 	ns := &noSecretsSetup{anth: newFakeVendor(t), or: newFakeVendor(t), chat: newFakeVendor(t), cc: newFakeVendor(t), serverHome: t.TempDir(),
 		keyed: map[string]*fakeVendor{"claude": newFakeVendor(t), "codex": newFakeVendor(t), "agy": newFakeVendor(t)}}
 	apiKeys := map[string]*url.URL{}
@@ -252,7 +255,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if code, out := putSecret(t, ns.server, ns.tok, "model/openrouter", nsORKey); code != http.StatusOK {
 		t.Fatalf("set the key: %d %v", code, out)
 	}
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -289,8 +292,8 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if code, raw := getAPI(t, ns.server, agentTok, "/api/v0/subscriptions"); code != http.StatusOK || strings.Contains(raw, nsORKey) {
 		t.Fatalf("a Direct turn token on /api/v0/subscriptions: %d %s, want 200 with no key", code, raw)
 	}
-	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/settings/permissions"); code != http.StatusOK {
-		t.Fatalf("a turn token reading the policy: %d", code)
+	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/settings"); code != http.StatusOK {
+		t.Fatalf("a turn token reading the settings' state: %d", code)
 	}
 	// The vendor got the server's key; the agent never had it. On this relayed
 	// OpenRouter turn ANTHROPIC_AUTH_TOKEN is pinned in --settings (a stand-in);
@@ -323,6 +326,24 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized || len(ns.or.seen()) != 1 {
 		t.Fatalf("a running turn's token as a credential: %d, %d calls", resp.StatusCode, len(ns.or.seen()))
 	}
+	// The runner's own copy of the call, read while the turn waits: once the
+	// turn ends and control holds it all, the runner removes it (runner/trim.go).
+	runnerIDs := map[string]bool{}
+	waitFor(t, "the call in the runner's record", func() bool {
+		recs, err := ns.runner.store.After(0, store.Filter{Turn: turn}, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := false
+		for _, r := range recs {
+			var e event.Event
+			if json.Unmarshal(r.Data, &e) == nil && e.Exchange == exchange {
+				runnerIDs[e.ID] = true
+				done = done || e.Kind == event.ModelResponded
+			}
+		}
+		return done
+	})
 	os.WriteFile(ns.release, nil, 0o600)
 	if jj := waitJob(t, ns.server, ns.tok, j.ID); jj.State != queue.Finished {
 		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
@@ -330,19 +351,8 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	// The call is in the server's record once, from the relay's own copy:
 	// the runner sent none of its call's events. Both name the call by the
 	// runner's exchange.
-	runnerIDs := map[string]bool{}
-	recs, _ := ns.runner.store.After(0, store.Filter{Turn: turn}, 1000)
-	for _, r := range recs {
-		var e event.Event
-		if json.Unmarshal(r.Data, &e) == nil && e.Exchange == exchange {
-			runnerIDs[e.ID] = true
-		}
-	}
-	if len(runnerIDs) == 0 {
-		t.Fatalf("the runner's record has no call %s", exchange)
-	}
 	counts := map[string]int{}
-	recs, _ = ns.server.store.After(0, store.Filter{Turn: turn}, 1000)
+	recs, _ := ns.server.store.After(0, store.Filter{Turn: turn}, 1000)
 	for _, r := range recs {
 		var e event.Event
 		if json.Unmarshal(r.Data, &e) != nil || e.Exchange == "" {
@@ -599,8 +609,8 @@ func TestRunnerAgyOwnLogin(t *testing.T) {
 // back to the asking session as its next turn, all in the server's record.
 func TestRunnerAgentAsksAnother(t *testing.T) {
 	t.Parallel()
+	loginFake(t) // before the runner's first look at who is signed in
 	ns := startNoSecrets(t)
-	loginFake(t)
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	asked := filepath.Join(t.TempDir(), "asked")
 	ownEnv(t).Setenv("ABTEST_FAKE_ASK", `{"agent":"claude","prompt":"answer me"}`)
@@ -674,13 +684,16 @@ func TestRunnerAgentAsksAnother(t *testing.T) {
 // already: what its start wrote is sent at once.
 func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 	t.Parallel()
+	loginFake(t) // before the runner's first look at who is signed in
 	ns := startNoSecrets(t)
-	loginFake(t)
 	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", ns.release)
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "machine": ns.connector, "prompt": "hello"})
 	waitFor(t, "the waiting turn in the server's record", func() bool {
 		jj := waitState(t, ns.server, ns.tok, j.ID)
+		if jj.State == queue.Finished || jj.State == queue.Failed || jj.State == queue.Cancelled {
+			t.Fatalf("the turn ended before it was seen at work: %s %s %s", jj.State, jj.Reason, jj.Result)
+		}
 		if len(jj.Attempts) == 0 {
 			return false
 		}
@@ -709,7 +722,7 @@ func TestRunnerHomePerSession(t *testing.T) {
 	if code, out := putSecret(t, ns.server, ns.tok, "model/openrouter", nsORKey); code != http.StatusOK {
 		t.Fatalf("set the key: %d %v", code, out)
 	}
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -735,7 +748,7 @@ func TestRunnerHomePerSession(t *testing.T) {
 		}
 		return ""
 	}
-	first := map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "machine": ns.connector, "isolate": true}
+	first := map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "machine": ns.connector}
 	first["prompt"] = "first of A"
 	a, repA := turn(first)
 	homeA := homeOf(repA)

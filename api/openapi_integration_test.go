@@ -77,7 +77,7 @@ func TestOpenAPIResponsesMatch(t *testing.T) {
 	fill(t, e.store)
 
 	check(t, doc, e, "POST", "/api/v0/events", `{"kind":"x.review.finding","session":"s1","text":"Line 12.","data":{"line":12}}`, true, 201)
-	sess := e.newSession(t, folder, true)
+	sess := e.newSession(t, folder, false)
 	check(t, doc, e, "POST", "/api/v0/turns", `{"session":"`+sess+`","agent":"claude","prompt":"hi"}`, true, 202)
 
 	var snap store.Snapshot
@@ -113,13 +113,10 @@ func TestOpenAPIResponsesMatch(t *testing.T) {
 	check(t, doc, e, "GET", "/api/v0/turns/t_1", "", true, 200)
 	check(t, doc, e, "GET", "/api/v0/turns/t_1?session=s1", "", true, 200)
 	check(t, doc, e, "GET", "/api/v0/turns/t_none", "", true, 404)
-	check(t, doc, e, "GET", "/api/v0/turns/t_1/diff", "", true, 200)
-	check(t, doc, e, "GET", "/api/v0/turns/t_1/changes", "", true, 200)
 	check(t, doc, e, "GET", "/api/v0/turns/t_1/calls?limit=2", "", true, 200)
 	check(t, doc, e, "GET", "/api/v0/turns/t_1/tools", "", true, 200)
 	check(t, doc, e, "GET", "/api/v0/turns/t_1/record", "", true, 200)
 	check(t, doc, e, "GET", "/api/v0/turns/t_none/record", "", true, 404)
-	check(t, doc, e, "GET", "/api/v0/turns/t_1/changes?before=0", "", true, 400)
 	check(t, doc, e, "GET", "/api/v0/turns/t_none/calls", "", true, 404)
 	check(t, doc, e, "GET", "/api/v0/sessions/s1", "", true, 200)
 	check(t, doc, e, "GET", "/api/v0/sessions/nobody", "", true, 404)

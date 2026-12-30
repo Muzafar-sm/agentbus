@@ -58,8 +58,10 @@ type Notes interface {
 	// Refused says the turn's agent read a refusal of the system
 	// (refusals.go), before the call takes its notes. It answers whether a
 	// note now waits for the turn because of it: the turn's wall's note,
-	// each kind of refusal at most once a turn.
-	Refused(session, turn string) bool
+	// each kind of refusal at most once a turn. calls are the tool calls
+	// whose results hold it, for the note to name: none when the words came
+	// in the prompt or in a note.
+	Refused(session, turn string, calls []RefusedCall) bool
 }
 
 // SetNotes sets where the turns' notes come from. Call it before serving.
@@ -112,10 +114,10 @@ func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
 		// hint on this call (refusals.go); so does one in a note this call
 		// takes, a command's result sent while the turn ran.
 		if readRefusal(r.f, req.msgs) {
-			r.notes.Refused(session, turn)
+			r.notes.Refused(session, turn, refusedCalls(r.f, data, req.msgs))
 		}
 		nc.taken = r.notes.TakeNotes(session, turn)
-		if notesRefusal(nc.taken) && r.notes.Refused(session, turn) {
+		if notesRefusal(nc.taken) && r.notes.Refused(session, turn, nil) {
 			nc.taken = append(nc.taken, r.notes.TakeNotes(session, turn)...)
 		}
 	}

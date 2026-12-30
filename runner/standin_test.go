@@ -14,7 +14,7 @@ import (
 // started on the turn token or on this machine's own sign-in.
 func TestRequestStandIn(t *testing.T) {
 	r := &Runner{cfg: Config{NoSecrets: true, Queue: "http://control"}}
-	job := queue.Job{Kind: queue.KindTurn, Turn: "t_1", Session: "s1", Spec: queue.Spec{Harness: "claude", Prompt: "hi"}}
+	job := queue.Job{Kind: queue.KindTurn, Turn: "t_1", Session: "s1", Spec: queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "hi"}}
 	at := &attempt{r: r, job: job, token: "abr_r.a.1.sig", standIn: "abs_sealed"}
 	req := r.request(context.Background(), at)
 	if req.StandIn != "abs_sealed" || req.Token != "abr_r.a.1.sig" || req.APIURL != "http://control" || req.Signin != "" {

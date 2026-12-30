@@ -145,7 +145,7 @@ func playBodies(t *testing.T, s session, n int) (firsts, lasts [][]byte) {
 			notes.waiting = []event.Added{waitingNote(-int64(i), fmt.Sprintf("Another agent asked for this work, from session s_%d, turn t_%d.", i, i))}
 		}
 		send := func(req string) []byte {
-			rw := r.Rewrite("s", id, []byte(req))
+			rw := r.Rewrite("s", id, []byte(req), allBetas)
 			if rw.Refuse != nil {
 				t.Fatalf("%s %s: refused: %+v", s.name, id, rw.Events)
 			}

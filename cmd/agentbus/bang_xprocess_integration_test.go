@@ -23,7 +23,7 @@ import (
 // and its request to the vendor holds the line, its exit code and its output.
 // An agent's turn token gets none of this: asked for in another session, its
 // shell turn is refused.
-func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
+func TestXProcPersonsLineRunsInTheSessionsFolder(t *testing.T) {
 	t.Parallel()
 	folder, other := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("base\n"), 0o644); err != nil {
@@ -48,7 +48,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 	}
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + upstream.URL})
 	x.setModelKey("openrouter", testORKey)
-	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
+	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	var ag struct {
 		ID string `json:"id"`
@@ -73,13 +73,8 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 				f = c
 			}
 		}
-		code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "mode": "copy"})
-		var w struct {
-			Workspace string `json:"workspace"`
-		}
-		if code != 201 || json.Unmarshal(raw, &w) != nil {
-			t.Fatalf("workspace: %d %s", code, raw)
-		}
+		var w struct{ Workspace string }
+		w.Workspace = x.directWorkspace(f)
 		code, raw = x.post("/api/v0/sessions", map[string]any{"workspace": w.Workspace})
 		var s struct {
 			Session string `json:"session"`
@@ -89,7 +84,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 		}
 		return w.Workspace, s.Session
 	}
-	ws, sess := newSession(folder)
+	_, sess := newSession(folder)
 	_, elsewhere := newSession(other)
 	if err := os.WriteFile(target, []byte(elsewhere), 0o644); err != nil {
 		t.Fatal(err)
@@ -127,7 +122,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the agent's POST left no answer: %v", err)
 	}
-	if status, _, _ := strings.Cut(string(b), " "); status != "403" {
+	if status, _, _ := strings.Cut(string(b), " "); status != "400" {
 		t.Fatalf("an agent's shell turn in another session: %s", b)
 	}
 	code, raw = x.get("/api/v0/turns?session=" + elsewhere)
@@ -145,20 +140,15 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 	if v.Turn.State != "completed" || v.Turn.Session != sess || v.Turn.Agent != "shell" || v.Turn.ExitCode == nil || *v.Turn.ExitCode != 0 {
 		t.Fatalf("the person's line's turn: %+v", v)
 	}
-	// It ran in the session's copy, after the agent's edit, with no AgentBus
+	// It ran in the session's folder, after the agent's edit, with no AgentBus
 	// variable but its tag (proctag); its output is on the record.
 	if !strings.Contains(v.Turn.Output, "by the agent") || !strings.Contains(v.Turn.Output, "agentbus vars: 0") ||
 		v.Turn.OutputBytes != int64(len(v.Turn.Output)) {
 		t.Fatalf("the person's line's output: %+v", v)
 	}
-	// What it wrote is the workspace's work, beside the agent's, and not in
-	// the person's folder until an apply.
-	code, raw = x.get("/api/v0/workspaces/" + ws + "/changes?fresh=true")
-	if code != 200 || !strings.Contains(string(raw), "b.txt") || !strings.Contains(string(raw), "a.txt") {
-		t.Fatalf("the workspace's changes: %d %s", code, raw)
-	}
-	if _, err := os.Stat(filepath.Join(folder, "b.txt")); err == nil {
-		t.Fatal("the line wrote the person's folder, not the copy")
+	// What it wrote is in the folder, beside the agent's work.
+	if b, err := os.ReadFile(filepath.Join(folder, "b.txt")); err != nil || string(b) != "made\n" {
+		t.Fatalf("the line's file: %q %v", b, err)
 	}
 	// The session goes on with its agent after the line.
 	code, next := x.startTurnX(map[string]any{"session": sess, "agent": ag.ID, "prompt": "go on"})

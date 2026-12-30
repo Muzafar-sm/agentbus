@@ -58,11 +58,6 @@ func copyHeldBy(a, r string) string {
 	return `(` + machineColOf(r) + ` != '' AND ` + copyMachine(a) + ` = ` + machineColOf(r) + `)`
 }
 
-// copyHeldByID is copyHeldBy for the runner row whose id is the one ? it takes.
-func copyHeldByID(a string) string {
-	return `EXISTS (SELECT 1 FROM runners ch WHERE ch.id = ? AND ` + copyHeldBy(a, "ch") + `)`
-}
-
 // copyMachineGone is, in SQL, that the copies row named a is on a machine no
 // sign-in holds any more: every runner row of it was removed. A copy whose
 // machine is "" is never gone; no runner takes its turns either.
@@ -76,13 +71,6 @@ func copyMachineGone(a string) string {
 func copyMachineName(a string) string {
 	return `COALESCE((SELECT cn.name FROM runners cn WHERE cn.team = ` + a + `.team AND ` + copyMachine(a) + ` != ''
 		AND ` + machineColOf("cn") + ` = ` + copyMachine(a) + ` ORDER BY cn.removed IS NOT NULL, cn.seen DESC, cn.id LIMIT 1), '')`
-}
-
-// copyMachineSeen is, in SQL, when a live sign-in of the copy a's machine
-// was last seen, or NULL when none is live.
-func copyMachineSeen(a string) string {
-	return `(SELECT MAX(cs.seen) FROM runners cs WHERE cs.team = ` + a + `.team AND cs.removed IS NULL AND ` + roleColOf("cs") + ` = ''
-		AND ` + copyMachine(a) + ` != '' AND ` + machineColOf("cs") + ` = ` + copyMachine(a) + `)`
 }
 
 // roleCol is a runner row's role in SQL: empty for a runner, RoleConnector for a

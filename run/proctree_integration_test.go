@@ -92,3 +92,16 @@ func TestTreeEndDoesNotWaitOnAZombie(t *testing.T) {
 		t.Fatal("the end of the tree waited on a member that had ended")
 	}
 }
+
+// The poll of a real tree says so after each reading, while its child runs.
+func TestThePollSaysItRead(t *testing.T) {
+	cmd := exec.Command("sleep", "100000")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	tr := newProcTree(cmd.Process.Pid, nil, nil)
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); tr.exited() })
+	for range 2 {
+		testwait.Recv(t, "a poll", tr.polled)
+	}
+}

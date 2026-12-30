@@ -60,6 +60,7 @@ func (c *trimHeld) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/attempts/att_new/start"):
 		close(c.started)
 		// No longer current: the job's work stops here.
+		markControl(w)
 		w.WriteHeader(http.StatusConflict)
 		json.NewEncoder(w).Encode(jobs.JobError{Error: "stale", Stale: true})
 	default:

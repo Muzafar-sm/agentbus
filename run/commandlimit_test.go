@@ -22,11 +22,11 @@ func TestCommandLimit(t *testing.T) {
 		want string // "" may run, else a word of the refusal
 	}{
 		{"claude direct, may edit", "claude", harness.Turn{Writes: edit}, ""},
-		{"claude direct, edits forbidden", "claude", harness.Turn{}, "may not edit"},
+		{"claude direct, no edit folder", "claude", harness.Turn{}, "runs read-only"},
 		{"codex direct, may edit", "codex", harness.Turn{Writes: edit}, "own sandbox"},
-		{"codex direct, read-only", "codex", harness.Turn{}, "may not edit"},
+		{"codex direct, read-only", "codex", harness.Turn{}, "runs read-only"},
 		{"opencode direct, may edit", "opencode", harness.Turn{Writes: edit}, ""},
-		{"opencode direct, edits forbidden", "opencode", harness.Turn{}, "may not edit"},
+		{"opencode direct, no edit folder", "opencode", harness.Turn{}, "runs read-only"},
 		{"agy direct, may edit", "agy", harness.Turn{Writes: edit}, ""},
 	}
 	for _, h := range harness.All() {

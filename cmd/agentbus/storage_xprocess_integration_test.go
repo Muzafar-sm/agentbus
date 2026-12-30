@@ -113,10 +113,20 @@ func storageSetup(t *testing.T, free string) (x *xproc, folder, real, planted st
 		t.Fatal(err)
 	}
 	planted = filepath.Join(real, "work", "homes", "agents", "made-by-hand", "notes.txt")
-	if err := os.MkdirAll(filepath.Dir(planted), 0o700); err != nil {
+	// It comes into place whole, by one rename: the runner is walking its
+	// folder, and a walk between a mkdir and the write measured an empty
+	// folder and kept its 0 bytes (storageMaxAge; the Mac gate, 2026-12-24).
+	made := filepath.Join(real, "made-by-hand")
+	if err := os.Mkdir(made, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(planted, []byte("kept by hand\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(made, filepath.Base(planted)), []byte("kept by hand\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(filepath.Dir(planted)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(made, filepath.Dir(planted)); err != nil {
 		t.Fatal(err)
 	}
 	return x, folder, real, planted
@@ -137,26 +147,24 @@ func workspaceOf(t *testing.T, x *xproc, session string) string {
 	return s.Session.Workspace
 }
 
-// 7 and 9. After a Copy turn of an agent with its own home, storage shows one
-// copy with bytes, the agent's home, and the folder made by hand in
-// work/homes/agents/ as unrecorded. After the close the copy, its cache and
-// its temps are gone from it, the agent's home still counts, and the planted
-// folder is still there and still unrecorded.
+// 7. After a turn of an agent with its own home, storage shows the agent's home
+// and its cache, and the folder made by hand in work/homes/agents/ as
+// unrecorded, which stays.
 func TestXProcStorageReport(t *testing.T) {
 	t.Parallel()
 	x, folder, real, planted := storageSetup(t, "1000000000000")
-	agent := newAgent(t, x, "Keeper", "copy", "agent")
-	code, st := x.startTurnX(map[string]any{"folder": folder, "agent": agent, "prompt": "hi", "mode": "copy"})
+	agent := newAgent(t, x, "Keeper", "direct", "agent")
+	body := map[string]any{"folder": folder, "agent": agent, "prompt": "hi", "mode": "direct"}
+	signInHome(t, x, "far", agent, body)
+	code, st := x.startTurnX(body)
 	if code/100 != 2 {
 		t.Fatalf("the turn: %d %+v", code, st)
 	}
 	x.waitTurnEnd(st.Turn, "completed")
-	ws := workspaceOf(t, x, st.Session)
 
-	open := waitStorage(t, x, "far", "one copy and one agent home", func(s *xStorage) bool {
-		b, n := s.kind("copies")
+	open := waitStorage(t, x, "far", "one agent home", func(s *xStorage) bool {
 		hb, homes := s.kind("agent_homes")
-		return n == 1 && b > 0 && homes == 1 && hb > 0
+		return homes == 1 && hb > 0
 	})
 	if b, n := open.kind("unrecorded"); n != 1 || b <= 0 {
 		t.Errorf("unrecorded: %d bytes, count %d, want the planted folder", b, n)
@@ -170,25 +178,8 @@ func TestXProcStorageReport(t *testing.T) {
 	if open.Bytes <= 0 {
 		t.Errorf("bytes %d, want the folder whole", open.Bytes)
 	}
-	if _, err := os.Stat(filepath.Join(real, "work", "copies", ws)); err != nil {
-		t.Errorf("the open copy: %v", err)
-	}
-
-	x.closeWorkspace(ws)
-	closed := waitStorage(t, x, "far", "no copy", func(s *xStorage) bool {
-		_, n := s.kind("copies")
-		return n == 0
-	})
-	for _, k := range []string{"copies", "caches", "temps"} {
-		if b, _ := closed.kind(k); b != 0 {
-			t.Errorf("%s after the close: %d bytes, want 0", k, b)
-		}
-	}
-	if b, n := closed.kind("agent_homes"); n != 1 || b <= 0 {
-		t.Errorf("agent_homes after the close: %d bytes, count %d, want the agent's home", b, n)
-	}
-	if b, n := closed.kind("unrecorded"); n != 1 || b <= 0 {
-		t.Errorf("unrecorded after the close: %d bytes, count %d, want the planted folder", b, n)
+	if dirs, err := os.ReadDir(filepath.Join(real, "work", "caches")); err != nil || len(dirs) != 1 {
+		t.Errorf("agents' caches: %v (%v), want the agent's", dirs, err)
 	}
 	if b, err := os.ReadFile(planted); err != nil || string(b) != "kept by hand\n" {
 		t.Errorf("the planted folder: %q %v", b, err)

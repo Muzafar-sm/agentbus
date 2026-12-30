@@ -2,22 +2,16 @@ package queue
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 	"time"
 )
 
-// turnLimit is a policy reader for the tests: the seconds it holds now.
-func turnLimit(s *int64) TurnLimitReader { return func() (int64, error) { return *s, nil } }
-
-// A turn an agent's token asked for is made with the policy's time limit; the
-// person's own turn with none; a limit the caller set is kept; 0 is off; a
-// retry of the request after the policy changed still finds its job (#487).
+// A turn an agent's token asked for is made with the fixed limit, 180
+// minutes; the person's own turn with none; a limit the request named wins,
+// under it and over it; a retry of the request finds its job (#487).
 func TestTurnLimitOfAskedWork(t *testing.T) {
 	q, _ := open(t)
-	limit := int64(180 * 60)
-	q.ReadTurnLimitWith(turnLimit(&limit))
 	parent := job(t, q, "")
 	if parent.Spec.TimeLimit != 0 {
 		t.Fatalf("the person's turn has time limit %d, want none", parent.Spec.TimeLimit)
@@ -30,31 +24,23 @@ func TestTurnLimitOfAskedWork(t *testing.T) {
 	if child.Spec.TimeLimit != 180*60 {
 		t.Fatalf("asked work has time limit %d, want %d", child.Spec.TimeLimit, 180*60)
 	}
-	// The policy changes; the same request again is the same turn, not a
-	// conflict, and keeps the limit it was made with.
-	limit = 60
 	again, err := askTurn(q, links, "k-ask")
 	if err != nil || again.ID != child.ID || again.Spec.TimeLimit != 180*60 {
 		t.Fatalf("retry of the ask: %v %s (want %s) limit %d", err, again.ID, child.ID, again.Spec.TimeLimit)
 	}
-	// A limit the caller set wins, above the policy's too.
-	own, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi", TimeLimit: 240 * 60}, links, testLimits, nil)
-	if err != nil || own.Spec.TimeLimit != 240*60 {
-		t.Fatalf("asked work with its own limit: %v %d, want %d", err, own.Spec.TimeLimit, 240*60)
+	for _, m := range []int64{5, 240} {
+		own, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi", TimeLimit: m * 60}, links, nil)
+		if err != nil || own.Spec.TimeLimit != m*60 {
+			t.Fatalf("asked work with its own limit: %v %d, want %d", err, own.Spec.TimeLimit, m*60)
+		}
 	}
-	// 0 is off.
-	limit = 0
-	off, err := askTurn(q, links, "")
-	if err != nil || off.Spec.TimeLimit != 0 {
-		t.Fatalf("asked work with the limit off: %v %d", err, off.Spec.TimeLimit)
+	// The person's own next turn, and a command, get no new limit.
+	next, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, Links{}, nil)
+	if err != nil || next.Spec.TimeLimit != 0 {
+		t.Fatalf("the person's next turn: %v, limit %d, want none", err, next.Spec.TimeLimit)
 	}
-	// A policy that cannot be read makes no turn.
-	q.ReadTurnLimitWith(func() (int64, error) { return 0, errors.New("no policy") })
-	if _, err := askTurn(q, links, ""); err == nil {
-		t.Fatal("asked work was made with a policy that cannot be read")
-	}
-	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, Links{}); err != nil {
-		t.Fatalf("the person's turn needs no policy: %v", err)
+	if got := timeLimitOf(KindExec, Spec{}, links); got != 0 {
+		t.Fatalf("a command job got the turn limit: %d", got)
 	}
 }
 
@@ -63,9 +49,6 @@ func TestTurnLimitOfAskedWork(t *testing.T) {
 // not be reached keeps the limit of the turn it continues.
 func TestTurnLimitOfDeliveryAndRetry(t *testing.T) {
 	q, c := open(t)
-	limit := int64(180 * 60)
-	q.ReadTurnLimitWith(turnLimit(&limit))
-	q.ReadRetryLimitsWith(func() (Limits, error) { return Limits{}, nil })
 	q.SetRetry(RetryPolicy{First: time.Second, Most: time.Second, Tries: 1})
 	r := runner(t, q, 5)
 	parent := job(t, q, "")
@@ -74,7 +57,8 @@ func TestTurnLimitOfDeliveryAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	links := asked(parent.Session, parent.Turn, parent.Session, 1)
-	child, err := askTurn(q, links, "")
+	// A limit of its own, so the retry's is told from the fixed one.
+	child, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi", TimeLimit: 45 * 60}, links, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,10 +76,9 @@ func TestTurnLimitOfDeliveryAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The child fails, its vendor unreached: the turn that continues it keeps
-	// the limit it was made with, whatever the policy says now.
-	limit = 60
+	// the limit it was made with.
 	if _, err := q.End(r.ID, ca.ID, ca.Number, Finish{Status: Failed, Reason: ReasonAgent, Unreached: true,
-		Session: child.Session, Workspace: &Workspace{Kind: WorkspaceCopy}, Result: json.RawMessage(`{"session":"` + child.Session + `"}`)}); err != nil {
+		Session: child.Session, Workspace: ranIn(child), Result: json.RawMessage(`{"session":"` + child.Session + `"}`)}); err != nil {
 		t.Fatal(err)
 	}
 	all, err := q.List(DefaultTeam, Filter{Session: child.Session}, 10)
@@ -108,12 +91,11 @@ func TestTurnLimitOfDeliveryAndRetry(t *testing.T) {
 			retry = &all[i]
 		}
 	}
-	if retry == nil || retry.Spec.TimeLimit != 180*60 {
-		t.Fatalf("the retry: %+v, want time limit %d", retry, 180*60)
+	if retry == nil || retry.Spec.TimeLimit != 45*60 {
+		t.Fatalf("the retry: %+v, want time limit %d", retry, 45*60)
 	}
 	// The retry runs once its wait is over, and ends; its result is
 	// delivered into the person's session.
-	limit = 90 * 60
 	c.add(time.Second)
 	rj, ra := take(t, q, r)
 	if rj.ID != retry.ID {
@@ -131,15 +113,15 @@ func TestTurnLimitOfDeliveryAndRetry(t *testing.T) {
 		}
 	}
 	ds := deliveriesOf(t, q, parent.Session)
-	if len(ds) != 1 || ds[0].Spec.TimeLimit != 90*60 {
-		t.Fatalf("deliveries %+v, want one with time limit %d", ds, 90*60)
+	if len(ds) != 1 || ds[0].Spec.TimeLimit != 180*60 {
+		t.Fatalf("deliveries %+v, want one with time limit %d", ds, 180*60)
 	}
 }
 
 // A delivered result of a turn its time limit ended says so, with the limit.
 func TestResultPromptOfATimeout(t *testing.T) {
 	p := ResultPrompt(Job{Kind: KindTurn, Turn: "t_1", State: Failed, Reason: ReasonTimeout, Spec: Spec{TimeLimit: 180 * 60},
-		Result: json.RawMessage(`{"session":"s","timed_out":true}`)}, nil, "", 0, nil)
+		Result: json.RawMessage(`{"session":"s","timed_out":true}`)}, "", 0, nil)
 	if !strings.Contains(p, "Turn: t_1, failed (it ran past its time limit of 180 minutes and was stopped)") {
 		t.Errorf("result prompt of a timeout:\n%s", p)
 	}

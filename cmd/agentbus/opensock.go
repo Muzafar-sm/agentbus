@@ -24,13 +24,13 @@ package main
 // It offers one action: POST /code, a new one-time sign-in code and the
 // link with it. Everything else on it is refused.
 //
-// Why the proof (found 2026-12-09, a real srt 0.0.83 wall on macOS): a Copy
-// or Sandbox turn runs as the person's user, so the uid check lets it in,
+// Why the proof (found 2026-12-09, a real srt 0.0.83 wall on macOS): a turn in
+// the box runs as the person's user, so the uid check lets it in,
 // and its wall cannot shut one Unix path. With no network filter srt's
 // macOS profile is (allow network*), which takes in connect() to every Unix
 // socket path; hiding the data folder (deny file-read*) does not cover a
 // connect. srt has no setting for a denied socket path. What the wall does
-// keep is reads: the data folder is hidden whole from Copy and Sandbox turns
+// keep is reads: the data folder is hidden whole from turns in the box
 // on every platform (the same rule that keeps turn_keys and settings.db from
 // them), so a turn can connect but cannot read the proof, and gets no code.
 //
@@ -49,7 +49,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/staysup/agentbus/tokenshape"
 	"io"
 	"log"
 	"net"
@@ -59,6 +58,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/staysup/agentbus/tokenshape"
 )
 
 // openSocketFile is the socket's name in the data folder. Short, since a

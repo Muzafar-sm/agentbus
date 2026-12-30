@@ -1,11 +1,17 @@
 // AgentBus's wall launcher: runs one command inside an srt wall, by srt's
 // library, with the settings AgentBus wrote for it.
 //
-//   node launch.mjs <srt's dist/index.js> <settings.json> <starter> -- <command> [args...]
+//   node launch.mjs <srt's dist/index.js> <settings.json> <starter> [--in <folder>] -- <command> [args...]
 //
 // The starter is the agentbus binary: inside the wall, run as
 // `<starter> wall-start <command> [args...]`, it becomes the command by a
-// plain execve (package wall, Start).
+// plain execve (package wall, Start). With --in, for a boxed scratch, it is
+// run as `<starter> wall-start --in <folder> <command> [args...]`: the
+// launcher was started in the wall's own folder, so srt anchors its guard of
+// git's names (.git/hooks, .git/config) there, where nothing is written, and
+// the starter changes into the folder before it becomes the command (package
+// wall, Spec.Lift). The launcher itself never changes folder: srt reads its
+// start folder as the process's own.
 //
 // Why not `srt --settings`: srt 0.0.83's CLI refuses a settings file without
 // network.allowedDomains and network.deniedDomains, and any allowedDomains
@@ -115,9 +121,12 @@ for (const event of ['uncaughtException', 'unhandledRejection']) {
   })
 }
 
-const [lib, settings, starter, dashes, ...argv] = process.argv.slice(2)
-if (!lib || !settings || !starter || dashes !== '--' || argv.length === 0) {
-  say('agentbus wall: usage: launch.mjs <srt index.js> <settings.json> <starter> -- <command> [args...]')
+const [lib, settings, starter, ...rest] = process.argv.slice(2)
+// --in <folder>: the folder the starter changes into (package wall, InArg).
+const into = rest[0] === '--in' ? ['--in', rest[1]] : []
+const [dashes, ...argv] = rest.slice(into.length)
+if (!lib || !settings || !starter || (into.length > 0 && !into[1]) || dashes !== '--' || argv.length === 0) {
+  say('agentbus wall: usage: launch.mjs <srt index.js> <settings.json> <starter> [--in <folder>] -- <command> [args...]')
   process.exit(1)
 }
 
@@ -172,7 +181,7 @@ try {
   // command. Descriptors: 0 as it is; 1 and 2 nowhere; 3 and 4 this
   // process's own stdout and stderr; 5 a pipe the starter writes one byte to
   // when it has put 3 and 4 on 1 and 2.
-  const inner = 'exec ' + [starter, 'wall-start', ...argv].map(quote).join(' ')
+  const inner = 'exec ' + [starter, 'wall-start', ...into, ...argv].map(quote).join(' ')
   const line = await SandboxManager.wrapWithSandbox(inner)
   if (stopping) process.exit(128 + constants.signals[stopping])
   child = spawn(line, { shell: true, stdio: ['inherit', 'ignore', 'ignore', 1, 2, 'pipe'] })

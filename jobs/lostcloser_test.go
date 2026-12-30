@@ -65,7 +65,7 @@ func (r *flakyRecord) OpenHoldsOfTurn(turn string) ([]store.OpenHold, error) {
 // process of control does.
 func (e *lostEnv) open(t *testing.T) {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(e.dir, "jobs.db"), func() time.Time { return time.Unix(0, e.clock.Load()).UTC() }, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(e.dir, "jobs.db"), func() time.Time { return time.Unix(0, e.clock.Load()).UTC() }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func lostScene(t *testing.T, e *lostEnv) lostTurns {
 	var bases []string
 	var jobs []queue.Job
 	for range 3 {
-		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
+		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
 		var taken TakenWork
@@ -217,7 +217,7 @@ func runEnds(t *testing.T, st *store.Store, s lostTurns) []string {
 			t.Fatal(err)
 		}
 		e["turn"] = letter[fmt.Sprint(e["turn"])]
-		for _, k := range []string{"id", "seq", "owner", "from", "for", "session", "message"} {
+		for _, k := range []string{"id", "seq", "owner", "from", "for", "session", "message", "agent_key_id"} {
 			delete(e, k)
 		}
 		b, _ := json.Marshal(e)
@@ -385,7 +385,7 @@ func TestLostCloserMovesPastJobsNotLost(t *testing.T) {
 	e := newLostEnv(t)
 	var ended queue.Job
 	for range 3 {
-		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
+		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "hi"}, queue.Links{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -447,5 +447,104 @@ func TestLostTurnRecordsNoResources(t *testing.T) {
 	b, _ := json.Marshal(list.Turns[0])
 	if strings.Contains(string(b), `"resources"`) {
 		t.Fatalf("the lost turn's view names resources: %s", b)
+	}
+}
+
+// A take that settles a lost turn itself, before the sweep's look, closes the
+// turn in the record before it hands out the session's next one: a runner
+// told to start it reads the session's turn as ended, never as still running.
+// While the record cannot be read the next turn is not handed out, and its
+// claim goes back.
+func TestTakeClosesTheLostTurnBeforeTheNext(t *testing.T) {
+	e := newLostEnv(t)
+	const session = "0123456789abcdef"
+	var turns []queue.Job
+	for range 2 {
+		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: session, Prompt: "hi"}, queue.Links{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turns = append(turns, j)
+	}
+	take := func() (int, TakenWork) {
+		var w TakenWork
+		return send(t, e.srv, e.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: laneOf(false)}, &w), w
+	}
+	code, w := take()
+	if code != 200 || w.Job == nil || w.Job.ID != turns[0].ID {
+		t.Fatalf("the first take: %d %+v", code, w.Job)
+	}
+	first, base := *w.Job, "/api/v0/runner/attempts/"+w.Attempt.ID
+	if code := send(t, e.srv, e.tok, "POST", base+"/start", AttemptCall{Number: 1}, nil); code != 200 {
+		t.Fatalf("start: %d", code)
+	}
+	if code, n := e.record(t, base, e.ev(first, event.TurnStarted, ""), e.ev(first, event.RunStarted, "hold_1")); code != 200 || n != 2 {
+		t.Fatalf("record: %d, stored %d", code, n)
+	}
+	if code, _ := take(); code != 204 {
+		t.Fatalf("a take while the turn runs: %d, want none", code)
+	}
+
+	// Its lease runs out, and no sweep looks: the take is first.
+	e.advance(Lease + time.Second)
+	e.rec.fail.Store(true)
+	if code, w := take(); code != 500 || w.Job != nil {
+		t.Fatalf("a take while the record cannot be read: %d %+v, want 500", code, w.Job)
+	}
+	e.rec.fail.Store(false)
+	code, w = take()
+	if code != 200 || w.Job == nil || w.Job.ID != turns[1].ID {
+		t.Fatalf("the take after the lease: %d %+v, want the next turn", code, w.Job)
+	}
+	if h, err := e.st.OpenHoldsOfTurn(first.Turn); err != nil || len(h) != 0 {
+		t.Fatalf("the next turn is out while the lost one is open: %+v (%v)", h, err)
+	}
+	if ends := runEndsOf(t, e.st, first, "hold_1"); len(ends) != 1 || ends[0].State != store.RunFailed || !ends[0].Unsettled || ends[0].Error != RunnerLostText {
+		t.Fatalf("the lost run's ends: %+v", ends)
+	}
+	if n, err := e.s.CloseLost(); err != nil || n != 0 {
+		t.Fatalf("the sweep's look after: closed %d (%v), want none", n, err)
+	}
+}
+
+// The lost runner's batch with its run's start passes the attempt check, and
+// then a take settles the lease, looks, and hands out the session's next
+// turn. The start, stored only now, is dropped: it would show the session
+// running to the turn just handed out.
+func TestLateStartIsNotStoredAfterTheNextTurnIsOut(t *testing.T) {
+	e := newLostEnv(t)
+	const session = "0123456789abcdef"
+	var turns []queue.Job
+	for range 2 {
+		j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: session, Prompt: "hi"}, queue.Links{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turns = append(turns, j)
+	}
+	take := func() (int, TakenWork) {
+		var w TakenWork
+		return send(t, e.srv, e.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: laneOf(false)}, &w), w
+	}
+	code, w := take()
+	if code != 200 || w.Job == nil || w.Job.ID != turns[0].ID {
+		t.Fatalf("the first take: %d %+v", code, w.Job)
+	}
+	first, base := *w.Job, "/api/v0/runner/attempts/"+w.Attempt.ID
+	if code := send(t, e.srv, e.tok, "POST", base+"/start", AttemptCall{Number: 1}, nil); code != 200 {
+		t.Fatalf("start: %d", code)
+	}
+	e.s.checked = func() {
+		e.advance(Lease + time.Second)
+		if code, w := take(); code != 200 || w.Job == nil || w.Job.ID != turns[1].ID {
+			t.Errorf("the take in between: %d %+v, want the next turn", code, w.Job)
+		}
+	}
+	t.Cleanup(func() { e.s.checked = nil })
+	if code, n := e.record(t, base, e.ev(first, event.TurnStarted, ""), e.ev(first, event.RunStarted, "hold_1")); code != 200 || n != 0 {
+		t.Errorf("the late batch: %d, stored %d, want none", code, n)
+	}
+	if h, err := e.st.OpenHoldsOfTurn(first.Turn); err != nil || len(h) != 0 {
+		t.Fatalf("the next turn is out while the lost one is open: %+v (%v)", h, err)
 	}
 }

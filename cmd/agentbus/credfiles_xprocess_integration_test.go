@@ -36,8 +36,7 @@ var credentialPlaces = []struct{ where, path string }{
 	{"the runner's own sign-in, in its state", `^state/runner\.json$`},
 }
 
-// tokenShape is any AgentBus token (gateway/own.go's prefixes).
-var tokenShape = regexp.MustCompile(`ab[a-z]_[A-Za-z0-9._-]{16,}`)
+// tokenShape lives in credscan_test.go (findCredTokens).
 
 // No credential is placed where a walled turn other than its owner can read
 // it (reported privately 2026-12-17), with control and a runner in separate
@@ -70,12 +69,11 @@ func TestXProcNoCredentialWhereAnotherWallReads(t *testing.T) {
 	for _, f := range x.folders() {
 		machine = f.Machine
 	}
-	start := func(mode, agent string) turnStart {
+	start := func(agent string) turnStart {
 		t.Helper()
-		code, wb := x.post("/api/v0/workspaces", map[string]any{"folder_ref": folders.Ref(folder), "machine": machine, "mode": mode})
 		var ws struct{ Workspace string }
-		if code != 201 || json.Unmarshal(wb, &ws) != nil {
-			t.Fatalf("a %s workspace: %d %s", mode, code, wb)
+		if code, wb := x.post("/api/v0/workspaces", map[string]any{"folder_ref": folders.Ref(folder), "machine": machine, "mode": "direct"}); code != 201 || json.Unmarshal(wb, &ws) != nil {
+			t.Fatalf("a workspace: %d %s", code, wb)
 		}
 		code, sb := x.post("/api/v0/sessions", map[string]any{"workspace": ws.Workspace})
 		var s struct{ Session string }
@@ -84,7 +82,7 @@ func TestXProcNoCredentialWhereAnotherWallReads(t *testing.T) {
 		}
 		code, st := x.startTurnX(map[string]any{"session": s.Session, "agent": agent, "prompt": "hi"})
 		if code/100 != 2 || st.Turn == "" {
-			t.Fatalf("a %s %s turn: %d %+v", mode, agent, code, st)
+			t.Fatalf("a turn of %s: %d %+v", agent, code, st)
 		}
 		return st
 	}
@@ -137,12 +135,14 @@ func TestXProcNoCredentialWhereAnotherWallReads(t *testing.T) {
 				if err == nil && d.Type().IsRegular() && !listed[p] {
 					listed[p] = true
 					var b []byte
-					if b, err = os.ReadFile(p); err == nil && tokenShape.Match(b) {
-						rel, _ := filepath.Rel(top.dir, p)
-						out = append(out, found{p, top.as + filepath.ToSlash(rel), tokenShape.FindAllString(string(b), -1)})
+					if b, err = os.ReadFile(p); err == nil {
+						if toks := findCredTokens(b); len(toks) > 0 {
+							rel, _ := filepath.Rel(top.dir, p)
+							out = append(out, found{p, top.as + filepath.ToSlash(rel), toks})
+						}
 					}
 				}
-				if scanMissed(p, err) {
+				if scanMissed(err) {
 					t.Errorf("a file the scan could not read: %s: %v", p, err)
 				}
 				return nil
@@ -163,15 +163,11 @@ func TestXProcNoCredentialWhereAnotherWallReads(t *testing.T) {
 	// A walled agy on its own login needs a Keychain item on macOS; on a key
 	// it starts anywhere.
 	x.setModelKey("gemini", "AIzaFakeKeyForTheTest0123456789abcdef")
-	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "copy", "name": "agy on its key", "harness": "agy", "access": "api"})
-	var agyKey struct{ ID string }
-	if code != 201 || json.Unmarshal(raw, &agyKey) != nil {
-		t.Fatalf("the agy agent: %d %s", code, raw)
-	}
-	earlier := start("copy", "claude")
+	agyKey := boxedAgent(t, x, map[string]any{"name": "agy on its key", "harness": "agy", "access": "api"})
+	earlier := start(boxedAgent(t, x, map[string]any{"name": "Boxed", "harness": "claude", "access": "subscription"}))
 	waitFor(t, "the first Copy turn's wall", func() bool { return len(walls()) == 1 })
-	later := start("copy", agyKey.ID)
-	direct := start("direct", "agy")
+	later := start(agyKey)
+	direct := start("agy")
 	waitFor(t, "both agy turns' tool server files and the second wall", func() bool { return len(walls()) == 2 && toolFiles() == 2 })
 
 	ws := walls()

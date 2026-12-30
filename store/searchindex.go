@@ -27,8 +27,13 @@ package store
 // the rows they cover. A version other than this build's, or no table, is
 // no index: the feeder drops what is there, makes the tables again and
 // fills them from the start. Dropping either table by hand does the same.
-// Pieces are never deleted (calls.go), so a rowid names one piece for the
-// store's life.
+// It names pieces, calls and replies by rowid, and SQLite hands the rowid of
+// a deleted row out again. So whatever deletes one, or may move one, drops
+// the marks in the same step (resetSearch), and all of it is filled from the
+// start. Only a runner's record does that, and it has no index.
+//
+// Where a session carried each piece is in tables of its own, which the same
+// feeder fills after this index (searchplaces.go).
 //
 // The feeder runs only where it is started (StartSearchIndex: control's
 // store), in the background, a batch of calls and replies per transaction
@@ -108,6 +113,12 @@ func (s *Store) StartSearchIndex(logf func(string, ...any)) {
 			}
 			for {
 				more, err := s.indexBatch(0, 0)
+				if err == nil {
+					// The places go after the pieces they lead to.
+					var placed bool
+					placed, err = s.placeBatch()
+					more = more || placed
+				}
 				if err != nil {
 					if logf != nil && !errors.Is(err, ErrClosed) {
 						logf("store.search_index_failed")
@@ -170,9 +181,7 @@ type indexMark struct{ call, reply int64 }
 
 // readMark is the index's version and mark as meta holds them; 0 and none
 // for none, or a mark this build cannot read.
-func readMark(q interface {
-	QueryRow(string, ...any) *sql.Row
-}) (version int, mark indexMark, err error) {
+func readMark(q querier) (version int, mark indexMark, err error) {
 	var v string
 	err = q.QueryRow(`SELECT value FROM meta WHERE key = 'search_index'`).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -192,6 +201,15 @@ func readMark(q interface {
 		return 0, indexMark{}, nil
 	}
 	return version, indexMark{c, r}, nil
+}
+
+// resetSearch drops the marks of the search index and its places: neither is
+// used until the feeder has made them again, and the next event wakes it
+// (notify). Called with s.mu held.
+func (s *Store) resetSearch(x execer) error {
+	s.placesTo = 0
+	_, err := x.Exec(`DELETE FROM meta WHERE key IN ('search_index', 'search_places')`)
+	return err
 }
 
 func writeMark(tx *sql.Tx, m indexMark) error {
@@ -379,6 +397,9 @@ func (s *Store) indexBatch(calls, replies int64) (more bool, err error) {
 	return true, nil
 }
 
+// searchIndexThereSQL counts the index's tables: 2 when both are there.
+const searchIndexThereSQL = `SELECT COUNT(*) FROM sqlite_master WHERE name IN ('search_index', 'search_indexed')`
+
 // ensureSearchIndex makes the index's tables and mark when they are not this
 // build's: no table (a new store, or one dropped by hand) or another
 // version. What was there is dropped, and the mark starts at 0.
@@ -388,7 +409,7 @@ func (s *Store) ensureSearchIndex() error {
 		return fmt.Errorf("store: search index: %w", err)
 	}
 	var n int
-	if err := s.r.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name IN ('search_index', 'search_indexed')`).Scan(&n); err != nil {
+	if err := s.r.QueryRow(searchIndexThereSQL).Scan(&n); err != nil {
 		return fmt.Errorf("store: search index: %w", err)
 	}
 	if v == searchIndexVersion && n == 2 {
@@ -435,19 +456,16 @@ const searchFilterChunk = 500
 // pieces made a small session's search 1,000 times slower): the session's
 // pieces the index has read are looked up by hash, and the index's matches
 // are run once and kept only for them. The version and both reads come
-// from one read transaction, one snapshot, so a rebuild meanwhile cannot
-// pair a version with another index; a piece the index has not read is
-// read.
-func (s *Store) searchFilter(q string, hashes []string) *pieceFilter {
+// from tx, one snapshot, so a rebuild meanwhile cannot pair a version with
+// another index; a piece the index has not read is read.
+//
+// Search asks it only about the pieces past the places' mark
+// (searchplaces.go): the rest are led to by the index itself.
+func (s *Store) searchFilter(tx querier, q string, hashes []string) *pieceFilter {
 	folded := foldText(q)
 	if utf8.RuneCountInString(folded) < 3 {
 		return nil
 	}
-	tx, err := s.r.Begin()
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = tx.Rollback() }()
 	if v, _, err := readMark(tx); err != nil || v != searchIndexVersion {
 		return nil
 	}

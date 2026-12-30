@@ -18,10 +18,10 @@ import (
 // holds: no turn continues it.
 func TestStoppedUnreachedTurnIsNotContinued(t *testing.T) {
 	e := newRetryEnv(t)
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
-	j, a, ok, _, err := e.q.Take(e.r.ID, time.Minute, queue.LaneInteractive)
+	j, a, ok, err := e.q.Take(e.r.ID, time.Minute, queue.LaneInteractive)
 	if err != nil || !ok {
 		t.Fatalf("take: %v %v", ok, err)
 	}
@@ -33,7 +33,7 @@ func TestStoppedUnreachedTurnIsNotContinued(t *testing.T) {
 		t.Fatalf("stop: %+v %v", c, err)
 	}
 	f := agentFailed
-	f.Session, f.Workspace = j.Session, &queue.Workspace{Kind: queue.WorkspaceCopy}
+	f.Session, f.Workspace = j.Session, &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: "fld_0123456789abcdef"}
 	if _, _, err := e.q.Accept(e.r.ID, a.ID, a.Number, f); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestStoppedUnreachedTurnIsNotContinued(t *testing.T) {
 // person's turn ended it, and its record says so.
 func TestLaterTurnEndsAWaitingContinue(t *testing.T) {
 	e := newRetryEnv(t)
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "build it"}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "build it"}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
 	first := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
@@ -68,7 +68,7 @@ func TestLaterTurnEndsAWaitingContinue(t *testing.T) {
 		t.Fatalf("queued after the failure: %+v, want its continue", waiting)
 	}
 	e.skew.Add(int64(10 * time.Second))
-	again, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "build it",
+	again, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "build it",
 		Session: ids.SessionID(first.Session)}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +84,7 @@ func TestLaterTurnEndsAWaitingContinue(t *testing.T) {
 		t.Fatalf("ran %s (%s), want the person's turn %s", got.ID, got.State, again.ID)
 	}
 	e.skew.Add(int64(2 * time.Minute))
-	if j, _, ok, _, err := e.q.Take(e.r.ID, time.Minute, queue.LaneInteractive); err != nil || ok {
+	if j, _, ok, err := e.q.Take(e.r.ID, time.Minute, queue.LaneInteractive); err != nil || ok {
 		t.Fatalf("after the person's turn finished, %s ran (retry %+v, prompt %q)", j.Turn, j.Links.Retry, j.Spec.Prompt)
 	}
 }
@@ -95,23 +95,23 @@ func TestLaterTurnEndsAWaitingContinue(t *testing.T) {
 func TestNoContinueWhenTheSessionHasATurnWaiting(t *testing.T) {
 	e := newRetryEnv(t)
 	session := ids.SessionID("s_retry_waiting")
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "build it", Session: session}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "build it", Session: session}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
-	j, a, ok, _, err := e.q.Take(e.r.ID, time.Minute, queue.LaneInteractive)
+	j, a, ok, err := e.q.Take(e.r.ID, time.Minute, queue.LaneInteractive)
 	if err != nil || !ok {
 		t.Fatalf("take: %v %v", ok, err)
 	}
 	if _, _, err := e.q.Start(e.r.ID, a.ID, a.Number, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	next, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "and test it", Session: session}, queue.Links{})
+	next, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "and test it", Session: session}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.call(t, j, 1, 502, gateway.Unreached)
 	f := agentFailed
-	f.Session, f.Workspace = j.Session, &queue.Workspace{Kind: queue.WorkspaceCopy}
+	f.Session, f.Workspace = j.Session, &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: "fld_0123456789abcdef"}
 	if _, _, err := e.q.Accept(e.r.ID, a.ID, a.Number, f); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestNoContinueWhenTheSessionHasATurnWaiting(t *testing.T) {
 		t.Fatalf("ran %s, want the person's %s", got.ID, next.ID)
 	}
 	e.skew.Add(int64(time.Hour))
-	if j, _, ok, _, err := e.q.Take(e.r.ID, time.Minute, queue.LaneInteractive); err != nil || ok {
+	if j, _, ok, err := e.q.Take(e.r.ID, time.Minute, queue.LaneInteractive); err != nil || ok {
 		t.Fatalf("after the person's turn finished, %s ran (retry %+v): %v", j.Turn, j.Links.Retry, err)
 	}
 }

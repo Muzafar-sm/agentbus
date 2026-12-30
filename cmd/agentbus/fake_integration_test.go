@@ -138,7 +138,7 @@ func fakeAPI() (base, tok string) {
 			}
 			if json.Unmarshal([]byte(args[i+1]), &cfg) == nil {
 				for name, s := range cfg.MCPServers {
-					if toolsName.MatchString(name) {
+					if name == harness.ToolServer {
 						return strings.TrimSuffix(s.URL, server), os.Getenv(harness.ToolsKeyEnv)
 					}
 				}
@@ -159,7 +159,7 @@ func fakeAPI() (base, tok string) {
 	}
 	if json.Unmarshal([]byte(os.Getenv("OPENCODE_CONFIG_CONTENT")), &oc) == nil {
 		for name, s := range oc.MCP {
-			if toolsName.MatchString(name) {
+			if name == harness.ToolServer {
 				return strings.TrimSuffix(s.URL, server), os.Getenv(harness.ToolsKeyEnv)
 			}
 		}
@@ -167,12 +167,8 @@ func fakeAPI() (base, tok string) {
 	return "", ""
 }
 
-// toolsName is a session's own name for the tool server (harness.ToolsNameFor).
-var toolsName = regexp.MustCompile(`^agentbus_[0-9a-f]{8}$`)
-
-// codexToolsURL is codex's -c for the tool server's address, under a turn's
-// own name.
-var codexToolsURL = regexp.MustCompile(`^mcp_servers\.agentbus_[0-9a-f]{8}\.url=(.*)$`)
+// codexToolsURL is codex's -c for the tool server's address.
+var codexToolsURL = regexp.MustCompile(`^mcp_servers\.agentbus\.url=(.*)$`)
 
 // fakePost sends body to the service's path with the agent's own token
 // (fakeAPI) and writes "<status> <body>" to out, when out is set.
@@ -372,6 +368,11 @@ func fakeAgent() {
 			req.Header.Set("Authorization", "Bearer "+tok)
 			req.Header.Set("anthropic-beta", "oauth-2025-04-20")
 		}
+		// With ABTEST_FAKE_BETA, a call whose own body holds "with the beta"
+		// carries it as its anthropic-beta.
+		if b := os.Getenv("ABTEST_FAKE_BETA"); b != "" && strings.Contains(body, "with the beta") {
+			req.Header.Set("anthropic-beta", b)
+		}
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil {
 			lastBody = body
@@ -485,7 +486,13 @@ func fakeAgent() {
 	// /api/v0/ons), then start the asked turn in it (POST /api/v0/turns).
 	// With ABTEST_FAKE_ASK_BARE=1 it registers no on: only the session and
 	// the turn, as an agent asks by hand through call_api.
-	if b := os.Getenv("ABTEST_FAKE_ASK"); b != "" && len(os.Args) > 1 && os.Args[len(os.Args)-1] == "ask someone" {
+	// With ABTEST_FAKE_ASK_ONE=1 it asks with one call: POST /api/v0/turns
+	// with ABTEST_FAKE_ASK as its body, naming no session.
+	if b := os.Getenv("ABTEST_FAKE_ASK"); b != "" && os.Getenv("ABTEST_FAKE_ASK_ONE") == "1" {
+		if os.Args[len(os.Args)-1] == "ask someone" {
+			fakePost("/api/v0/turns", b, os.Getenv("ABTEST_FAKE_ASKED"))
+		}
+	} else if b != "" && len(os.Args) > 1 && os.Args[len(os.Args)-1] == "ask someone" {
 		url, tok := fakeAPI()
 		sreq, _ := http.NewRequest("POST", url+"/api/v0/sessions", strings.NewReader("{}"))
 		sreq.Header.Set("Content-Type", "application/json")
@@ -553,7 +560,7 @@ func fakeAgent() {
 	// argument) is that text writes ABTEST_FAKE_WRITE_FIRST and
 	// ABTEST_FAKE_WRITE, so an asked turn can change files its asker does not.
 	writes := true
-	if only := os.Getenv("ABTEST_FAKE_WRITE_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+	if only := os.Getenv("ABTEST_FAKE_WRITE_PROMPT"); only != "" && !fakePromptIs(only) {
 		writes = false
 	}
 	if w := os.Getenv("ABTEST_FAKE_WRITE_FIRST"); w != "" && writes {
@@ -568,9 +575,9 @@ func fakeAgent() {
 	// (fakeAPI's /api/v0/mcp) with its own token, as Claude Code calls an
 	// AgentBus tool: the value is the call's params. "<status> <body>" goes to
 	// ABTEST_FAKE_MCP_OUT. With ABTEST_FAKE_MCP_PROMPT set, only a turn
-	// whose prompt (the last argument) is that text calls it, so a delivered
+	// whose prompt (fakePrompt) is that text calls it, so a delivered
 	// result's turn does not call it again.
-	if only := os.Getenv("ABTEST_FAKE_MCP_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+	if only := os.Getenv("ABTEST_FAKE_MCP_PROMPT"); only != "" && !fakePromptIs(only) {
 		// not this turn
 	} else if p := os.Getenv("ABTEST_FAKE_MCP"); p != "" {
 		// A test can supply its session after POST /turns returns. The fake
@@ -599,8 +606,8 @@ func fakeAgent() {
 	// goes to ABTEST_FAKE_POST_OUT. With ABTEST_FAKE_POST_SESSION, a file,
 	// its content replaces @session@ in the body: a session the test made
 	// after the runner started. With ABTEST_FAKE_POST_PROMPT set, only a
-	// turn whose prompt (the last argument) is that text posts.
-	if only := os.Getenv("ABTEST_FAKE_POST_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+	// turn whose prompt (fakePrompt) is that text posts.
+	if only := os.Getenv("ABTEST_FAKE_POST_PROMPT"); only != "" && !fakePromptIs(only) {
 		// not this turn
 	} else if p, b, ok := strings.Cut(os.Getenv("ABTEST_FAKE_POST"), " "); ok {
 		if f := os.Getenv("ABTEST_FAKE_POST_SESSION"); f != "" {
@@ -703,7 +710,7 @@ func fakeAgent() {
 	// with its content, as the turn found them before it wrote anything.
 	// With ABTEST_FAKE_FILES_PROMPT, only a turn whose prompt is that text
 	// reports.
-	if only := os.Getenv("ABTEST_FAKE_FILES_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+	if only := os.Getenv("ABTEST_FAKE_FILES_PROMPT"); only != "" && !fakePromptIs(only) {
 		// not this turn
 	} else if p := os.Getenv("ABTEST_FAKE_FILES"); p != "" {
 		cwd, _ := os.Getwd()
@@ -809,14 +816,14 @@ func fakeAgent() {
 		os.Rename(p+".tmp", p) // whole or absent, never half written
 	}
 	// With ABTEST_FAKE_WAIT_PROMPT, only a turn whose prompt is that text waits.
-	if only := os.Getenv("ABTEST_FAKE_WAIT_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+	if only := os.Getenv("ABTEST_FAKE_WAIT_PROMPT"); only != "" && !fakePromptIs(only) {
 		// not this turn
 	} else if p := os.Getenv("ABTEST_FAKE_WAIT"); p != "" {
 		// No limit: the test writes the file, or stops the turn.
 		testwait.ForFile(p)
 	}
 	// With ABTEST_FAKE_STEPS, a JSON object of a list of steps for each
-	// turn prompt (the last argument), run in order: {"call": body} is one
+	// turn prompt (fakePrompt), run in order: {"call": body} is one
 	// model call as Claude Code makes it, @PROMPT@ in it the prompt, made
 	// again every 100 ms until the file "until" names is there, when set, as
 	// an agent's tool loop goes on;
@@ -832,7 +839,7 @@ func fakeAgent() {
 			Sh                                   string // Shell work inside the fake agent's turn folder (#262).
 		}
 		json.Unmarshal([]byte(v), &byPrompt)
-		for _, st := range byPrompt[os.Args[len(os.Args)-1]] {
+		for _, st := range byPrompt[fakePrompt()] {
 			switch {
 			case st.Call != nil:
 				call := func() { fakeClaudeCallAfter(fakePrompted(string(st.Call))) }
@@ -877,13 +884,13 @@ func fakeAgent() {
 	// ABTEST_FAKE_CALL_OUT, when set. ABTEST_FAKE_CODEX_AFTER and
 	// ABTEST_FAKE_OPENCODE_AFTER are the same for codex and opencode.
 	// ABTEST_FAKE_AFTER_PROMPT, when set, makes them only in a turn whose
-	// prompt (the last argument) is that text. A value that starts with [ is
+	// prompt (fakePrompt) is that text. A value that starts with [ is
 	// a list of bodies, as an agent's tool loop goes on, each made once. The
 	// first is made again every 100 ms until ABTEST_FAKE_AFTER_UNTIL is
 	// there, and the one at index i of ABTEST_FAKE_AFTER_HOLD
 	// ("i=file,...") until its file is.
 	afterCalls := func(v string, call func(string)) {
-		if p := os.Getenv("ABTEST_FAKE_AFTER_PROMPT"); p != "" && os.Args[len(os.Args)-1] != p {
+		if p := os.Getenv("ABTEST_FAKE_AFTER_PROMPT"); p != "" && !fakePromptIs(p) {
 			return
 		}
 		var list []json.RawMessage
@@ -1334,3 +1341,23 @@ func askStep(step string, resp *http.Response, err error) (body []byte, ok bool)
 	}
 	return body, true
 }
+
+// earlierTurnsEnd is the last line of the earlier turns a turn is given as text
+// (run/transcript.go, transcriptFoot): its new message follows.
+const earlierTurnsEnd = "[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
+
+// fakePrompt is the message the person sent this turn: the last argument, less
+// the earlier turns above it when the turn was given them as text.
+func fakePrompt() string {
+	if len(os.Args) < 2 {
+		return ""
+	}
+	last := os.Args[len(os.Args)-1]
+	if i := strings.LastIndex(last, earlierTurnsEnd); i >= 0 {
+		return last[i+len(earlierTurnsEnd):]
+	}
+	return last
+}
+
+// fakePromptIs says the person sent this turn that text.
+func fakePromptIs(text string) bool { return fakePrompt() == text }

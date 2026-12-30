@@ -130,11 +130,19 @@ type sweepRunner struct {
 
 func (x *xproc) startSweepRunner(t *testing.T, home, folder string) *sweepRunner {
 	t.Helper()
+	return x.startSweepRunnerVia(t, x.base, home, folder)
+}
+
+// startSweepRunnerVia is startSweepRunner reaching control at server, such
+// as a proxy in front of it.
+func (x *xproc) startSweepRunnerVia(t *testing.T, server, home, folder string) *sweepRunner {
+	t.Helper()
+	x.copyRoots = append(x.copyRoots, home)
 	env := append(ownEnv(t).Environ(), runnerFolderEnv(home),
 		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 	env = append(env, x.agentEnv...)
-	cmd := exec.Command(x.bin, "runner", "-server", x.base, "-name", "far", "-folder", folder, "-replay=false")
+	cmd := exec.Command(x.bin, "runner", "-server", server, "-name", "far", "-folder", folder, "-replay=false")
 	cmd.Env = env
 	// A group of its own, so kill reaches the runner itself: on Linux, not
 	// root, cmd is the parent outside the runner's namespace, and the
@@ -200,8 +208,10 @@ func TestXProcProcessSweep(t *testing.T) {
 	pids := t.TempDir()
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
 	loginFake(t)
-	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
-		append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
+	// Its own control, which the test may stop and start (whileStopped).
+	ctlEnv := append(ownEnv(t).Environ(), usedHome(t, x.serverHome))
+	addr, ctl, ctlDone := x.spawnProc(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, ctlEnv, reListening)
+	x.control = &xControl{env: ctlEnv, cmd: ctl, done: ctlDone, more: []string{"-replay=false"}}
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	x.setAgentEnv("ABTEST_FAKE_DETACH="+pids,
 		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"sweep","result":"done"}`)
@@ -213,16 +223,13 @@ func TestXProcProcessSweep(t *testing.T) {
 
 	// workspace makes a workspace on the folder, a session in it, and runs
 	// one turn there to its end. It answers the workspace and the turn.
-	workspace := func(sandbox bool) (ws, turn string) {
+	workspace := func() (ws, turn string) {
 		t.Helper()
-		code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "mode": modeWord(sandbox)})
 		var w struct {
 			Workspace string `json:"workspace"`
 		}
-		if code != 201 || json.Unmarshal(raw, &w) != nil {
-			t.Fatalf("workspace: %d %s", code, raw)
-		}
-		code, raw = x.post("/api/v0/sessions", map[string]any{"workspace": w.Workspace})
+		w.Workspace = x.directWorkspace(f)
+		code, raw := x.post("/api/v0/sessions", map[string]any{"workspace": w.Workspace})
 		var s struct {
 			Session string `json:"session"`
 		}
@@ -240,8 +247,8 @@ func TestXProcProcessSweep(t *testing.T) {
 	// A turn's end stops what it left running, though it left the turn's
 	// tree: the agent's environment carried the turn's tag (the pid file is
 	// named by it), and so did the holder.
-	ws0, turn := workspace(false)
-	// The agent carried its workspace's tag too, which a close sweeps by.
+	ws0, turn := workspace()
+	// The agent carried its workspace's tag too.
 	if b, err := os.ReadFile(filepath.Join(pids, turn+".ws")); err != nil || string(b) != ws0 {
 		t.Fatalf("the agent's %s: %q (%v), want %q", proctag.Workspace, b, err, ws0)
 	}
@@ -279,17 +286,5 @@ func TestXProcProcessSweep(t *testing.T) {
 	waitFor(t, "the restarted runner to log its sweep of the ended turn", func() bool { return logged("runner.sweep stopped=1 turns=1") })
 	if !alive(stranger) {
 		t.Fatal("the runner stopped a process of a turn it never ran")
-	}
-
-	// A close stops what still runs in its copy, by the workspace's tag, and
-	// nothing tagged with another workspace.
-	ws, _ := workspace(true)
-	inCopy := tagged(t, proctag.Env("", ws)...)
-	elsewhere := tagged(t, proctag.Env("", "ws_0000000000000000")...)
-	x.closeWorkspace(ws)
-	waitFor(t, "the close to stop the copy's process", func() bool { return !alive(inCopy) })
-	waitFor(t, "the runner to log the close's sweep", func() bool { return logged("runner.sweep workspace=" + ws + " stopped=1") })
-	if !alive(elsewhere) || !alive(stranger) {
-		t.Fatal("a close stopped a process of another workspace or turn")
 	}
 }

@@ -82,7 +82,7 @@ func TestDroppedContinueIsNoResult(t *testing.T) {
 			}
 			work := job(t, q, "")
 			if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: work.Session}, asker.Session, report, "",
-				Maker{Session: asker.Session, Turn: asker.Turn}, &testLimits, last()); err != nil {
+				Maker{Session: asker.Session, Turn: asker.Turn}, last()); err != nil {
 				t.Fatal(err)
 			}
 			// The failed turn, its continue, and the newer turn that ran while
@@ -169,7 +169,7 @@ func watchOutage(t *testing.T, early bool) watchedOutage {
 	watch := func(session string, to Job) On {
 		t.Helper()
 		o, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: session}, to.Session, OnReportDone, "",
-			Maker{Session: to.Session, Turn: to.Turn}, &testLimits, last())
+			Maker{Session: to.Session, Turn: to.Turn}, last())
 		if err != nil {
 			t.Fatal(err)
 		}

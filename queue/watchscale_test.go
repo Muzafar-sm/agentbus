@@ -9,8 +9,8 @@ import (
 	"github.com/staysup/agentbus/ids"
 )
 
-// #219: every ask_agent, review_turn and run_command opens a session and
-// leaves a standing on over it (api.reportToOpener). Control's tick read the
+// #219: every ask_agent and run_command opens a session and
+// leaves a standing on over it (api.reportBackOn). Control's tick read the
 // record once per standing on and wrote a row per on for each turn that
 // ended: on the person's control, 429 ons cost 4.6% CPU while idle on Dec 3,
 // and there are over 600 now. The tick's work must follow the live set (ons
@@ -62,7 +62,7 @@ func (m *measured) standing(n int) {
 	for i := range n {
 		s := fmt.Sprintf("settled%04d", i)
 		if _, err := m.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: s}, m.coord.Session, "", "",
-			Maker{Session: m.coord.Session, Turn: m.coord.Turn}, &testLimits, m.last()); err != nil {
+			Maker{Session: m.coord.Session, Turn: m.coord.Turn}, m.last()); err != nil {
 			m.t.Fatal(err)
 		}
 	}
@@ -154,8 +154,8 @@ func TestSettledDoneOnFiresOnLaterWork(t *testing.T) {
 		}
 	}
 
-	again, _, err := m.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(m.builder.Session), Prompt: "again"},
-		asked(m.coord.Session, m.coord.Turn, m.coord.Session, 1), testLimits, nil)
+	again, _, err := m.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Session: ids.SessionID(m.builder.Session), Prompt: "again"},
+		asked(m.coord.Session, m.coord.Turn, m.coord.Session, 1), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestWatchResultsOnceAcrossARestart(t *testing.T) {
 			for i := range 30 {
 				s := fmt.Sprintf("settled%04d", i)
 				if _, err := x.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: s}, x.coord.Session, "", "",
-					Maker{Session: x.coord.Session, Turn: x.coord.Turn}, &testLimits, x.last()); err != nil {
+					Maker{Session: x.coord.Session, Turn: x.coord.Turn}, x.last()); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -259,6 +259,7 @@ func TestWatchQueriesUseTheirIndexes(t *testing.T) {
 			"ons_watched", []any{DefaultTeam, "s", OnTurnCompleted}},
 		{`SELECT id FROM ons WHERE team = ? AND held IS NOT NULL AND off IS NULL AND subject = '' AND filter IS NOT NULL ORDER BY created, id`,
 			"ons_held", []any{DefaultTeam}},
+		{automationOnsSQL, "ons_automation", []any{DefaultTeam, `["am_1"]`}},
 	} {
 		var plan string
 		rows, err := q.db.Query("EXPLAIN QUERY PLAN "+c.sql, c.args...)
@@ -297,7 +298,7 @@ func TestWatchTickReadsNothingWithNoLiveOn(t *testing.T) {
 	}
 	from := m.last()
 	on, err := m.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "later"}, m.coord.Session, "", "",
-		Maker{Session: m.coord.Session, Turn: m.coord.Turn}, &testLimits, from)
+		Maker{Session: m.coord.Session, Turn: m.coord.Turn}, from)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +313,7 @@ func TestWatchTickReadsNothingWithNoLiveOn(t *testing.T) {
 	// the first on has still to read.
 	runEnd(t, m.q, m.r, job(t, m.q, ""))
 	if _, err := m.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "another"}, m.coord.Session, "", "",
-		Maker{Session: m.coord.Session, Turn: m.coord.Turn}, &testLimits, m.last()); err != nil {
+		Maker{Session: m.coord.Session, Turn: m.coord.Turn}, m.last()); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.q.db.QueryRow(`SELECT seq FROM watch_cursors WHERE team = ? AND kind = 'turn.ended'`, DefaultTeam).Scan(&pos); err != nil || pos != from {
@@ -331,7 +332,7 @@ func TestFullQueueDoesNotHoldBackARelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := x.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(other.Session)}, x.coord.Session, OnReportEvery, "",
-		Maker{Session: x.coord.Session, Turn: x.coord.Turn}, &testLimits, x.last()); err != nil {
+		Maker{Session: x.coord.Session, Turn: x.coord.Turn}, x.last()); err != nil {
 		t.Fatal(err)
 	}
 	// The builder's turn ends first, then the other's: the tick holds the

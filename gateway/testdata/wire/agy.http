@@ -1,0 +1,18 @@
+# The request a harness sends the gateway: its request line and headers as it
+# writes them (names, case, order), every value invented. The test sets
+# Content-Length and encodes the body as Content-Encoding says (wire_test.go).
+# harness: agy
+# format: gemini
+# captured: agy 1.6.4 on its own login, 2026-12-28, macOS, against a local raw stand-in (CLOUD_CODE_URL): the
+# headers of its loadCodeAssist POST, since it asks for no reply without a real model list; the path and query
+# are its model call's (adapter/gemini); values invented
+POST /v1internal:streamGenerateContent?alt=sse HTTP/1.1
+Host: 127.0.0.1:8099
+User-Agent: antigravity/cli/1.6.4 (aidev_client; os_type=darwin; arch=arm64; cl=1000000000; auth_method=consumer)
+Content-Length: 0
+Authorization: Bearer ya29.FAKE-wire-fixture-0123456789abcdef
+Content-Type: application/json
+X-Aicode-Account-Track: fake-trk
+Accept-Encoding: gzip
+
+{"model":"gemini-x","project":"fake-project","requestId":"fake-request","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}

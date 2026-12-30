@@ -33,7 +33,7 @@ type Session struct {
 	Client  string    `json:"client" doc:"The harness, from its latest event that named one."`
 	Folder  string    `json:"folder" doc:"From the session's latest turn.started or run that names one, passing over a turn with no model. Empty for a session no such run started."`
 	Started time.Time `json:"started"`
-	Last    time.Time `json:"last"`
+	Last    time.Time `json:"last" doc:"The time of the session's last activity: its latest event, such as a turn's or a model call's. A rename, an archive or bringing it back, a change of its agent, a stored preview and the removal of its files are no activity."`
 	Open    bool      `json:"open" doc:"A run's child for this session is running: a run.started without its run.ended."`
 	Turns   int       `json:"turns"`
 	// FirstAgent and FirstAgentID are agent and agent_id, kept for clients
@@ -46,6 +46,14 @@ type Session struct {
 	// can show only the person's sessions by hiding those with an asked origin,
 	// nothing dropped from the record.
 	Origin *event.Origin `json:"origin,omitempty" doc:"The origin of the session's first turn: kind asked when another agent's turn asked for this session (ask_agent), naming that turn. Absent for a session the person started."`
+	// OpenedBy is the session that opened this one, as its session.created says:
+	// what an archive follows (openBelowSQL). Origin is the first turn's, which
+	// another session may have asked for.
+	OpenedBy string `json:"opened_by,omitempty" doc:"The session that opened this one by asking for work or handing over a command. Archiving that session archives this one too. Absent when no session did, when a turn opened it with report none, and when a step of an automation's run did: it is below none. It can differ from origin, which is of the first turn."`
+	// OwnerKeys are the keys its first session.created names (event.Owners),
+	// empty for a session from before 0.7.6. Never sent: who started a
+	// session is told only as the API's mine, worked out for each caller.
+	OwnerKeys []string `json:"-"`
 	// Usage sums the model.responded events that carried usage. It is nil when
 	// none did: absent usage is unknown, never zero.
 	Usage *event.Usage `json:"usage" doc:"Sums the replies that carried usage. Null when none did: unknown, never zero."`
@@ -72,15 +80,17 @@ type Session struct {
 	// nil when it is not archived (never archived, or the latest un-archived
 	// it). An archive hides the session from the default list, and each
 	// machine removes its home and copy (jobs/lifecycle.go).
-	Archived *time.Time `json:"archived,omitempty" doc:"When the session was archived, by PATCH archived:true or by retention; absent when not archived. The list hides archived sessions unless archived=true. Its home and copy are removed; a message to it brings it back."`
-	// Workspace is where the session's turns run, and Sandbox is that
+	Archived *time.Time `json:"archived,omitempty" doc:"When the session was archived, by PATCH archived:true; absent when not archived. The list hides archived sessions unless archived=true. Its home and copy are removed; a message to it brings it back."`
+	// Scratch, for a session with no working folder, is the session whose
+	// scratch it runs in (ScratchOf). It has no workspace then, and no mode.
+	Scratch ids.SessionID `json:"-"`
+	// Workspace is where the session's turns run, and Mode is that
 	// workspace's mode, folded in so a list need not read each workspace. The
 	// workspace is the one the session's turn.started events name, or the
 	// session's own id for a session migrated from before workspaces. The
 	// mode comes from the workspace's workspace.created.
-	Workspace string `json:"workspace,omitempty" doc:"The session's workspace, where its turns run (ws_ and 16 hex digits, or the session's own id for a migrated session)."`
-	Sandbox   bool   `json:"sandbox" doc:"True when the session's workspace is a copy behind a wall (mode copy or sandbox), false for the person's real folder. Kept for clients from before mode."`
-	Mode      string `json:"mode" doc:"The session's workspace mode: direct (the person's folder as it is), copy (a copy behind the Copy wall, no permission rules) or sandbox (a copy behind the Sandbox wall, under the permission rules)."`
+	Workspace string `json:"workspace,omitempty" doc:"The session's workspace, where its turns run (ws_ and 16 hex digits, or the session's own id for a migrated session). Absent for a session with no folder."`
+	Mode      string `json:"mode,omitempty" doc:"The session's workspace mode: direct (the person's folder as it is) or copy (a copy behind a wall). Absent for a session with no folder."`
 
 	// LastSeq is the seq of the session's latest activity (the same events that
 	// set last, so not a rename or a stored preview). Sessions are ordered by
@@ -204,29 +214,86 @@ func (s *Store) Rename(e event.Event) (event.Event, error) {
 }
 
 // SetArchived records e, a session.archived with e.Archived set, unless the
-// session is already in that state: then it is a no-op (changed false) and the
-// first archive time is kept, as CloseSession keeps the first closed time. The
-// current state is read and e written under one lock, so the latest event
-// wins. It does not check the session exists; the caller does. Like Rename, it
-// works on a session that has no workspace row yet.
+// session is already in that state: then the first archive time is kept, and
+// changed is false. An archive also takes every open session below it
+// (openBelowSQL), each with an event of its own that names e's session
+// (ArchivedWith), whether or not e's session was archived already. All of it is
+// read and written under one lock and in one transaction, so there is never
+// half an archive, and the latest event wins. Bringing a session back brings
+// back that one only. It does not check the session exists; the caller does.
+// Like Rename, it works on a session that has no workspace row yet.
 func (s *Store) SetArchived(e event.Event) (out event.Event, changed bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return e, false, ErrClosed
 	}
-	var cur int
-	err = s.r.QueryRow(`SELECT COALESCE(json_extract(data, '$.archived'), 0) FROM events
-		WHERE kind = 'session.archived' AND session = ? ORDER BY seq DESC LIMIT 1`, e.Session).Scan(&cur)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return e, false, fmt.Errorf("store: read archived: %w", err)
-	}
-	if (cur != 0) == e.Archived {
-		return e, false, nil // already in that state: keep the first time
+	was, err := s.ArchiveOf(e.Session)
+	if err != nil {
+		return e, false, err
 	}
 	e.Kind = event.SessionArchived
-	out, _, err = s.appendLocked(e)
-	return out, err == nil, err
+	var evs []event.Event
+	if changed = was.Archived != e.Archived; changed {
+		evs = append(evs, e)
+	}
+	if e.Archived {
+		below, err := s.openBelow(e.Session)
+		if err != nil {
+			return e, false, err
+		}
+		for _, session := range below {
+			b := e
+			b.ID, b.Session, b.ArchivedWith = e.ID+"_"+session, session, e.Session
+			evs = append(evs, b)
+		}
+	}
+	if len(evs) == 0 {
+		return e, false, nil
+	}
+	all, _, err := s.appendOnceAllLocked(evs)
+	if err != nil {
+		return e, false, err
+	}
+	if changed {
+		e = all[0]
+	}
+	return e, changed, nil
+}
+
+// openBelowSQL is every session below ?1 that is not archived, oldest first:
+// those it opened by asking, as their session.created says (SessionOpening), at
+// any depth, below an archived one too. UNION keeps each once, so a circle ends.
+const openBelowSQL = `WITH RECURSIVE opened(session, opener, seq) AS MATERIALIZED (
+		SELECT session, json_extract(data, '$.origin.session'), seq FROM events
+		WHERE kind = 'session.created' AND COALESCE(json_extract(data, '$.origin.session'), '') <> ''
+	), below(session, seq) AS (
+		SELECT session, seq FROM opened WHERE opener = ?1
+		UNION SELECT o.session, o.seq FROM below b CROSS JOIN opened o ON o.opener = b.session
+	)
+	SELECT b.session FROM below b WHERE b.session <> ?1
+		AND COALESCE((SELECT json_extract(a.data, '$.archived') FROM events a WHERE a.kind = 'session.archived' AND a.session = b.session
+			ORDER BY a.seq DESC LIMIT 1), 0) = 0
+	ORDER BY b.seq`
+
+func (s *Store) openBelow(session string) ([]string, error) {
+	rows, err := s.r.Query(openBelowSQL, session)
+	if err != nil {
+		return nil, fmt.Errorf("store: read the sessions below: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: read the sessions below: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read the sessions below: %w", err)
+	}
+	return out, nil
 }
 
 // ArchiveMark is a session's latest session.archived.
@@ -258,8 +325,9 @@ func (s *Store) ArchiveOf(session string) (ArchiveMark, error) {
 // OpenSessionsIn says whether a session of workspace ws other than except is
 // not archived: one that may still use its copy. A session is of the
 // workspace its session.created or a turn.started of it names, or of its own
-// id, for one from before workspaces.
-func (s *Store) OpenSessionsIn(ws ids.WorkspaceID, except string) (bool, error) {
+// id, for one from before workspaces. With after set, only a session created
+// after that place in the record counts.
+func (s *Store) OpenSessionsIn(ws ids.WorkspaceID, except string, after int64) (bool, error) {
 	var open bool
 	err := s.r.QueryRow(`SELECT EXISTS (SELECT 1 FROM (
 			SELECT session FROM events WHERE kind = 'session.created' AND json_extract(data, '$.workspace') = ?1
@@ -267,22 +335,13 @@ func (s *Store) OpenSessionsIn(ws ids.WorkspaceID, except string) (bool, error) 
 			UNION SELECT session FROM events WHERE session = ?1) o
 		WHERE o.session <> '' AND o.session <> ?2
 			AND COALESCE((SELECT json_extract(a.data, '$.archived') FROM events a WHERE a.kind = 'session.archived' AND a.session = o.session
-				ORDER BY a.seq DESC LIMIT 1), 0) = 0)`, string(ws), except).Scan(&open)
+				ORDER BY a.seq DESC LIMIT 1), 0) = 0
+			AND (?3 = 0 OR EXISTS (SELECT 1 FROM events c WHERE c.kind = 'session.created' AND c.session = o.session AND c.seq > ?3)))`,
+		string(ws), except, after).Scan(&open)
 	if err != nil {
 		return false, fmt.Errorf("store: read the workspace's sessions: %w", err)
 	}
 	return open, nil
-}
-
-// SessionUsedAfter says whether session has an activity after seq: any event
-// of it the session list counts as one (activitySQL).
-func (s *Store) SessionUsedAfter(session string, seq int64) (bool, error) {
-	var used bool
-	err := s.r.QueryRow(`SELECT EXISTS (SELECT 1 FROM events WHERE session = ? AND seq > ? AND kind NOT IN `+notActivity+`)`, session, seq).Scan(&used)
-	if err != nil {
-		return false, fmt.Errorf("store: read activity: %w", err)
-	}
-	return used, nil
 }
 
 // titleOf is the title text gives: a rename's as it is, a first message's
@@ -309,8 +368,13 @@ func title(text string) string {
 // drops reads the events.dropped up to seq hi: all is true when one said every
 // session lost events, and named holds each session one listed.
 func (s *Store) drops(hi int64) (all bool, named map[string]bool, err error) {
+	return s.dropsWhere(`seq <= ?`, hi)
+}
+
+// dropsWhere is drops over the events.dropped that where picks.
+func (s *Store) dropsWhere(where string, args ...any) (all bool, named map[string]bool, err error) {
 	rows, err := s.r.Query(`SELECT json_extract(data, '$.all_sessions'), json_extract(data, '$.sessions')
-		FROM events WHERE seq <= ? AND kind = 'events.dropped'`, hi)
+		FROM events INDEXED BY events_kind WHERE kind = 'events.dropped' AND `+where, args...)
 	if err != nil {
 		return false, nil, fmt.Errorf("store: read drops: %w", err)
 	}
@@ -344,33 +408,4 @@ func decodeList(s string) []string {
 		return nil
 	}
 	return out
-}
-
-// CostOfTurns sums cost_usd over the model.responded events of the turns
-// named, each counted once: what a request tree has cost, by its turns
-// (queue.CostReader). A session's other turns are not in it.
-func (s *Store) CostOfTurns(turns []string) (float64, error) {
-	seen := map[string]bool{}
-	var args []any
-	for _, id := range turns {
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		args = append(args, id)
-	}
-	var cost float64
-	// SQLite takes at most 32766 variables, so a large tree is summed in parts.
-	for len(args) > 0 {
-		part := args[:min(len(args), 500)]
-		args = args[len(part):]
-		var c float64
-		err := s.r.QueryRow(`SELECT COALESCE(SUM(json_extract(data, '$.cost_usd')), 0) FROM events
-			WHERE kind = 'model.responded' AND turn IN (?`+strings.Repeat(",?", len(part)-1)+`)`, part...).Scan(&c)
-		if err != nil {
-			return 0, fmt.Errorf("store: sum cost: %w", err)
-		}
-		cost += c
-	}
-	return cost, nil
 }

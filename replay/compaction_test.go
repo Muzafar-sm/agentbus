@@ -28,7 +28,7 @@ func TestCodexCompactedTurnIsRebuiltFromTheRecord(t *testing.T) {
 		t.Fatalf("base %+v %v", p, err)
 	}
 	src.addTurn("t2", p2, "t1")
-	rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)))
+	rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -53,7 +53,7 @@ func TestChatCompletionsCompactedTurnIsRebuiltFromTheRecord(t *testing.T) {
 		t.Fatalf("base %+v %v", p, err)
 	}
 	src.addTurn("t2", chatP2, "t1")
-	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -72,11 +72,11 @@ func TestChatCompletionsCompactedTurnIsRebuiltFromTheRecord(t *testing.T) {
 func TestNotFreshBeforeTheHistoryIsRefused(t *testing.T) {
 	_, r := twoTurns(t)
 	noEnv := strings.ReplaceAll(t2First("which word?"), `# Environment\n`, `# Surroundings\n`)
-	if rw := r.Rewrite("s", "t2", []byte(noEnv)); rw.Refuse == nil {
+	if rw := r.Rewrite("s", "t2", []byte(noEnv), allBetas); rw.Refuse == nil {
 		t.Fatal("a first request in an unknown layout was not refused")
 	}
 	compacted := `{"model":"claude-x","messages":[{"role":"user","content":"Summary: ..."},{"role":"system","content":"` + sys2 + `"}],` + top + `}`
-	if rw := r.Rewrite("s", "t2", []byte(compacted)); rw.Refuse == nil {
+	if rw := r.Rewrite("s", "t2", []byte(compacted), allBetas); rw.Refuse == nil {
 		t.Errorf("a request not in the fresh layout went on before the history was carried: %+v", rw)
 	}
 }
@@ -85,7 +85,7 @@ func TestNotFreshBeforeTheHistoryIsRefused(t *testing.T) {
 // history keeps its fitted bytes and still has a compaction let through.
 func TestFullMemoKeepsOpenTurnsHistory(t *testing.T) {
 	src, r := twoTurns(t)
-	first := r.Rewrite("s", "t2", []byte(t2First("which word?")))
+	first := r.Rewrite("s", "t2", []byte(t2First("which word?")), allBetas)
 	if first.Body == nil {
 		t.Fatal("the main thread's first request was not spliced")
 	}
@@ -98,7 +98,7 @@ func TestFullMemoKeepsOpenTurnsHistory(t *testing.T) {
 		r.mu.Unlock()
 	}
 	src.addTurn("t3", "and again?", "t1")
-	if rw := r.Rewrite("s", "t3", []byte(t2First("and again?"))); rw.Body == nil {
+	if rw := r.Rewrite("s", "t3", []byte(t2First("and again?")), allBetas); rw.Body == nil {
 		t.Fatalf("t3's first request: %+v", rw)
 	}
 	r.mu.Lock()
@@ -109,7 +109,7 @@ func TestFullMemoKeepsOpenTurnsHistory(t *testing.T) {
 		t.Errorf("t2 fitted %v; %d fits and %d carried left, want only the open turns", fitted, nf, nc)
 	}
 	compacted := `{"model":"claude-x","messages":[{"role":"user","content":"Summary: ..."},{"role":"system","content":"` + sys2 + `"}],` + top + `}`
-	passedCompacted(t, r.Rewrite("s", "t2", []byte(compacted)))
+	passedCompacted(t, r.Rewrite("s", "t2", []byte(compacted), allBetas))
 }
 
 // Codex compacts inside a replayed turn, whose fresh thread id differs from
@@ -122,7 +122,7 @@ func TestCodexCompactionInAReplayedTurn(t *testing.T) {
 	src, r := codexTwoTurns(t)
 	ctx := context("b", "read-only")
 	call := `{"type":"function_call","id":"fc_2","call_id":"call_2","name":"shell","arguments":"{\"command\":\"ls\"}"}`
-	first := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(ctx, prompt("b", p2))...)))
+	first := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(ctx, prompt("b", p2))...)), allBetas)
 	if first.Body == nil {
 		t.Fatalf("not spliced: %+v", first.Events)
 	}
@@ -135,7 +135,7 @@ func TestCodexCompactionInAReplayedTurn(t *testing.T) {
 		t.Fatalf("base %+v %v", p, err)
 	}
 	src.addTurn("t3", p3, "t2")
-	next := r.Rewrite("s", "t3", []byte(codexReq(thread3, append(context("c", "read-only"), prompt("c", p3))...)))
+	next := r.Rewrite("s", "t3", []byte(codexReq(thread3, append(context("c", "read-only"), prompt("c", p3))...)), allBetas)
 	if next.Body == nil {
 		t.Fatalf("t3 not spliced: %+v", next.Events)
 	}
@@ -162,7 +162,7 @@ func TestCodexRefusedCallIsNoBase(t *testing.T) {
 	src.addCodexCall(t, "t1", "x2", compacted, completedCall, items(answer2))
 	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 	src.addTurn("t2", p2, "t1")
-	rw := NewCodex(src).Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)))
+	rw := NewCodex(src).Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -181,7 +181,7 @@ func TestChatCompletionsRefusedCallIsNoBase(t *testing.T) {
 	src.addChatCall(t, "t1", "x2", chatReq("glm", chatSysMsg(chatSys), chatUser("summary of the turn so far")), chatStop, chatAns2)
 	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 	src.addTurn("t2", chatP2, "t1")
-	rw := NewChatCompletions(src).Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	rw := NewChatCompletions(src).Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -213,7 +213,7 @@ func TestRefusedCallAfterACompactionKeepsTheCompactedHistory(t *testing.T) {
 		t.Fatalf("plan %+v %v, want the compacted turn's history", plan, err)
 	}
 	src.addTurn("t2", p2, "t1")
-	rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)))
+	rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)), allBetas)
 	if rw.Body == nil {
 		t.Fatalf("not spliced: %+v", rw.Events)
 	}
@@ -260,7 +260,7 @@ func TestHandoverPromptIsNoCompaction(t *testing.T) {
 		t.Fatalf("plan %+v %v, want t2 as a whole base", plan, err)
 	}
 	src.addTurn("t3", "and again?", "t2")
-	rw := New(src).Rewrite("s", "t3", []byte(t2First("and again?")))
+	rw := New(src).Rewrite("s", "t3", []byte(t2First("and again?")), allBetas)
 	if rw.Body == nil || !strings.Contains(string(rw.Body), "Summary: the word is kiwi.") || strings.Contains(string(rw.Body), "compacted its context") {
 		t.Fatalf("t3 not spliced with t1's message as the person sent it: %+v %s", rw.Events, rw.Body)
 	}
@@ -315,7 +315,7 @@ func TestRefusedAfterACompactionWithExitZeroSaysSo(t *testing.T) {
 			continue
 		}
 		src.addTurn("t2", map[string]string{"claude": "which word?", "codex": p2, "opencode": chatP2}[c.name], "t1")
-		rw := r.Rewrite("s", "t2", []byte(c.next))
+		rw := r.Rewrite("s", "t2", []byte(c.next), allBetas)
 		if rw.Body == nil {
 			t.Errorf("%s: not spliced: %+v", c.name, rw.Events)
 			continue

@@ -48,14 +48,14 @@ func TestPersonsTurnsStartAtOnce(t *testing.T) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}, Env: []string{"PATH=/usr/bin:/bin", "D=" + dir}}, nil
 	}
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("[limits]\nmax_cost_usd_per_tree = 0\n"), 0o600); err != nil {
+	if err := os.WriteFile(perm, []byte("[context]\nhistory_budget = 0.4\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e := stackEnv(t, stack{wire: wire, capacity: 1, permissions: perm})
 	releaseAllAtEnd(t, dir)
 	folder := t.TempDir()
 	for i := range 3 {
-		body := `{"session":"` + e.newSession(t, folder, true) + `","agent":"claude","prompt":"p` + strconv.Itoa(i) + `"}`
+		body := `{"session":"` + e.newSession(t, folder, false) + `","agent":"claude","prompt":"p` + strconv.Itoa(i) + `"}`
 		if code, out := asTok(t, e, token, "POST", "/api/v0/turns", body); code != 202 {
 			t.Fatalf("turn %d: %d %s", i, code, out)
 		}
@@ -78,7 +78,7 @@ func children(t *testing.T, dir string) int {
 func TestIdempotentStartStartsOneChild(t *testing.T) {
 	t.Parallel()
 	e, dir := heldEnv(t)
-	sess := e.newSession(t, t.TempDir(), true)
+	sess := e.newSession(t, t.TempDir(), false)
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"hello","idempotency_key":"job-1"}`
 	const n = 6
 	var wg sync.WaitGroup
@@ -173,7 +173,7 @@ func TestIdempotencyKey(t *testing.T) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", holdUntil("$D/release"), "sh"}, Env: []string{"PATH=/usr/bin:/bin", "D=" + dir}}, nil
 	})
 	releaseAllAtEnd(t, dir)
-	sess := e.newSession(t, t.TempDir(), true)
+	sess := e.newSession(t, t.TempDir(), false)
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"hello","idempotency_key":"job-7:a1"}`
 	resp, out := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	var first Started
@@ -211,7 +211,7 @@ func TestIdempotencyKey(t *testing.T) {
 	}
 	// The same key with other fields gets 409: another prompt, another model, or
 	// another session. Each is a different request under a key the first took.
-	sess2 := e.newSession(t, t.TempDir(), true)
+	sess2 := e.newSession(t, t.TempDir(), false)
 	for name, b := range map[string]string{
 		"another prompt":  `{"session":"` + sess + `","agent":"claude","prompt":"other","idempotency_key":"job-7:a1"}`,
 		"another model":   `{"session":"` + sess + `","agent":"claude","prompt":"hello","model":"haiku","idempotency_key":"job-7:a1"}`,
@@ -242,7 +242,7 @@ func TestQueuedBehindItsSessionAndStopWithTurnsToken(t *testing.T) {
 	t.Parallel()
 	e, dir := heldEnv(t)
 	folder := t.TempDir()
-	sess1 := e.newSession(t, folder, true)
+	sess1 := e.newSession(t, folder, false)
 	code, out := asTok(t, e, token, "POST", "/api/v0/turns", `{"session":"`+sess1+`","agent":"claude","prompt":"one"}`)
 	if code != 202 {
 		t.Fatalf("first: %d %s", code, out)
@@ -257,7 +257,7 @@ func TestQueuedBehindItsSessionAndStopWithTurnsToken(t *testing.T) {
 	if code != 202 || queued.State != queue.MessagePending || queued.Steer != queue.SteerOffered || queued.Turn == "" || queued.Session != sess1 || queued.Ahead != 1 {
 		t.Fatalf("second: %d %s, want 202 pending behind the first", code, out)
 	}
-	code, out = asTok(t, e, token, "POST", "/api/v0/turns", `{"session":"`+e.newSession(t, folder, true)+`","agent":"claude","prompt":"other"}`)
+	code, out = asTok(t, e, token, "POST", "/api/v0/turns", `{"session":"`+e.newSession(t, folder, false)+`","agent":"claude","prompt":"other"}`)
 	var other Started
 	_ = json.Unmarshal([]byte(out), &other)
 	if code != 202 {

@@ -78,7 +78,7 @@ func TestTurnByNamesRunsAsByIDsAndItsKeyIsTheRequestAsSent(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier Bot","harness":"claude","access":"subscription","mode":"copy"}`)
+	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier Bot","harness":"claude","access":"subscription","mode":"direct"}`)
 	ref, machine := e.folderRef(t, namedDir(t, "solo"))
 
 	code, byName, raw := postTurnBody(t, e, `{"agent":"copier bot","folder":"solo","prompt":"hi","idempotency_key":"names-1"}`)
@@ -90,8 +90,8 @@ func TestTurnByNamesRunsAsByIDsAndItsKeyIsTheRequestAsSent(t *testing.T) {
 		t.Fatalf("by names: job spec %+v, want folder %s on %s, agent %s", j.Spec, ref, machine, copier.ID)
 	}
 	ws := workspaceRecord(t, e, string(j.Spec.Workspace))
-	if ws.FolderRef != ref || ws.Mode != "copy" {
-		t.Fatalf("by names: workspace %+v, want a copy of %s", ws, ref)
+	if ws.FolderRef != ref || ws.Mode != "direct" {
+		t.Fatalf("by names: workspace %+v, want the folder %s itself", ws, ref)
 	}
 
 	byID := fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"prompt":"hi","idempotency_key":"names-1"}`, copier.ID, ref)
@@ -117,7 +117,7 @@ func TestTurnFolderNameOnTwoMachines(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
+	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
 	here, m1 := e.folderRef(t, namedDir(t, "proj"))
 	const m2, there = "con_00000000000000b2", "fld_00000000000000b2"
 	otherMachine(t, e, "build-vm", m2, queue.FolderInfo{Ref: there, Name: "proj"})
@@ -158,7 +158,7 @@ func TestTurnUnknownNames(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
+	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"direct"}`)
 	ref, _ := e.folderRef(t, namedDir(t, "solo"))
 	sessions := countKindAPI(t, e, event.SessionCreated)
 	long := strings.Repeat("x", 300)

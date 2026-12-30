@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -19,7 +18,7 @@ import (
 )
 
 // A harness's replacements (harness.Info.Replacements) are refused at the
-// gateway, on any turn with them, guarded by rules or not: a whole tool by its
+// gateway, on any turn with them: a whole tool by its
 // name, a tool in a mode when its input holds the mode's value. The refusal
 // names the replacement, and is recorded with it as its rule. The gateway reads
 // the entries as data; these tests take Claude Code's from the registry.
@@ -33,8 +32,7 @@ func claudeReplacements(t *testing.T) []harness.Replacement {
 	return h.Info().Replacements
 }
 
-// replacedWith runs the guard over a reply on a turn with no command rules (a
-// Copy or Direct turn) and the replacements rs.
+// replacedWith runs the guard over a reply on a turn with the replacements rs.
 func replacedWith(t *testing.T, reply string, rs []harness.Replacement, a adapter.Adapter) (string, []event.Event) {
 	t.Helper()
 	mem := &event.Memory{}
@@ -42,12 +40,69 @@ func replacedWith(t *testing.T, reply string, rs []harness.Replacement, a adapte
 		a = anthropic.Adapter{}
 	}
 	g := New(&url.URL{}, a, mem)
-	b := g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1", replaced: rs}, Rules{}, nil,
-		io.NopCloser(strings.NewReader(reply)), func(error) {})
+	b := g.guardReply(&exchange{id: "x1", session: "s1", turn: "t_1", replaced: rs}, io.NopCloser(strings.NewReader(reply)), func(error) {})
 	raw, _ := io.ReadAll(b)
 	b.Close()
 	g.Close()
 	return string(raw), mem.Events()
+}
+
+func toolReply(streamed bool, calls ...[2]string) string {
+	if !streamed {
+		var blocks []string
+		for i, c := range calls {
+			blocks = append(blocks, `{"type":"tool_use","id":"toolu_`+string(rune('a'+i))+`","name":`+jsonString(c[0])+`,"input":`+c[1]+`}`)
+		}
+		return `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[` + strings.Join(blocks, ",") +
+			`],"stop_reason":"tool_use","usage":{"input_tokens":5,"output_tokens":1}}`
+	}
+	frames := []string{
+		`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[],"stop_reason":null,"usage":{"input_tokens":5,"output_tokens":1}}}`,
+	}
+	for i, c := range calls {
+		idx := string(rune('0' + i))
+		frames = append(frames,
+			`{"type":"content_block_start","index":`+idx+`,"content_block":{"type":"tool_use","id":"toolu_`+string(rune('a'+i))+`","name":`+jsonString(c[0])+`,"input":{}}}`,
+			`{"type":"content_block_delta","index":`+idx+`,"delta":{"type":"input_json_delta","partial_json":`+jsonString(c[1])+`}}`,
+			`{"type":"content_block_stop","index":`+idx+`}`)
+	}
+	frames = append(frames,
+		`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}`,
+		`{"type":"message_stop"}`)
+	return sse(frames...)
+}
+
+func jsonString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func count(events []event.Event, kind event.Kind) int {
+	n := 0
+	for _, e := range events {
+		if e.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// A shell call passes the gateway as the model wrote it, byte for byte,
+// whatever it runs, on a turn with replacements and on one without: no rule
+// reads a command.
+func TestShellCallPassesUnchanged(t *testing.T) {
+	for _, streamed := range []bool{true, false} {
+		for _, cmd := range []string{"git push --force", "rm -rf build", "$DIR/tool", `sh -c "`, "sudo env X=1 make"} {
+			in, _ := json.Marshal(map[string]string{"command": cmd})
+			reply := toolReply(streamed, [2]string{"Bash", string(in)}, [2]string{"mcp__x__send", `{"to":"a"}`})
+			for _, rs := range [][]harness.Replacement{claudeReplacements(t), nil} {
+				got, events := replacedWith(t, reply, rs, nil)
+				if got != reply || len(events) != 0 {
+					t.Errorf("streamed=%v %q: %d events, reply\n%s", streamed, cmd, len(events), got)
+				}
+			}
+		}
+	}
 }
 
 func TestReplacedModeIsRefused(t *testing.T) {
@@ -128,15 +183,9 @@ func TestReplacedReadsFunctionArguments(t *testing.T) {
 	}
 }
 
-// replacedGuard is a Guard with no command rules, as on a Copy turn, and the
-// replacements rs on turn s1/t_1.
+// replacedGuard is a Guard with the replacements rs on turn s1/t_1.
 type replacedGuard struct{ rs []harness.Replacement }
 
-func (replacedGuard) Forbid(string, string) []string    { return nil }
-func (replacedGuard) Ask(string, string) []string       { return nil }
-func (replacedGuard) Allow(string, string) []string     { return nil }
-func (replacedGuard) AllowOnce(string, string) []string { return nil }
-func (replacedGuard) Unlisted(string, string) Decision  { return Allow }
 func (g replacedGuard) Replaced(s, turn string) []harness.Replacement {
 	if s == "s1" && turn == "t_1" {
 		return g.rs
@@ -144,7 +193,7 @@ func (g replacedGuard) Replaced(s, turn string) []harness.Replacement {
 	return nil
 }
 
-// Through the gateway, on a turn with no command rules: the background call is
+// Through the gateway: the background call is
 // refused in the reply and recorded, and the next request carries the refusal,
 // naming run_command, in place of the agent's own error. Another turn of the
 // same gateway, with no replacements, gets the call as the model wrote it.

@@ -296,12 +296,9 @@ func TestSessionWhoseOnlyTurnIsAShellLineTakesTheNext(t *testing.T) {
 func TestAheadCountsAFinishingJob(t *testing.T) {
 	t.Parallel()
 	e := newJobsEnv(t)
-	// A close reads the workspace's applied state from the record, the same
-	// wiring the server gives the queue.
-	e.q.ReadAppliedWith(e.store.Applied)
 	ref, machine := e.folderRef(t, t.TempDir())
-	r := e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine})
-	ws := e.makeWorkspace(t, ref, machine, true)
+	r := e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}, InPlace: true}, Machine: machine})
+	ws := e.makeWorkspace(t, ref, machine, false)
 	sess := e.makeSession(t, ws)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(
 		`{"session":"`+sess+`","agent":"claude","prompt":"first"}`)))
@@ -309,7 +306,7 @@ func TestAheadCountsAFinishingJob(t *testing.T) {
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &first) != nil || first.Turn == "" {
 		t.Fatalf("first turn: %d %s", resp.StatusCode, raw)
 	}
-	j, a, ok, _, err := e.q.Take(r.ID, time.Minute, queue.LaneInteractive)
+	j, a, ok, err := e.q.Take(r.ID, time.Minute, queue.LaneInteractive)
 	if err != nil || !ok || j.Turn != first.Turn {
 		t.Fatalf("take: ok=%v turn=%s err=%v", ok, j.Turn, err)
 	}
@@ -377,13 +374,9 @@ func TestAheadCountsAFinishingJob(t *testing.T) {
 	same := post(sess, strings.Repeat("n", queue.MaxNote+1), 1)
 	otherSess := e.makeSession(t, ws)
 	other := post(otherSess, "another session", 2)
-	resp, raw = do(t, e.req(t, "POST", "/api/v0/workspaces/"+ws+"/close", nil))
-	if resp.StatusCode != http.StatusAccepted {
-		t.Fatalf("close: %d %s, want 202", resp.StatusCode, raw)
-	}
 	// The other session already has a turn waiting, so a short prompt would be
 	// a note. Over the limit, it is another submitted turn in the lane.
-	after := post(otherSess, strings.Repeat("a", queue.MaxNote+1), 4)
+	after := post(otherSess, strings.Repeat("a", queue.MaxNote+1), 3)
 
 	// The finishing job leaving the lane drops exactly one from each count.
 	if _, err := e.q.End(r.ID, a.ID, a.Number, queue.Finish{Status: queue.Finished}); err != nil {
@@ -392,7 +385,7 @@ func TestAheadCountsAFinishingJob(t *testing.T) {
 	for _, tc := range []struct {
 		id   string
 		want int
-	}{{same, 0}, {other, 1}, {after, 3}} {
+	}{{same, 0}, {other, 1}, {after, 2}} {
 		resp, raw = do(t, e.req(t, "GET", "/api/v0/turns/"+tc.id, nil))
 		var one OneTurn
 		if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(raw), &one) != nil ||

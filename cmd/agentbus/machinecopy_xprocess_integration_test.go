@@ -38,7 +38,7 @@ func TestXProcNewSignInTakesTheMachinesSession(t *testing.T) {
 	x.startRunnerAt(x.base, "far", t.TempDir())
 
 	code, one := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": f.Ref, "machine": machine,
-		"prompt": "one", "isolate": true})
+		"prompt": "one"})
 	if code/100 != 2 || one.Turn == "" {
 		t.Fatalf("turn one: %d %+v", code, one)
 	}

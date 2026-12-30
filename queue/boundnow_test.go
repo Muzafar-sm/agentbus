@@ -77,7 +77,6 @@ func TestTimeBoundQueriesPlanAsTheirLiteral(t *testing.T) {
 		name, query string
 		args        []any // the time last
 	}{
-		{"put-aways due", boundNow(`SELECT COUNT(*) ` + putAwaysDue()), []any{DefaultTeam, "run_x", now}},
 		{"turns ahead", turnsAheadSQL(), []any{"job_x", DefaultTeam, now}},
 		{"pending notes", readNotesSQL(`n.team = ? AND n.session = ? AND ` + pendingNote("n", givenSQL())), []any{DefaultTeam, "s", "agt_x", "claude", "t_x", now}},
 	}
@@ -227,7 +226,7 @@ func TestTakeRunsTheSameTextsAtAnyTime(t *testing.T) {
 		traceMu.Unlock()
 		defer func() { traceMu.Lock(); traceQuery = nil; traceMu.Unlock() }()
 		for _, lane := range []Lane{LaneInteractive, LaneDelegated, LaneFolders} {
-			if _, _, ok, _, err := q.Take(r.ID, lease, lane); err != nil || ok {
+			if _, _, ok, err := q.Take(r.ID, lease, lane); err != nil || ok {
 				t.Fatalf("take in %s: ok %v, %v", lane, ok, err)
 			}
 		}

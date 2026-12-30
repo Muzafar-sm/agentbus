@@ -25,7 +25,7 @@ func TestXProcTurnEventIdentity(t *testing.T) {
 	x.addRunner("far", t.TempDir())
 	save := func(name, harness string) string {
 		t.Helper()
-		code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": name, "harness": harness, "access": "subscription"})
+		code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "box": "none", "name": name, "harness": harness, "access": "subscription"})
 		var a struct{ ID string }
 		if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
 			t.Fatalf("save agent: %d %s", code, raw)
@@ -35,7 +35,7 @@ func TestXProcTurnEventIdentity(t *testing.T) {
 	caller, worker, reviewer := save("caller", "claude"), save("worker", "claude"), save("reviewer", "codex")
 	fs := x.folders()
 	code, root := x.startTurnX(map[string]any{"agent": caller, "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
-		"prompt": "hello", "isolate": true})
+		"prompt": "hello"})
 	if code/100 != 2 || root.Turn == "" {
 		t.Fatalf("start turn: %d %+v", code, root)
 	}
@@ -73,7 +73,7 @@ func TestXProcTurnEventIdentity(t *testing.T) {
 		return started
 	}
 	asked := app(1, "ask_agent", map[string]any{"agent": worker, "prompt": "hello", "report": "none"})
-	review := app(2, "review_turn", map[string]any{"agent": reviewer, "turn": root.Turn})
+	review := app(2, "ask_agent", map[string]any{"agent": reviewer, "prompt": "Review PR #1 at commit abc"})
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

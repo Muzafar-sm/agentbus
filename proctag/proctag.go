@@ -35,6 +35,7 @@
 package proctag
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"slices"
@@ -212,6 +213,39 @@ var (
 	pause  = time.Sleep
 )
 
+// Seen holds the processes a stop found, by pid, until each has ended. A
+// listing alone does not say so: as a process exits, the kernel drops its
+// memory, and the tag with it, before its files and folder and before it
+// counts as ended (seen on Linux 5.15, 2026-12-23, about one read in four taken
+// as a process exits).
+type Seen map[int]Proc
+
+// With is found and every process an earlier call was given that still runs,
+// by its pid and start time.
+func (s Seen) With(found []Proc) []Proc {
+	listed := map[int]bool{}
+	for _, p := range found {
+		listed[p.PID] = true
+	}
+	for pid, p := range s {
+		switch {
+		case listed[pid]:
+		case runs(p):
+			found = append(found, p)
+		default:
+			delete(s, pid)
+		}
+	}
+	for _, p := range found {
+		s[p.PID] = p
+	}
+	return found
+}
+
+// runs says whether p has not ended yet: signal 0 is sent to no one, and
+// signalAt answers it only for the process that was read.
+var runs = func(p Proc) bool { return signalAt(p.PID, p.Start, 0) == nil }
+
 // Stopped is what Stop did: how many processes it signalled, and how many it
 // found still running when it gave up, at grace and KillWait. Left is 0
 // when nothing match picks runs any more.
@@ -223,7 +257,8 @@ type Stopped struct {
 // it stops (one a process started on its SIGTERM): it reads the processes
 // again every poll, and sends SIGTERM to each it has not signalled yet. Once
 // grace has passed it sends SIGKILL to every one it still finds, every
-// poll. It returns once a read finds none, or when KillWait has passed
+// poll. It returns once a read finds none and what it found before has ended
+// (Seen), or when KillWait has passed
 // after grace with some still found: those are Left, and the caller says so.
 // A process is signalled by the pid and start time of the read that found
 // it, so a process that took a pid since an earlier read is signalled as
@@ -234,18 +269,21 @@ type Stopped struct {
 // be read it stops nothing; a read that fails later ends the stop, with
 // what the read before found as Left.
 func Stop(match func(Proc) bool, grace time.Duration) Stopped {
-	picked := func() (map[int]int64, bool) {
+	seen := Seen{}
+	picked := func() ([]Proc, bool) {
 		ps, err := lister()
 		if err != nil {
 			return nil, false
 		}
-		m := map[int]int64{}
+		var matched []Proc
 		for _, p := range ps {
 			if match(p) {
-				m[p.PID] = p.Start
+				matched = append(matched, p)
 			}
 		}
-		return m, true
+		matched = seen.With(matched)
+		ParentsFirst(matched)
+		return matched, true
 	}
 	var out Stopped
 	termed := map[int]int64{}
@@ -264,7 +302,8 @@ func Stop(match func(Proc) bool, grace time.Duration) Stopped {
 		if out.Signalled > 0 && !t.Before(giveUp) {
 			return out
 		}
-		for pid, start := range found {
+		for _, p := range found {
+			pid, start := p.PID, p.Start
 			if s, ok := termed[pid]; !ok || s != start {
 				termed[pid] = start
 				out.Signalled++
@@ -279,6 +318,14 @@ func Stop(match func(Proc) bool, grace time.Duration) Stopped {
 		}
 		pause(poll)
 	}
+}
+
+// ParentsFirst sorts ps by when each started, so a parent comes before its
+// children: a script whose command is signalled before it could go on to its
+// next line. Two that started within one unit of the clock (10 ms on Linux) go
+// by pid, which is the wrong order only when the pids began again between them.
+func ParentsFirst(ps []Proc) {
+	slices.SortFunc(ps, func(a, b Proc) int { return cmp.Or(cmp.Compare(a.Start, b.Start), a.PID-b.PID) })
 }
 
 // Signal sends sig to p only while its pid still names the process that was

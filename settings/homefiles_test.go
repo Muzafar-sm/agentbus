@@ -1,6 +1,8 @@
 package settings
 
-import "testing"
+import (
+	"testing"
+)
 
 // "Use my config" does not offer two paths that hold sign-ins (his call,
 // 2026-12-01): ~/.aws/credentials and ~/.config/gh/. This names those two

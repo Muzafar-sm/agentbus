@@ -70,7 +70,7 @@ func TestWalledTurnBindsASocketInItsTemp(t *testing.T) {
 	e, st := wallEngineEnv(t, `"`+self+`" `+bindArg+` > bound 2>&1; echo "$TMPDIR" > tmpdir`,
 		func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }, nil,
 		func(c *Config) { c.TurnTempRoot = shortTestRoot(t) })
-	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: true, Temp: realDir(t), Prompt: "hi"})
+	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Boxed: true, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -141,11 +141,11 @@ func TestEachWalledTurnHasItsOwnTemp(t *testing.T) {
 	release := filepath.Join(realDir(t), "release")
 	e, st := wallEngine(t, `echo "$TMPDIR" > "tmpdir-$$"; : > "$TMPDIR/mine"; while [ ! -f "`+release+`" ]; do sleep 0.05; done`,
 		func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) })
-	a, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Copy: true, Temp: realDir(t), Prompt: "one"})
+	a, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Boxed: true, Prompt: "one"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	b, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Copy: true, Temp: realDir(t), Prompt: "two"})
+	b, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Boxed: true, Prompt: "two"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -223,7 +223,7 @@ func TestTurnTempsAtStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New with a folder open to others: %v, want the runner to start", err)
 	}
-	_, err = e2.Start(Request{Harness: "claude", Folder: realDir(t), Copy: true, Temp: realDir(t), Prompt: "hi"})
+	_, err = e2.Start(Request{Harness: "claude", Folder: realDir(t), Boxed: true, Prompt: "hi"})
 	var r *Refusal
 	if !errors.As(err, &r) || r.Msg != noTemp {
 		t.Errorf("a walled turn with its runner's folder open to others: %v, want %q", err, noTemp)
@@ -301,7 +301,7 @@ func TestTurnRefusedWhenItsTempWentBeforeItsTools(t *testing.T) {
 		_, _ = e.openTurnTemps()
 	}
 	t.Cleanup(func() { turnTempMade = func() {} })
-	req := Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, Copy: true, Temp: realDir(t),
+	req := Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, Boxed: true,
 		Cache: filepath.Join(realDir(t), "cache")}
 	if turn, err := e.Start(req); err == nil {
 		<-turn.Done()

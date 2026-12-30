@@ -25,7 +25,7 @@ func TestCommandResultRanForIsTheRecordsSpan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	asking, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "ask"}, queue.Links{})
+	asking, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/x", Prompt: "ask"}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestCommandResultRanForIsTheRecordsSpan(t *testing.T) {
 	}
 	// The runner's last attempt says it ran 3m23s.
 	r2 := newRunner(t, q)
-	jb, a, ok, _, err := q.Take(r2.ID, testLease, queue.LaneInteractive)
+	jb, a, ok, err := q.Take(r2.ID, testLease, queue.LaneInteractive)
 	if err != nil || !ok || jb.ID != cmd.ID {
 		t.Fatalf("take: %s ok=%v err=%v, want the command's turn", jb.ID, ok, err)
 	}

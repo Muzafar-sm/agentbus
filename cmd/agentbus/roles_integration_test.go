@@ -33,8 +33,9 @@ import (
 	"github.com/staysup/agentbus/testchild"
 )
 
-// pinStandIn is claude for these tests. A turn appends its prompt, which
-// claude reads on stdin (harness.StdinPrompter), to a.txt, adds new.txt when
+// pinStandIn is claude for these tests. A turn appends the last line of its
+// prompt, which claude reads on stdin (harness.StdinPrompter), to a.txt (a later
+// turn in the box gets the earlier turns as text above it, #877), adds new.txt when
 // it is missing and removes it when it is there, and prints the result line
 // claude prints.
 const pinStandIn = `#!/bin/sh
@@ -42,7 +43,7 @@ case "$1" in
 --version) echo "0.0.0 (agentbus test stand-in)"; exit 0 ;;
 auth) exit 0 ;;
 esac
-last=$(cat)
+last=$(tail -n 1)
 if [ "$last" = restore ]; then
 	printf 'one\n' > a.txt
 else
@@ -109,11 +110,13 @@ func startProc(t *testing.T, bin, home, standInDir string, args ...string) *proc
 	}
 	// home is control's data folder for up and server, the runner's own
 	// folder for a runner. up's runner gets one beside up's data folder.
-	folder := "AGENTBUS_HOME=" + home
-	switch args[0] {
-	case modeRunner:
+	folder := ""
+	if args[0] == modeRunner {
 		folder = runnerFolderEnv(home)
-	case "up":
+	} else {
+		folder = usedHome(t, home)
+	}
+	if args[0] == "up" {
 		env = append(env, runnerFolderEnv(runnerHomeOf(t, home)))
 	}
 	p.cmd.Env = append(env, "PATH="+standInDir+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"), folder)
@@ -214,14 +217,11 @@ type started struct {
 }
 
 // newWorkspaceSession creates a workspace from body's folder/folder_ref/machine
-// and mode (isolate: copy or direct), and a session in it, returning the session id:
+// and a session in it, returning the session id:
 // the first two of the three calls a turn now needs.
 func (c *client) newWorkspaceSession(body map[string]any) string {
 	c.t.Helper()
-	wsBody := map[string]any{"mode": "copy"}
-	if v, ok := body["isolate"].(bool); ok {
-		wsBody["mode"] = modeWord(v)
-	}
+	wsBody := map[string]any{"mode": "direct"}
 	for from, to := range map[string]string{"folder": "folder", "folder_ref": "folder_ref", "machine": "machine"} {
 		if v, ok := body[from]; ok {
 			wsBody[to] = v
@@ -266,15 +266,14 @@ func (c *client) postWorkspace(body map[string]any, out any) (int, string) {
 	return code, raw
 }
 
-// turn starts a turn and waits for it to end, finished, with its changes
-// recorded. A first turn (a folder, no session) runs the 3-call flow first.
+// turn starts a turn and waits for it to end, finished. A first turn (a folder, no session) runs the 3-call flow first.
 func (c *client) turn(body map[string]any) started {
 	c.t.Helper()
 	if body["session"] == nil && (body["folder"] != nil || body["folder_ref"] != nil) {
 		nb := map[string]any{"session": c.newWorkspaceSession(body)}
 		for k, v := range body {
 			switch k {
-			case "folder", "folder_ref", "machine", "connector", "isolate", "read_only":
+			case "folder", "folder_ref", "machine", "connector", "read_only":
 			default:
 				nb[k] = v
 			}
@@ -294,80 +293,13 @@ func (c *client) turn(body map[string]any) started {
 		c.call("GET", "/api/v0/turns/"+s.Turn, nil, &one)
 		switch one.Turn.State {
 		case "completed":
-			// The record says finished as the agent exits; the turn's
-			// changes are known once its job has ended too: its diff's
-			// files are null until then, and an apply is refused.
-			var d struct{ Files *struct{} }
-			c.call("GET", "/api/v0/turns/"+s.Turn+"/diff", nil, &d)
-			return d.Files != nil
+			return true
 		case "failed", "canceled":
 			c.t.Fatalf("turn %s ended %s: %s", s.Turn, one.Turn.State, one.Turn.Error)
 		}
 		return false
 	})
 	return s
-}
-
-// diffFiles is a turn's changes, path to change and the unified diff: its
-// summary is on GET /diff, its files on GET /changes.
-func (c *client) diffFiles(turn string) map[string]string {
-	c.t.Helper()
-	var d struct {
-		Files *struct{ Isolated bool }
-	}
-	if code, out := c.call("GET", "/api/v0/turns/"+turn+"/diff", nil, &d); code != 200 || d.Files == nil {
-		c.t.Fatalf("diff of %s: %d %s", turn, code, out)
-	}
-	if !d.Files.Isolated {
-		c.t.Fatalf("turn %s did not run in an isolated copy", turn)
-	}
-	var p struct {
-		Changes []struct {
-			Path, Change string
-			Diff         *string
-		}
-	}
-	if code, out := c.call("GET", "/api/v0/turns/"+turn+"/changes", nil, &p); code != 200 {
-		c.t.Fatalf("changes of %s: %d %s", turn, code, out)
-	}
-	got := map[string]string{}
-	for _, f := range p.Changes {
-		s := f.Change
-		if f.Diff != nil {
-			s += "\n" + *f.Diff
-		}
-		got[f.Path] = s
-	}
-	return got
-}
-
-type applyAnswer struct {
-	State     string
-	Already   bool
-	Files     []string
-	Conflicts []struct{ Path, Why string }
-	Error     string
-}
-
-func (c *client) apply(s started) (int, applyAnswer) {
-	var a applyAnswer
-	ws := c.ws[s.Session]
-	if ws == "" {
-		c.t.Fatalf("apply: no workspace known for session %s", s.Session)
-	}
-	code, out := c.call("POST", "/api/v0/workspaces/"+ws+"/apply", map[string]any{"turn": s.Turn}, &a)
-	if code != http.StatusAccepted {
-		return code, a
-	}
-	// Queued at once: the answer is the outcome the reply named, on the record.
-	e := awaitAction(c.t, c.get, ws, code, []byte(out))
-	if ap := e.Applied; ap != nil {
-		a = applyAnswer{State: ap.Result, Files: ap.Files, Error: ap.Error}
-		for _, f := range ap.Conflicts {
-			a.Conflicts = append(a.Conflicts, struct{ Path, Why string }{f.Path, f.Why})
-		}
-	}
-	return code, a
 }
 
 // get sends GET path with the main token, as xproc.get does.
@@ -388,82 +320,6 @@ func fileText(t *testing.T, p string) string {
 	return string(b)
 }
 
-// filesFlow runs the pinned flow against c, with folder as the person's
-// folder, named by body (a path in agentbus up, a reference otherwise). The
-// turns' diffs are read from GET /api/v0/turns/{id}/diff.
-func filesFlow(t *testing.T, c *client, folder string, body map[string]any) {
-	t.Helper()
-	t1 := c.turn(merge(body, map[string]any{"agent": "claude", "prompt": "p1"}))
-	t2 := c.turn(map[string]any{"session": t1.Session, "agent": "claude", "prompt": "p2"})
-	// The person's folder is untouched until an apply.
-	if got := fileText(t, filepath.Join(folder, "a.txt")); got != "one\n" {
-		t.Fatalf("a.txt before any apply: %q", got)
-	}
-	diff := func(s started) map[string]string { return c.diffFiles(s.Turn) }
-	if got, want := diff(t1), map[string]string{
-		"a.txt":   "modified\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n one\n+p1\n",
-		"new.txt": "added\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+p1\n",
-	}; !equalMaps(got, want) {
-		t.Fatalf("first turn's diff %q, want %q", got, want)
-	}
-	if got, want := diff(t2), map[string]string{
-		"a.txt":   "modified\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,3 @@\n one\n p1\n+p2\n",
-		"new.txt": "deleted\n--- a/new.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-p1\n",
-	}; !equalMaps(got, want) {
-		t.Fatalf("second turn's diff %q, want %q", got, want)
-	}
-	if code, a := c.apply(t1); code != http.StatusAccepted || a.State != "applied" || strings.Join(a.Files, ",") != "a.txt,new.txt" {
-		t.Fatalf("apply of the first turn: %d %+v", code, a)
-	}
-	if got := fileText(t, filepath.Join(folder, "a.txt")) + fileText(t, filepath.Join(folder, "new.txt")); got != "one\np1\np1\n" {
-		t.Fatalf("after the first apply: %q", got)
-	}
-	if code, a := c.apply(t2); code != http.StatusAccepted || a.State != "applied" || strings.Join(a.Files, ",") != "a.txt,new.txt" {
-		t.Fatalf("apply of the second turn: %d %+v", code, a)
-	}
-	if got := fileText(t, filepath.Join(folder, "a.txt")) + fileText(t, filepath.Join(folder, "new.txt")); got != "one\np1\np2\n<missing>" {
-		t.Fatalf("after the second apply: %q", got)
-	}
-	// Asked again: the same apply, and nothing written.
-	if code, a := c.apply(t2); code != 200 || !a.Already {
-		t.Fatalf("apply asked again: %d %+v", code, a)
-	}
-	// A new session; the person changes a.txt before applying it: refused,
-	// with the file and why, and nothing written.
-	t3 := c.turn(merge(body, map[string]any{"agent": "claude", "prompt": "p3"}))
-	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("mine\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	code, a := c.apply(t3)
-	if code != http.StatusAccepted || a.State != "refused" || len(a.Conflicts) != 1 || a.Conflicts[0].Path != "a.txt" ||
-		a.Conflicts[0].Why != "changed in your folder since the checkpoint" {
-		_, d := c.call("GET", "/api/v0/turns/"+t3.Turn+"/diff", nil, nil)
-		_, ss := c.call("GET", "/api/v0/sessions/"+t3.Session, nil, nil)
-		t.Fatalf("apply over the person's change: %d %+v\ndiff %s\nsession %s", code, a, d, ss)
-	}
-	if got := fileText(t, filepath.Join(folder, "a.txt")) + fileText(t, filepath.Join(folder, "new.txt")); got != "mine\n<missing>" {
-		t.Fatalf("after the refused apply: %q", got)
-	}
-}
-
-// restoreFlow: a turn puts a.txt back as the folder had it, after an
-// earlier turn's change was applied; applying it puts the old content back.
-// That content is the copy's base, which an apply reads from the store.
-func restoreFlow(t *testing.T, c *client, folder string, body map[string]any) {
-	t.Helper()
-	t1 := c.turn(merge(body, map[string]any{"agent": "claude", "prompt": "p1"}))
-	if code, a := c.apply(t1); code != http.StatusAccepted || a.State != "applied" {
-		t.Fatalf("apply of the first turn: %d %+v", code, a)
-	}
-	t2 := c.turn(map[string]any{"session": t1.Session, "agent": "claude", "prompt": "restore"})
-	if code, a := c.apply(t2); code != http.StatusAccepted || a.State != "applied" {
-		t.Fatalf("apply of the turn that puts a.txt back: %d %+v", code, a)
-	}
-	if got := fileText(t, filepath.Join(folder, "a.txt")); got != "one\n" {
-		t.Fatalf("a.txt after the restore was applied: %q", got)
-	}
-}
-
 func merge(a, b map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range a {
@@ -473,18 +329,6 @@ func merge(a, b map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
-}
-
-func equalMaps(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if b[k] != v {
-			return false
-		}
-	}
-	return true
 }
 
 // personFolder is a folder of the person's, with the files the flow edits.
@@ -521,32 +365,19 @@ func standInDir(t *testing.T) string {
 	return dir
 }
 
-func TestOneMachineFilesPinned(t *testing.T) {
-	t.Parallel()
-	bin, bins := built(t), standInDir(t)
-	home := t.TempDir()
-	p := startProc(t, bin, home, bins, "up", "-listen", anyPort, "-replay=false")
-	c := waitService(t, p, home)
-	folder := personFolder(t)
-	filesFlow(t, c, folder, map[string]any{"folder": folder})
-	other := personFolder(t)
-	restoreFlow(t, c, other, map[string]any{"folder": other})
-}
-
 // Two machines and their control as three processes: the server holds the
 // queue, the record and the blob store; runner A holds the folder; runner
 // B, with a data folder of its own, is another machine. A session in A's
-// folder runs on A for its whole life: its copy is made there from the
-// folder, its turns run there, and its changes are applied there. B takes
-// none of its work, and no snapshot is taken.
+// folder runs on A for its whole life. B takes none of its work, and no
+// snapshot is taken.
 func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 	t.Parallel()
 	bin, bins := built(t), standInDir(t)
 	serverHome := t.TempDir()
-	sp := startProc(t, bin, serverHome, bins, "server", "-listen", anyPort, "-replay=false")
-	c := waitService(t, sp, serverHome)
 	folder := personFolder(t)
 	homeA, homeB := t.TempDir(), t.TempDir()
+	sp := startProc(t, bin, serverHome, bins, "server", "-listen", anyPort, "-replay=false")
+	c := waitService(t, sp, serverHome)
 	signInRunner(t, c.base, c.token, homeA, "a")
 	signInRunner(t, c.base, c.token, homeB, "b")
 	// B first, so it is asking for work before A's session is queued.
@@ -578,18 +409,19 @@ func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 			t.Fatalf("runners: %+v, want one row per machine, a on %s", rl.Runners, machineA)
 		}
 	}
-	filesFlow(t, c, folder, map[string]any{"folder_ref": ref, "machine": machineA, "isolate": true})
-	// The same folder again, now as filesFlow left it.
-	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\n"), 0o644); err != nil {
-		t.Fatal(err)
+	for range 3 {
+		first := c.turn(map[string]any{"folder_ref": ref, "machine": machineA, "agent": "claude", "prompt": "p1"})
+		c.turn(map[string]any{"session": first.Session, "agent": "claude", "prompt": "p2"})
 	}
-	restoreFlow(t, c, folder, map[string]any{"folder_ref": ref, "machine": machineA, "isolate": true})
-	// The copies were made on A, from the folder; B made none and holds no
+	// They worked in A's folder. No copy was made on either, and B holds no
 	// session's home.
-	if n := countFiles(t, newCopies(homeA)); n == 0 {
-		t.Errorf("no copy on machine A")
+	if got := fileText(t, filepath.Join(folder, "new.txt")); got == "" {
+		t.Error("no turn's file in A's folder")
 	}
-	for _, dir := range []string{newCopies(homeB), sessionHomesIn(workOf(homeB)), filepath.Join(stateOf(homeB), cacheDir)} {
+	if n := countFiles(t, newCopies(homeA)); n != 0 {
+		t.Errorf("%d files of copies on machine A", n)
+	}
+	for _, dir := range []string{newCopies(homeB), sessionHomesIn(workOf(homeB)), filepath.Join(stateOf(homeB), "blob-cache")} {
 		if n := countFiles(t, dir); n != 0 {
 			t.Errorf("machine B holds %d files in %s", n, dir)
 		}

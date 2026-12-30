@@ -1,101 +1,72 @@
 package harness
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// The two facts of a walled turn, read apart by every harness: InWall turns
-// the harness's own sandbox off (Copy and Sandbox), NoChecks turns its own
-// permission checks off (Copy only). A Sandbox turn whose rules forbid
-// tool:edit (no edit rule) keeps the harness's own edit refusal; a Copy turn
-// has none. Codex keeps edits off only with its own sandbox, which cannot
-// start in the wall, so it refuses such a turn rather than run it.
-func TestSandboxKeepsTheVendorsChecks(t *testing.T) {
-	noEdit := func(copyTurn bool) Turn {
-		return Turn{InWall: true, NoChecks: copyTurn, Allow: []string{"git status"}, Prompt: "p"}
+// In AgentBus's wall (Turn.InWall) a harness's own sandbox and its own
+// permission checks are off: the wall is the limit, and nobody is there to
+// answer a check. Outside it both stay as the harness has them, so a turn with
+// no box is not also freed of its harness's own limits. Codex keeps edits off
+// only with its own sandbox, which cannot start in the wall, so there it
+// refuses a turn that may not edit rather than run it.
+func TestOwnChecksOffOnlyInTheWall(t *testing.T) {
+	off := map[string][]string{
+		"claude": {"bypassPermissions", `{"sandbox":{"enabled":false}}`},
+		"codex":  {"danger-full-access"},
+		"agy":    {"--dangerously-skip-permissions"},
 	}
-
-	t.Run("claude", func(t *testing.T) {
-		for _, copyTurn := range []bool{false, true} {
-			a := claude{}.Args(noEdit(copyTurn))
-			i := slices.Index(a, "--settings")
-			if i < 0 || a[i+1] != `{"sandbox":{"enabled":false}}` {
-				t.Errorf("copy %t: its own sandbox is not off in the wall: %q", copyTurn, a)
-			}
-			if bypass := slices.Contains(a, "bypassPermissions"); bypass != copyTurn {
-				t.Errorf("copy %t: bypassPermissions %t: %q", copyTurn, bypass, a)
-			}
-			edits := strings.Contains(strings.Join(a, " "), "Edit(")
-			if edits {
-				t.Errorf("copy %t: a turn with no edit rule allows edits: %q", copyTurn, a)
-			}
-		}
-		if Refusal(claude{}, noEdit(false)) != "" {
-			t.Error("claude refuses a Sandbox turn that may not edit: its own checks keep it")
-		}
-	})
-
-	t.Run("codex", func(t *testing.T) {
-		if why := Refusal(codex{}, noEdit(false)); why != codexWalledNoEdit {
-			t.Errorf("a Sandbox codex turn that may not edit: refusal %q, want %q", why, codexWalledNoEdit)
-		}
-		edit := noEdit(false)
-		edit.Writes = Writes{Edit: []string{"/f"}}
-		if why := Refusal(codex{}, edit); why != "" {
-			t.Errorf("a Sandbox codex turn that may edit is refused: %q", why)
-		}
-		copyTurn := noEdit(true)
-		copyTurn.Writes = Writes{Edit: []string{"/f"}}
-		if why := Refusal(codex{}, copyTurn); why != "" {
-			t.Errorf("a Copy codex turn is refused: %q", why)
-		}
-		if why := Refusal(codex{}, Turn{Prompt: "p"}); why != "" {
-			t.Errorf("a Direct codex turn that may not edit is refused: %q (its read-only sandbox keeps it)", why)
-		}
-	})
-
-	t.Run("opencode", func(t *testing.T) {
-		for _, copyTurn := range []bool{false, true} {
-			b, err := json.Marshal(opencodePermission(noEdit(copyTurn)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var m map[string]any
-			if err := json.Unmarshal(b, &m); err != nil {
-				t.Fatal(err)
-			}
-			if copyTurn {
-				if string(b) != `{"*":"allow","task":"deny"}` {
-					t.Errorf("a Copy turn's map %s, want every action allowed but its own subagents", b)
+	for name, words := range off {
+		h, _ := Get(name)
+		for _, inWall := range []bool{true, false} {
+			a := h.Args(Turn{InWall: inWall, Writes: Writes{Edit: []string{"/f"}}, Prompt: "p"})
+			for _, w := range words {
+				if slices.Contains(a, w) != inWall {
+					t.Errorf("%s, in the wall %v: %q in %q", name, inWall, w, a)
 				}
-				continue
 			}
-			bash, _ := m["bash"].(map[string]any)
-			if _, all := m["*"]; all || m["edit"] != "deny" || bash["*"] != "deny" || bash["git status *"] != "allow" {
-				t.Errorf("a Sandbox turn's map %s, want edits denied and only git status allowed", b)
+			if name == "agy" {
+				if slices.Contains(a, "--sandbox") {
+					t.Errorf("agy's own sandbox is asked for: %q", a)
+				}
+				if free, _, _ := agySettingsOf(t, a); free != inWall {
+					t.Errorf("agy, in the wall %v: allowNonWorkspaceAccess %v", inWall, free)
+				}
 			}
 		}
-	})
+	}
+}
 
-	t.Run("agy", func(t *testing.T) {
-		for _, copyTurn := range []bool{false, true} {
-			a := agy{}.Args(noEdit(copyTurn))
-			if skip := slices.Contains(a, "--dangerously-skip-permissions"); skip != copyTurn {
-				t.Errorf("copy %t: --dangerously-skip-permissions %t", copyTurn, skip)
-			}
-			if slices.Contains(a, "--sandbox") {
-				t.Errorf("copy %t: agy's own sandbox is asked for in the wall: %q", copyTurn, a)
-			}
-			off, _, deny := agySettingsOf(t, a)
-			if off != copyTurn {
-				t.Errorf("copy %t: allowNonWorkspaceAccess %t", copyTurn, off)
-			}
-			if !copyTurn && !slices.Contains(deny, "write_file(*)") {
-				t.Errorf("a Sandbox agy turn that may not edit denies %q, want write_file(*)", deny)
+// A turn with no edit folder keeps the harness's own denies of its edit tools,
+// or, for codex in the wall, does not start.
+func TestNoEditFolder(t *testing.T) {
+	for _, inWall := range []bool{true, false} {
+		turn := Turn{InWall: inWall, Prompt: "p"}
+		a := claude{}.Args(turn)
+		i := slices.Index(a, "--disallowedTools")
+		if i < 0 {
+			t.Fatal("no --disallowedTools")
+		}
+		denied := strings.Split(a[i+1], ",")
+		for _, tool := range claudeEditTools {
+			if !slices.Contains(denied, tool) {
+				t.Errorf("in the wall %v: claude's %s is not denied: %q", inWall, tool, denied)
 			}
 		}
-	})
+		if _, _, deny := agySettingsOf(t, agy{}.Args(turn)); !slices.Contains(deny, "write_file(*)") {
+			t.Errorf("in the wall %v: agy denies %q, want write_file(*)", inWall, deny)
+		}
+		if why := (codex{}).Refuse(turn); (why == codexWalledNoEdit) != inWall {
+			t.Errorf("in the wall %v: codex refuses %q", inWall, why)
+		}
+	}
+	for _, h := range All() {
+		for _, inWall := range []bool{true, false} {
+			if why := h.Refuse(Turn{InWall: inWall, Writes: Writes{Edit: []string{"/f"}}, Prompt: "p"}); why != "" {
+				t.Errorf("%s, in the wall %v: a turn that may edit is refused: %s", h.Info().Name, inWall, why)
+			}
+		}
+	}
 }

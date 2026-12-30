@@ -121,11 +121,11 @@ func fakeRelease(t *testing.T, lines func(map[string]string) string) (dist, src,
 	files := map[string]string{
 		"agentbus_0.6.11_darwin_arm64.tar.gz": "archive",
 		"agentbus_0.6.11_tools-build.tar.gz":  "scripts",
-		"git-2.56.1.tar.xz":                   "git source",
+		"socat-1.8.1.3.tar.gz":                "socat source",
 	}
 	write(t, filepath.Join(dist, "agentbus_0.6.11_darwin_arm64.tar.gz"), files["agentbus_0.6.11_darwin_arm64.tar.gz"])
 	write(t, filepath.Join(src, "agentbus-tools-build.tar.gz"), files["agentbus_0.6.11_tools-build.tar.gz"])
-	write(t, filepath.Join(src, "upstream", "git-2.56.1.tar.xz"), files["git-2.56.1.tar.xz"])
+	write(t, filepath.Join(src, "upstream", "socat-1.8.1.3.tar.gz"), files["socat-1.8.1.3.tar.gz"])
 	// In dist, but not named by checksums.txt: never published.
 	write(t, filepath.Join(dist, "config.yaml"), "goreleaser's own")
 	write(t, filepath.Join(dist, "homebrew", "Formula", "agentbus.rb"), "class Agentbus < Formula\nend\n")
@@ -136,7 +136,7 @@ func fakeRelease(t *testing.T, lines func(map[string]string) string) (dist, src,
 
 func checksums(files map[string]string) string {
 	var b strings.Builder
-	for _, n := range []string{"agentbus_0.6.11_darwin_arm64.tar.gz", "agentbus_0.6.11_tools-build.tar.gz", "git-2.56.1.tar.xz"} {
+	for _, n := range []string{"agentbus_0.6.11_darwin_arm64.tar.gz", "agentbus_0.6.11_tools-build.tar.gz", "socat-1.8.1.3.tar.gz"} {
 		fmt.Fprintf(&b, "%s  %s\n", sum(files[n]), n)
 	}
 	return b.String()
@@ -161,7 +161,7 @@ func TestReleaseFiles(t *testing.T) {
 		for _, e := range entries {
 			names = append(names, e.Name())
 		}
-		want := "agentbus_0.6.11_darwin_arm64.tar.gz agentbus_0.6.11_tools-build.tar.gz checksums.txt git-2.56.1.tar.xz"
+		want := "agentbus_0.6.11_darwin_arm64.tar.gz agentbus_0.6.11_tools-build.tar.gz checksums.txt socat-1.8.1.3.tar.gz"
 		if got := strings.Join(names, " "); got != want {
 			t.Errorf("release holds %s, want %s", got, want)
 		}
@@ -174,7 +174,7 @@ func TestReleaseFiles(t *testing.T) {
 
 	for name, lines := range map[string]func(map[string]string) string{
 		"a file that does not match its sum": func(f map[string]string) string {
-			return strings.Replace(checksums(f), sum(f["git-2.56.1.tar.xz"]), sum("other"), 1)
+			return strings.Replace(checksums(f), sum(f["socat-1.8.1.3.tar.gz"]), sum("other"), 1)
 		},
 		"a name with a folder": func(f map[string]string) string {
 			return checksums(f) + sum("x") + "  ../x\n"
@@ -183,10 +183,10 @@ func TestReleaseFiles(t *testing.T) {
 			return checksums(f) + sum("x") + "  missing.tar.gz\n"
 		},
 		"a name given twice": func(f map[string]string) string {
-			return checksums(f) + sum(f["git-2.56.1.tar.xz"]) + "  git-2.56.1.tar.xz\n"
+			return checksums(f) + sum(f["socat-1.8.1.3.tar.gz"]) + "  socat-1.8.1.3.tar.gz\n"
 		},
 		"a sum that is not a sha256 beside good lines": func(f map[string]string) string {
-			return strings.Replace(checksums(f), sum(f["git-2.56.1.tar.xz"]), "invalid", 1)
+			return strings.Replace(checksums(f), sum(f["socat-1.8.1.3.tar.gz"]), "invalid", 1)
 		},
 		"a line that is not SUM NAME": func(f map[string]string) string {
 			return checksums(f) + "only\n"

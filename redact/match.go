@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"math/bits"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -26,7 +25,7 @@ import (
 type matcher struct {
 	byHead map[uint64][]cand // hash of a value's first MinKnown bytes
 	// short are the values under MinKnown bytes (RememberCredential), found
-	// only as whole words (findShort); shortLens their lengths, longest first.
+	// only as whole words (findShort); shortLens their lengths.
 	short     map[string]bool
 	shortLens []int
 	// pairs are the values under MinCredential (RememberPair), by their
@@ -138,10 +137,6 @@ func newMatcher(vals []string) *matcher {
 		h := hashOf(v[:MinKnown])
 		m.byHead[h] = append(m.byHead[h], cand{v, hashOf(v)})
 	}
-	for _, cs := range m.byHead {
-		sort.Slice(cs, func(i, j int) bool { return len(cs[i].v) > len(cs[j].v) })
-	}
-	sort.Sort(sort.Reverse(sort.IntSlice(m.shortLens)))
 	return m
 }
 
@@ -172,7 +167,6 @@ func (m *matcher) findShort(s string, add func(i, j int)) {
 			}
 			if m.short[s[i:j]] {
 				add(i, j)
-				break
 			}
 		}
 	}
@@ -275,13 +269,32 @@ func skipQuote(s string, k int) int {
 func (m *matcher) Replace(s string) string {
 	var sp spans
 	m.find(s, sp.add)
-	return sp.apply(s)
+	return sp.apply(s, nil)
 }
 
-// find calls add with the place of the longest value that starts at each
-// place of s, left to right. Every place is tried, so a value that starts
-// inside another is found too; the caller merges overlapping places.
+// find calls add with the place of each value in s, however JSON spells it
+// (nested). No value the matcher holds has white space in it, but a pair's is
+// known by the name some way before it.
 func (m *matcher) find(s string, add func(i, j int)) {
+	nested(s, false, m.look, add)
+	if len(m.pairs) > 0 {
+		nested(s, true, m.lookPairs, add)
+	}
+}
+
+// lookPairs is findPairs on every reading of s (look).
+func (m *matcher) lookPairs(s string, add func(i, j int)) {
+	texts, n := readings(s)
+	for _, text := range texts[:n] {
+		m.findPairs(text, add)
+	}
+}
+
+// look calls add with the place of each value but the pairs' that starts at each place of s,
+// left to right, and not only the longest: one that JSON's own quote cuts is
+// left out later (placed), and a shorter one in it still counts. Every place is tried, so a value that starts
+// inside another is found too; the caller merges overlapping places.
+func (m *matcher) look(s string, add func(i, j int)) {
 	// Every reading of s (readings): an AgentBus key right after a line
 	// break a tool's output wrote as an escape is found here too, so in a
 	// kept body and an event, not only in error text (String). A pinned
@@ -289,15 +302,16 @@ func (m *matcher) find(s string, add func(i, j int)) {
 	// make its run longer than 64.
 	texts, n := readings(s)
 	for _, text := range texts[:n] {
-		for _, loc := range ownShape.FindAllStringIndex(text, -1) {
-			add(loc[0], loc[1])
+		if mayHoldOwn(text) {
+			for _, loc := range ownShape.FindAllStringIndex(text, -1) {
+				add(loc[0], loc[1])
+			}
 		}
 		m.findHashed(text, add)
-		// A short value or a pair right after an escaped line break or
-		// tab is found too: the escape's letter would read as a word byte.
-		// A reading is as long as s, so a place in it is the same in s.
+		// A short value (and a pair: lookPairs) right after an escaped line
+		// break or tab is found too: the escape's letter would read as a word
+		// byte. A reading is as long as s, so a place in it is the same in s.
 		m.findShort(text, add)
-		m.findPairs(text, add)
 	}
 	if len(s) < MinKnown || len(m.byHead) == 0 {
 		return
@@ -313,11 +327,9 @@ func (m *matcher) find(s string, add func(i, j int)) {
 					prefix[k+1] = addmod(mulmod(prefix[k], hashBase), uint64(s[k]))
 				}
 			}
-			if n := longestAt(cs, s, i, prefix); n > 0 {
-				// Every place is still tried: another value may start
-				// inside this one (overlapping parts are merged by spans).
-				add(i, i+n)
-			}
+			// Every place is still tried: another value may start
+			// inside this one (overlapping parts are merged by spans).
+			allAt(cs, s, i, prefix, add)
 		}
 		if i+MinKnown >= len(s) {
 			return
@@ -328,8 +340,8 @@ func (m *matcher) find(s string, add func(i, j int)) {
 	}
 }
 
-// longestAt is the length of the longest of cs that s holds at i, or 0.
-func longestAt(cs []cand, s string, i int, prefix []uint64) int {
+// allAt calls add with the place of each of cs that s holds at i.
+func allAt(cs []cand, s string, i int, prefix []uint64, add func(i, j int)) {
 	for _, c := range cs {
 		j := i + len(c.v)
 		if j > len(s) {
@@ -338,8 +350,7 @@ func longestAt(cs []cand, s string, i int, prefix []uint64) int {
 		// The hash of s[i:j], from the prefix hashes.
 		sub := addmod(prefix[j], mersenne61-mulmod(prefix[i], basePow[len(c.v)]))
 		if sub == c.h && s[i:j] == c.v {
-			return len(c.v)
+			add(i, j)
 		}
 	}
-	return 0
 }

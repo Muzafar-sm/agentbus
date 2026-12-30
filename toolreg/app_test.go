@@ -43,7 +43,7 @@ func TestCheckAppValid(t *testing.T) {
 
 func TestCheckAppInterpolatedPromptValid(t *testing.T) {
 	tool := askAgentApp()
-	tool.Name = "review_turn"
+	tool.Name = "review_pr"
 	tool.Inputs = objInputs("turn", "agent")
 	tool.Run.App.Steps[0].RequestBody = map[string]any{
 		"agent":  "$inputs.agent",
@@ -58,7 +58,7 @@ func TestCheckAppInterpolatedPromptValid(t *testing.T) {
 // references are in scope, and each branch may embed its own {$...}.
 func TestCheckAppConditionalValid(t *testing.T) {
 	tool := askAgentApp()
-	tool.Name = "review_turn"
+	tool.Name = "review_pr"
 	tool.Inputs = objInputs("turn", "agent")
 	tool.Run.App.Steps[0].RequestBody["prompt"] = map[string]any{
 		"if_present": "$inputs.turn",

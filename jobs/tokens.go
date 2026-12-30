@@ -10,9 +10,9 @@ package jobs
 //
 // A token is the runner, the attempt and its number, signed with control's
 // turn key (TurnKeys), so control keeps none of them: it works while
-// that attempt is current (taken, not ended, its lease not run out), the
-// turn's child runs and no key above the turn is revoked, across a restart of
-// control too.
+// that attempt is current (taken, not ended, its lease not run out) and the
+// turn's child runs, across a restart of control too. A key revoked meanwhile
+// ends neither: a turn that runs may finish, but sends nothing more (queue/live.go).
 //
 // The agent's model calls carry a stand-in instead (AttemptStarted.StandIn),
 // never the turn token: the stand-in is what sits in the agent's sign-in, its
@@ -37,9 +37,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"github.com/staysup/agentbus/tokenshape"
 	"strconv"
 	"strings"
+
+	"github.com/staysup/agentbus/tokenshape"
 
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -92,7 +93,7 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 	if err != nil {
 		return queue.Job{}, run.Grant{}, false
 	}
-	j, a, err := s.cfg.Queue.CurrentAttempt(parts[0], parts[1], number)
+	j, _, err := s.cfg.Queue.CurrentAttempt(parts[0], parts[1], number)
 	if err != nil {
 		return queue.Job{}, run.Grant{}, false
 	}
@@ -101,8 +102,7 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 		return queue.Job{}, run.Grant{}, false
 	}
 	// The attempt stays current from the child's exit until the runner reports
-	// it finished, which it does only after uploading the turn's changes (a
-	// large changeset takes seconds). The token and the stand-in must not
+	// it finished, which can take seconds. The token and the stand-in must not
 	// outlive the child: the engine stores the turn's run.ended once the child
 	// has exited and its output is in, before the runner finishes the attempt,
 	// so from then on a process the child left behind holds neither. A record
@@ -113,27 +113,11 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 			return queue.Job{}, run.Grant{}, false
 		}
 	}
-	// A turn below a revoked key holds neither from the moment the revoke
-	// commits: its token is refused on the API and its stand-in at the relay,
-	// whatever its runner has done with the cancel yet (queue.Live; private
-	// report, 2026-12-18: the stand-in kept drawing the stored vendor key until
-	// the runner acted, up to a lease). A read error refuses too: this gate
-	// gives out a credential, so it fails closed.
-	if !s.treeLive(j) {
-		return queue.Job{}, run.Grant{}, false
-	}
-	// Everything the grant says of the turn is read from its job and attempt,
+	// Everything the grant says of the turn is read from its job,
 	// the one copy, by the one function that builds a turn's grant: its owner,
 	// its mode, its place in the request tree (the tree the job recorded when
-	// it was made, the same fact the caps count by), and the rules it took
-	// when it started.
-	return j, TurnGrant(j, a), true
-}
-
-// treeLive says every link of j's maker chain is live: no key above its
-// turn is revoked (queue.Live), and the chain could be read.
-func (s *Server) treeLive(j queue.Job) bool {
-	return s.cfg.Queue.Live(j.Team, j.Turn) == nil
+	// it was made).
+	return j, TurnGrant(j), true
 }
 
 // StandInPrefix marks a turn's stand-in credential. It is the gateway's,
@@ -223,8 +207,8 @@ func (s *Server) standInJob(tok string) (queue.Job, bool) {
 }
 
 // TurnTokenEnded says tok is a turn token control minted that no longer
-// works: its turn's child exited, its turn ended, another attempt replaced
-// it, or a key above its turn was revoked.
+// works: its turn's child exited, its turn ended, or another attempt replaced
+// it.
 func (s *Server) TurnTokenEnded(tok string) bool {
 	rest, ok := strings.CutPrefix(tok, TokenPrefix)
 	if !ok {
@@ -247,7 +231,7 @@ func (s *Server) TurnGrant(tok string) (run.Grant, bool) {
 }
 
 // assignedSession is the session control assigned a job when it made it: a
-// turn's own. Any other job (apply, folder) has none. B15: a review is a normal
+// turn's own. Any other job (a folder's check) has none. B15: a review is a normal
 // turn, so it has no separate review session.
 func assignedSession(j queue.Job) string {
 	if j.Kind == queue.KindTurn {

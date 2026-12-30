@@ -1,0 +1,16 @@
+# The packages a release must hold, one per line: its kind, then its name.
+# tools/pack-registry.sh reads this and stops the release, and the dry run,
+# when the registry lacks one. A package that a release cannot go out without
+# is one more line here.
+agent agy
+agent builder
+agent claude
+agent codex
+agent designer
+agent opencode
+agent reviewer
+integration github
+agent gap_scout
+agent steward
+automation daily_prs_issues
+automation gap_scan

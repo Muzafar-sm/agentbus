@@ -50,11 +50,12 @@ func TestTranscript(t *testing.T) {
 	turnWith(t, st, 1, "a_1", "claude", "claude-haiku", "remember OSPREY-9", "OK")
 	turnWith(t, st, 2, "", "codex", "gpt-x", "which word?", "OSPREY-9")
 	turnWith(t, st, 3, "a_gone", "claude", "", "stopped early", "")
+	turns, err := st.Transcript("s")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, head := range []string{transcriptHead, transcriptLostHead} {
-		got, err := e.transcript("s", 10, head)
-		if err != nil {
-			t.Fatal(err)
-		}
+		got := e.transcript(turns, 10, head)
 		want := head +
 			"--- Turn 1, the person to Claude Code · haiku (model claude-haiku) ---\nremember OSPREY-9\n\n" +
 			"--- Turn 1, Claude Code · haiku (model claude-haiku) replied ---\nOK\n\n" +
@@ -78,11 +79,12 @@ func TestTranscriptBudget(t *testing.T) {
 	for i := 1; i <= 9; i++ {
 		turnWith(t, st, i, "", "claude", "m", "q"+string(rune('0'+i)), big)
 	}
+	turns, err := st.Transcript("s")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, head := range []string{transcriptHead, transcriptLostHead} {
-		got, err := e.transcript("s", 10, head)
-		if err != nil {
-			t.Fatal(err)
-		}
+		got := e.transcript(turns, 10, head)
 		if len(got) > TranscriptMax {
 			t.Errorf("%d bytes, over %d", len(got), TranscriptMax)
 		}
@@ -90,7 +92,7 @@ func TestTranscriptBudget(t *testing.T) {
 			!strings.Contains(got, " earlier turns are left out: they do not fit.]") || !strings.Contains(got, " [… cut]") {
 			t.Errorf("transcript kept the wrong turns or marks:\n%.600s", got)
 		}
-		if got, _ := e.transcript("s", MaxPrompt-100, head); got != "" {
+		if got := e.transcript(turns, MaxPrompt-100, head); got != "" {
 			t.Errorf("a prompt near MaxPrompt still got %d bytes of transcript", len(got))
 		}
 	}

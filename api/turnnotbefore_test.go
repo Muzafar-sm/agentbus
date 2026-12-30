@@ -67,7 +67,7 @@ func TestQueuedTurnSaysItsStartTime(t *testing.T) {
 	// not be reached, and answers it and the turn that continues it.
 	failOnVendor := func() (failed, next queue.Job) {
 		t.Helper()
-		j, a, ok, _, err := e.q.Take(r.ID, time.Hour, queue.LaneInteractive)
+		j, a, ok, err := e.q.Take(r.ID, time.Hour, queue.LaneInteractive)
 		if err != nil || !ok {
 			t.Fatalf("take: %v %v", ok, err)
 		}
@@ -78,7 +78,7 @@ func TestQueuedTurnSaysItsStartTime(t *testing.T) {
 		appendAll(t, e.store, event.Event{ID: "evt_start_" + j.Turn, Kind: event.TurnStarted, Time: j.Created, Session: j.Session, Turn: j.Turn, Harness: "claude"})
 		check("running", j.Turn, nil)
 		failed, err = e.q.End(r.ID, a.ID, a.Number, queue.Finish{Status: queue.Failed, Reason: queue.ReasonAgent, Unreached: true,
-			Session: j.Session, Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy}})
+			Session: j.Session, Workspace: &queue.Workspace{Kind: queue.WorkspaceFolder}})
 		if err != nil || failed.Reason != queue.ReasonContinued {
 			t.Fatalf("ended %s (%s) %v, want continued", failed.State, failed.Reason, err)
 		}
@@ -90,7 +90,7 @@ func TestQueuedTurnSaysItsStartTime(t *testing.T) {
 		return failed, waiting[0]
 	}
 
-	first, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{})
+	first, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{})
 	if err != nil {
 		t.Fatal(err)
 	}

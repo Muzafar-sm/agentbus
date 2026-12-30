@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 )
@@ -18,10 +17,8 @@ import (
 // as a stopped turn has.
 const CommandGrace = 5 * time.Second
 
-// execWork runs the job's command in its workspace's folder: the copy for a
-// sandbox workspace (mounted again after a restart), the folder itself for a
-// direct one. It records no changes: what the command writes in a copy shows
-// in the workspace's next turn's diff. ok is false when the attempt is no
+// execWork runs the job's command in its workspace's folder as it is. One of a
+// copy is refused, as a turn is (refuseCopy). ok is false when the attempt is no
 // longer current, and nothing is to be finished.
 func (r *Runner) execWork(ctx context.Context, at *attempt) (f queue.Finish, ok bool) {
 	refuse := func(why string) (queue.Finish, bool) {
@@ -32,30 +29,21 @@ func (r *Runner) execWork(ctx context.Context, at *attempt) (f queue.Finish, ok 
 	if sp.Command == "" {
 		return refuse("the command is empty")
 	}
+	if res := refuseCopy(at.job); res != nil {
+		return queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(res)}, true
+	}
 	w := at.job.Workspace
 	if w == nil {
-		return refuse("the workspace has no copy or folder on this runner yet")
+		return refuse("the workspace has no folder on this runner yet")
 	}
-	var dir string
-	switch w.Kind {
-	case queue.WorkspaceCopy, queue.WorkspaceWorktree:
-		s, err := r.loadSpace(*w)
-		if err != nil {
-			return refuse("the workspace's copy could not be read")
-		}
-		if err := isolation.Remount(s); err != nil {
-			r.cfg.Logf("the copy for job %s could not be mounted again: %s", at.job.ID, err)
-			return refuse("the workspace's copy could not be read")
-		}
-		dir = s.Dir
-	default:
-		dir = r.workspaceDir(*w)
-		if res := r.remount(at, dir); res != nil {
-			return refuse(res.Refused)
-		}
-	}
-	if dir == "" {
+	dir := r.workspaceDir(*w)
+	switch {
+	case dir == "":
 		return refuse("the workspace's folder is not known on this runner")
+	case within(r.cfg.Workdir, dir):
+		return refuse(copyAsFolder)
+	case r.inScratch(dir): // it runs with no box
+		return refuse(scratchAsFolder)
 	}
 	timeout := time.Duration(sp.CommandTimeout) * time.Second
 	at.event("command.started", map[string]any{"command": at.job.Turn})

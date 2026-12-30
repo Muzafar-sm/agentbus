@@ -10,7 +10,7 @@ package api
 //
 // The list is discovery only. A call is sent back through ServeHTTP as the
 // HTTP request it names, with the caller's own token, so the token check,
-// [agent_api], [limits] and the handler decide it exactly as they decide an
+// the route's door and the handler decide it exactly as they decide an
 // HTTP call. A tool left out of a token's list is still refused by its
 // route when it is called.
 
@@ -24,21 +24,18 @@ import (
 	"strings"
 
 	"github.com/staysup/agentbus/policy"
-	"github.com/staysup/agentbus/run"
 )
 
 // tool is one tool a route is. It carries no effect: nothing about a tool is
-// trusted, and a call is decided by its NAME against the one rules list (his
-// decision, 2026-11-18, DESIGN_0_6_tools.md #9). AgentBus still knows which of
-// its OWN routes only read — a GET — and ships those tools as allow rules and
-// reads their MCP read-only hint off the method, but that is AgentBus's
-// knowledge of its routes, not a field on the tool format.
+// trusted, and a call is decided as its route is, by the lines of the turn's
+// key (policy.Decide). AgentBus reads the MCP read-only hint of its own tools
+// off the route's method, which is its knowledge of its routes, not a field on
+// the tool format.
 type tool struct {
 	// name is stable: <verb>_<noun>. A model and a recorded tool call name
 	// it, so a rename breaks both. No agentbus_ prefix: each harness puts
-	// the turn's own server name in front already (harness.Turn.ToolsName:
-	// mcp__agentbus_<part>__<name> in claude, agentbus_<part>_<name> in
-	// OpenCode).
+	// the server's name in front already (harness.ToolServer:
+	// mcp__agentbus__<name> in claude, agentbus_<name> in OpenCode).
 	name string
 	// doc is the description a model reads: what it does and its scope
 	// first, then what it does not do.
@@ -72,12 +69,12 @@ func allTools() []toolRoute {
 	return out
 }
 
-// toolName is a tool's name: <verb>_<noun>, lower case.
-// everyTurn is what every turn's token holds, whatever its policy: the
-// classes of the narrowest one (run.FromPolicy). A tool or an app step is for
-// every agent, so it names a route every turn may call.
-var everyTurn = run.FromPolicy(policy.Of(policy.Sandbox))
+// forEveryTurn says a tool or an app step may be on rt: it is for every
+// agent, so it names no route at permissions, which most agents' keys
+// forbid.
+func forEveryTurn(rt *route) bool { return rt.level != policy.Permissions }
 
+// toolName is a tool's name: <verb>_<noun>, lower case.
 var toolName = regexp.MustCompile(`^[a-z]+(_[a-z]+)+$`)
 
 // checkTools refuses a tool table that cannot be served: a name used twice, or
@@ -91,7 +88,7 @@ func checkTools() error {
 			return fmt.Errorf("api: tool %s must be <verb>_<noun>, in lower case", t.name)
 		case seen[t.name]:
 			return fmt.Errorf("api: tool %s is named twice", t.name)
-		case rt.public || rt.self || rt.at == atControl || !everyTurn.Has(rt.action):
+		case rt.public || rt.self || !forEveryTurn(rt):
 			return fmt.Errorf("api: tool %s is on %s %s, which a turn token cannot call", t.name, rt.method, rt.path)
 		case strings.Contains(rt.path, "{id}") != (t.id != ""):
 			return fmt.Errorf("api: tool %s must name its {id} input, and only on a path with one", t.name)

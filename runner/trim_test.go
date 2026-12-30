@@ -170,10 +170,12 @@ type refusingControl struct{}
 
 func (refusingControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(r.URL.Path, "/record/held") {
+		markControl(w)
 		w.WriteHeader(http.StatusForbidden)
 		w.Write([]byte(`{"error":"a runner asks only of a turn it ran and has ended"}`))
 		return
 	}
+	markControl(w)
 	w.WriteHeader(http.StatusNotFound)
 }
 
@@ -187,6 +189,7 @@ func (countlessControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{}`))
 		return
 	}
+	markControl(w)
 	w.WriteHeader(http.StatusNotFound)
 }
 

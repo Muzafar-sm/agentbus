@@ -23,10 +23,12 @@ import (
 //
 // The test binary doubles as the stand-in's node: run with
 // ABTEST_FAKE_WALL=node and the launcher's arguments (launch.mjs, srt's
-// library, the settings, the starter, "--", the command), it appends the settings, the
-// command, its folder and its turn's token (AGENTBUS_TOKEN, so a test can
-// tell whose a credential is) as one JSON line to ABTEST_FAKE_WALL_LOG when
-// that is set, and runs the command in its place. It holds no wall around a turn.
+// library, the settings, the starter, for a boxed scratch "--in" and its
+// folder, "--", the command), it appends the settings, the command, its
+// folder, the folder named by --in and its turn's token (AGENTBUS_TOKEN, so a
+// test can tell whose a credential is) as one JSON line to
+// ABTEST_FAKE_WALL_LOG when that is set, and runs the command in its place,
+// in the folder named by --in as the starter does (wall.Start). It holds no wall around a turn.
 // With ABTEST_FAKE_WALL_REFUSE set to a path, it leaves one refused write of
 // that path where the launcher keeps them on macOS (wall.Refusals), as if the
 // command's write there had been refused.
@@ -138,6 +140,10 @@ func fakeNode() {
 		}
 	}
 	a := os.Args[1:]
+	into := ""
+	if len(a) > 5 && a[4] == wall.InArg {
+		into, a = a[5], append(a[:4:4], a[6:]...)
+	}
 	if len(a) < 6 || filepath.Base(a[0]) != "launch.mjs" || a[4] != "--" {
 		os.Exit(1)
 	}
@@ -158,7 +164,7 @@ func fakeNode() {
 				}
 			}
 		}
-		line, _ := json.Marshal(map[string]any{"settings": json.RawMessage(raw), "argv": argv, "files": files, "dir": wd, "token": os.Getenv("AGENTBUS_TOKEN")})
+		line, _ := json.Marshal(map[string]any{"settings": json.RawMessage(raw), "argv": argv, "files": files, "dir": wd, "in": into, "token": os.Getenv("AGENTBUS_TOKEN")})
 		if f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 			f.Write(append(line, '\n'))
 			f.Close()
@@ -191,6 +197,13 @@ func fakeNode() {
 		}
 	}
 	if len(held) == 0 {
+		// As the starter: into the folder, with PWD to match, or nothing.
+		if into != "" {
+			if os.Chdir(into) != nil {
+				os.Exit(126)
+			}
+			os.Setenv("PWD", into)
+		}
 		bin, err := exec.LookPath(argv[0])
 		if err != nil {
 			os.Exit(127)

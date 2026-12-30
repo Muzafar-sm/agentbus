@@ -10,13 +10,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/api"
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/ids"
-	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -82,9 +84,10 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 				Access  string `json:"access"`
 				Model   string `json:"model"`
 				KeyEnv  string `json:"key_env"`
+				Box     string `json:"box"`
 			}
 			json.Unmarshal([]byte(raw), &ag)
-			sp.Harness, sp.AgentID, sp.Access, sp.KeyEnv = ag.Harness, ids.AgentID(ag.ID), ag.Access, ag.KeyEnv
+			sp.Harness, sp.AgentID, sp.Access, sp.KeyEnv, sp.AgentBox = ag.Harness, ids.AgentID(ag.ID), ag.Access, ag.KeyEnv, ag.Box
 			if sp.Model == "" {
 				sp.Model = ag.Model
 			}
@@ -98,7 +101,7 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 			sp.Workspace = ws
 		}
 	} else {
-		wsBody := map[string]any{"mode": modeWord(sp.Isolate)}
+		wsBody := map[string]any{"mode": "direct"}
 		switch {
 		case spec["folder_ref"] != nil:
 			wsBody["folder_ref"] = spec["folder_ref"]
@@ -108,10 +111,11 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 		case spec["folder"] != nil:
 			wsBody["folder"] = spec["folder"]
 		}
-		ws := newWorkspaceOf(t, svc, tok, wsBody)
+		var ws string
 		var sc struct {
 			Session string `json:"session"`
 		}
+		ws = newWorkspaceOf(t, svc, tok, wsBody)
 		if code := callAPI(t, svc, tok, "POST", "/api/v0/sessions", map[string]any{"workspace": ws}, &sc); code != http.StatusCreated {
 			t.Fatalf("POST /api/v0/sessions in %s: %d", ws, code)
 		}
@@ -129,15 +133,21 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 			sp.Folder, sp.FolderRef, sp.Machine = "", got.FolderRef, got.Machine
 		}
 	}
-	j, _, err := svc.queue.Create(queue.DefaultTeam, queue.KindTurn, "", sp, queue.Links{})
+	// Asked with tok's key, as POST /api/v0/turns asks: a turn of no key may
+	// do nothing on the API.
+	k, err := svc.queue.KeyByHash(api.HashOf(tok))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _, err := svc.queue.Create(queue.DefaultTeam, queue.KindTurn, "", sp, queue.Links{KeyID: k.ID, KeyName: k.Name})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return j
 }
 
-// B15: the reviewTurn helper retired with the review route. Review is the
-// review_turn app; its end-to-end coverage is in the api package.
+// B15: the reviewTurn helper retired with the review route. A review is
+// ask_agent with a prompt that names what to review.
 
 // jobOfTurn is the job of a turn, from svc's own queue.
 func jobOfTurn(t *testing.T, svc *service, turn string) queue.Job {
@@ -173,7 +183,7 @@ func TestUpRunsAJobOnItsOwnRunner(t *testing.T) {
 	folder := t.TempDir()
 	ownEnv(t).Setenv("ABTEST_FAKE_MARK", filepath.Join(folder, "made.txt"))
 
-	code, j := startTurn(t, svc, tok, map[string]any{"idempotency_key": "one", "isolate": false,
+	code, j := startTurn(t, svc, tok, map[string]any{"idempotency_key": "one",
 		"agent": "claude", "folder": folder, "prompt": "hello", "model": "haiku"})
 	if code != http.StatusAccepted {
 		t.Fatalf("POST /api/v0/turns: %d", code)
@@ -193,12 +203,12 @@ func TestUpRunsAJobOnItsOwnRunner(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(folder, "made.txt")); err != nil {
 		t.Fatalf("the turn did not run in the folder: %v", err)
 	}
-	if c, err := jobs.Changes(svc.store, j); err != nil || c != nil {
-		t.Fatalf("a direct turn recorded changes %+v %v, result %s", c, err, j.Result)
-	}
 	var kinds []string
 	for _, e := range runEvents(t, svc.store, res.Session) {
 		kinds = append(kinds, e.Kind)
+	}
+	if slices.Contains(kinds, string(event.TurnChanged)) {
+		t.Fatalf("a turn in the folder recorded changes: %v", kinds)
 	}
 	if len(kinds) < 4 || kinds[len(kinds)-1] != "run.ended" {
 		t.Fatalf("record of the job's session: %v", kinds)
@@ -250,7 +260,7 @@ func TestServerAndRunner(t *testing.T) {
 	// The server has no folders of its own, and no connector is connected
 	// yet to check a path: creating the workspace is refused. The runner owns
 	// the folder (-folder), and the server knows it by its reference.
-	if code, _, _ := postAPI(t, server, tok, "/api/v0/workspaces", []byte(`{"folder":`+jsonStr(folder)+`}`)); code != 503 {
+	if code, _, _ := postAPI(t, server, tok, "/api/v0/workspaces", []byte(`{"folder":`+jsonStr(folder)+`,"mode":"direct"}`)); code != 503 {
 		t.Fatalf("POST /api/v0/workspaces with a path on the server and no connector: %d, want 503", code)
 	}
 	fr, err := runnerFolders(runnerHome)
@@ -260,9 +270,14 @@ func TestServerAndRunner(t *testing.T) {
 	ref, connector := folders.Ref(folder), fr.Machine()
 
 	// With no runner yet, a turn waits in the server's queue. Its workspace is
-	// the folder by reference (no path resolved on the server), in a copy on
-	// the runner, so what the turn changes is recorded.
-	sess := newSessionOf(t, server, tok, map[string]any{"folder_ref": ref, "machine": connector, "mode": "copy"})
+	// the folder by reference (no path resolved on the server), recorded as
+	// control does once a machine is online.
+	ws, no := queue.NewID("ws_"), false
+	if _, _, err := server.store.Append(event.Event{ID: "wc_" + ws, Kind: event.WorkspaceCreated, Time: time.Now().UTC(),
+		Workspace: ws, FolderRef: ref, Machine: connector, Sandbox: &no, Mode: store.ModeDirect}); err != nil {
+		t.Fatal(err)
+	}
+	sess := openSessionIn(t, server, tok, ws)
 	code, queued := startTurn(t, server, tok, map[string]any{"session": sess, "agent": "claude",
 		"prompt": "hello", "model": "haiku"})
 	if code != 202 {
@@ -296,19 +311,13 @@ func TestServerAndRunner(t *testing.T) {
 		res.Session != j.Session || len(j.Attempts) != 1 || !j.Attempts[0].TurnStarted {
 		t.Fatalf("job %s %s: %s", j.State, j.Reason, j.Result)
 	}
-	// What the turn changed is in the server's record (turn.changed) before
-	// the job ends, and the job keeps only its id.
-	if c, err := jobs.Changes(server.store, j); err != nil || c == nil || c.Count != 1 || !strings.Contains(string(j.Result), `"changes_event"`) ||
-		strings.Contains(string(j.Result), `"changes":`) {
-		t.Fatalf("changes %+v %v, result %s", c, err, j.Result)
-	}
 	turn := j.Turn
 	// The runner's own record is not read here: once control holds the
 	// whole finished turn, the runner deletes it from its store (d9a1222),
 	// so whether it is still there depends on timing. Control's record is
 	// the one that must hold it.
 	// The runner sent the turn to the server's record at its end, without
-	// the path of its copy.
+	// the path of its folder.
 	if list, _ := server.store.Turns(store.TurnQuery{Turn: turn, Limit: 1}); len(list.Turns) != 1 || list.Turns[0].Session != j.Session ||
 		list.Turns[0].Folder != "" {
 		t.Fatalf("the server's record of the runner's turn: %+v", list.Turns)

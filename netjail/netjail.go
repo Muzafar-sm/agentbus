@@ -56,8 +56,7 @@ type Spec struct {
 // HTTPS from the two public hosts. It is added to Spec.Allow a layer up, in
 // run.wallNet, which alone can tell a sandbox turn from an offline or
 // autoWall one; the model relay is reached through Forward and Pass, not
-// here. Kept tight on purpose: a host not here is refused and, from a later
-// step, becomes an Ask card, so the list grows from use, not up front.
+// here. Kept tight on purpose: a host not here is refused.
 var DefaultAllow = []string{
 	"registry.npmjs.org", "registry.yarnpkg.com", // npm, yarn
 	"pypi.org", "files.pythonhosted.org", // PyPI

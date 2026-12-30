@@ -1,15 +1,12 @@
 package policy
 
 // Level is how much an action can do: read, write, delete, send or
-// permissions (DESIGN_policy_on_keys.md, section 2). Every action is filed
+// permissions (DESIGN_policy.md, sections 3 and 4). Every action is filed
 // under one level: each route of the client API names its own next to its op
 // (api/routes.go), and an action a handler decides, such as a machine
 // action's kind, names its own there.
 //
-// In 0.7.3's first slice a level decides nothing: the eight classes of
-// run.Action still do, and the API's table is checked so that a route of the
-// admin or keys class is at permissions and every route at permissions is of
-// one of them. A later slice decides by level.
+// Decide reads a line on a level as every action filed under it.
 type Level uint8
 
 // The levels. The zero value is no level: a route that names none is refused
@@ -22,7 +19,8 @@ const (
 	// Delete drops what cannot be had back: a copy's unapplied changes, an
 	// on, a pending message.
 	Delete
-	// Send reaches someone outside: an outside tool's call that posts.
+	// Send reaches someone outside: a call of a tool that posts as the person.
+	// No route of ours is at it.
 	Send
 	// Permissions hands on or changes power: keys, sign-in codes, secrets,
 	// saved agents, the settings' rules, the runners, a shell turn.

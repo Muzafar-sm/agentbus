@@ -27,16 +27,16 @@ func TestSteerDeliversToAnAskerOnlyAsATurn(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			spec := queue.Spec{Harness: "claude", AgentID: "a_builder", Folder: "/x", Prompt: "build it"}
+			spec := queue.Spec{Harness: "claude", AgentID: "a_builder", AgentBox: "none", Folder: "/x", Prompt: "build it"}
 			a, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", spec, queue.Links{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			session := a.Session
-			if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: "s_target", Harness: "claude", Folder: "/target", Prompt: "ask"}, queue.Links{}); err != nil {
+			if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: "s_target", Harness: "claude", AgentID: "claude", AgentBox: "asker", Folder: "/target", Prompt: "ask"}, queue.Links{}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: session}, "s_target", queue.OnReportDone, "", queue.Maker{}, nil, 0); err != nil {
+			if _, err := q.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: session}, "s_target", queue.OnReportDone, "", queue.Maker{}, 0); err != nil {
 				t.Fatal(err)
 			}
 			appendEvent(event.Event{ID: "created", Kind: event.SessionCreated, Session: session})
@@ -49,7 +49,7 @@ func TestSteerDeliversToAnAskerOnlyAsATurn(t *testing.T) {
 				var ok bool
 				var err error
 				for range 3 {
-					if jb, at, ok, _, err = q.Take(r.ID, testLease, queue.LaneInteractive); err != nil || !ok || jb.ID == j.ID {
+					if jb, at, ok, err = q.Take(r.ID, testLease, queue.LaneInteractive); err != nil || !ok || jb.ID == j.ID {
 						break
 					}
 				}
@@ -66,7 +66,7 @@ func TestSteerDeliversToAnAskerOnlyAsATurn(t *testing.T) {
 				t.Helper()
 				f := queue.Finish{Status: queue.Finished, Notes: notes}
 				if j.ID == a.ID {
-					f.Session, f.Workspace = j.Session, &queue.Workspace{Kind: queue.WorkspaceCopy, Space: j.ID}
+					f.Session, f.Workspace = j.Session, &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: "fld_0123456789abcdef"}
 				}
 				if _, err := q.End(r.ID, at.ID, at.Number, f); err != nil {
 					t.Fatal(err)
@@ -80,7 +80,7 @@ func TestSteerDeliversToAnAskerOnlyAsATurn(t *testing.T) {
 				t.Fatalf("message: steer %q %v, want offered", b.Links.Steer, err)
 			}
 			if delivered {
-				notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+				notes, err := q.AttemptNotes(r.ID, at.ID, at.Number)
 				if err != nil || len(notes) != 1 {
 					t.Fatalf("notes %+v %v", notes, err)
 				}

@@ -386,18 +386,15 @@ type usage struct {
 	// unknown holds the field names this adapter does not know, for
 	// schema.unexpected.
 	unknown []event.Unexpected
+	unread  adapter.Unread
 }
 
-// UnmarshalJSON reads usage and notes any field name the known lists do not
-// hold, at the top and in the two details objects.
+// UnmarshalJSON reads usage (adapter.ReadUsage) and notes any field name the
+// known lists do not hold, at the top and in the two details objects.
 func (u *usage) UnmarshalJSON(b []byte) error {
-	type plain usage
-	var p plain
-	if err := json.Unmarshal(b, &p); err != nil {
-		return err
-	}
-	*u = usage(p)
-	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, nil)
+	*u = usage{}
+	u.unread = adapter.ReadUsage(b, u)
+	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, u.unread.Reports("usage"))
 	var raw struct {
 		In  json.RawMessage `json:"input_tokens_details"`
 		Out json.RawMessage `json:"output_tokens_details"`
@@ -590,7 +587,9 @@ func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]ev
 		} else if json.Unmarshal(body, &own) == nil && own.Error != "" {
 			msg = own.Error
 		}
-		return []event.Event{{Kind: event.ModelResponded, Status: status, Error: shortError(msg)}}, nil
+		ev := event.Event{Kind: event.ModelResponded, Status: status, Error: shortError(msg)}
+		adapter.Fault(&ev, body)
+		return []event.Event{ev}, nil
 	}
 	if isStream(contentType, body) {
 		return readStream(body)
@@ -654,6 +653,15 @@ func fromResponse(r response, problem string) []event.Event {
 			ServerToolUse:       hostedCalls(r.Output),
 		}
 		resp.Usage.CostUSD, resp.Usage.CostPartial = u.Charge()
+		resp.Usage = u.unread.Mark(resp.Usage, adapter.Counts{
+			Prompt: u.InputTokens, PromptAt: "input_tokens",
+			CachedAt: []string{"input_tokens_details.cached_tokens", "input_tokens_details.cache_write_tokens"},
+			OutputAt: []string{"output_tokens"},
+		})
+	}
+	if r.Status == "failed" && r.Error != nil {
+		b, _ := json.Marshal(map[string]any{"error": r.Error})
+		adapter.Fault(&resp, b)
 	}
 	evs := []event.Event{resp}
 	if problem != "" {
@@ -796,6 +804,7 @@ func turnEnd(r response, calls int) (event.Outcome, bool) {
 func readStream(body []byte) ([]event.Event, error) {
 	var final *response
 	var model, streamErr string
+	var fault []byte // the stream event that carried the vendor's error
 	var u adapter.Unknowns
 	deltas := map[int]*strings.Builder{}
 
@@ -847,6 +856,7 @@ func readStream(body []byte) ([]event.Event, error) {
 			final = ev.Response
 		case "error":
 			streamErr = shortError(ev.Message)
+			fault = []byte(data)
 			if streamErr == "" {
 				streamErr = "the stream reported an error"
 			}
@@ -857,7 +867,11 @@ func readStream(body []byte) ([]event.Event, error) {
 	}
 	if final != nil {
 		checkResponse(&u, *final)
-		return append(fromResponse(*final, streamErr), u.Events()...), nil
+		evs := fromResponse(*final, streamErr)
+		if fault != nil {
+			adapter.Fault(&evs[0], fault)
+		}
+		return append(evs, u.Events()...), nil
 	}
 	indexes := make([]int, 0, len(deltas))
 	for i := range deltas {
@@ -873,13 +887,17 @@ func readStream(body []byte) ([]event.Event, error) {
 		problem = "the stream ended before the response completed"
 	}
 	// No usage: none had arrived, and zeros would claim a known zero input.
-	return append([]event.Event{{
+	resp := event.Event{
 		Kind:   event.ModelResponded,
 		Model:  model,
 		Text:   strings.Join(parts, "\n"),
 		Status: 200,
 		Error:  problem,
-	}}, u.Events()...), nil
+	}
+	if fault != nil {
+		adapter.Fault(&resp, fault)
+	}
+	return append([]event.Event{resp}, u.Events()...), nil
 }
 
 // isPerson reports whether an input item is a person's message. Tool outputs

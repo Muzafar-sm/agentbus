@@ -146,7 +146,7 @@ func TestTurnRefusalsComeFromTheJob(t *testing.T) {
 	// A valid turn the engine refuses: the runner's setup fails with ErrNotFound,
 	// and the turn reads failed with the engine's own words.
 	for i := range 2 {
-		s := e.newSession(t, t.TempDir(), true)
+		s := e.newSession(t, t.TempDir(), false)
 		resp, out := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+s+`","agent":"claude","prompt":"x"}`)))
 		var st Started
 		if resp.StatusCode != 202 || json.Unmarshal([]byte(out), &st) != nil || st.State != "submitted" || st.Turn == "" {
@@ -156,7 +156,7 @@ func TestTurnRefusalsComeFromTheJob(t *testing.T) {
 			t.Fatalf("turn %d engine refusal: %+v", i, got)
 		}
 	}
-	s1 := e.newSession(t, t.TempDir(), true)
+	s1 := e.newSession(t, t.TempDir(), false)
 	jobs, _ := e.q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindTurn}, 10)
 	if len(jobs) != 2 || jobs[0].Reason != queue.ReasonSetup {
 		t.Fatalf("jobs %+v", jobs)
@@ -184,7 +184,7 @@ func TestTurnRefusalsComeFromTheJob(t *testing.T) {
 func TestAFailedTurnThatNeverStartedHasEmptyLists(t *testing.T) {
 	t.Parallel()
 	e := turnsEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) { return run.Launch{}, run.ErrNotFound })
-	s := e.newSession(t, t.TempDir(), true)
+	s := e.newSession(t, t.TempDir(), false)
 	resp, out := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+s+`","agent":"claude","prompt":"x"}`)))
 	var st Started
 	if resp.StatusCode != 202 || json.Unmarshal([]byte(out), &st) != nil || st.Turn == "" {
@@ -198,22 +198,12 @@ func TestAFailedTurnThatNeverStartedHasEmptyLists(t *testing.T) {
 		path  string
 		check func(map[string]any) string
 	}{
-		{"/diff", func(m map[string]any) string {
-			mc, _ := m["model_calls"].(map[string]any)
-			tools, _ := m["tools"].(map[string]any)
-			if m["state"] != "failed" || m["files"] != nil || m["duration_ms"] != nil || mc["count"] != 0.0 || tools["count"] != 0.0 {
-				return "want failed, null files and duration, no calls"
-			}
-			return ""
-		}},
-		{"/changes", emptyPage("changes")},
 		{"/calls", emptyPage("calls")},
 		{"/tools", emptyPage("calls")},
 		{"/record", func(m map[string]any) string {
-			files, _ := m["files"].([]any)
 			cmds, _ := m["commands"].([]any)
-			if m["state"] != "failed" || files == nil || len(files) != 0 || cmds == nil || len(cmds) != 0 {
-				return "want failed, no files, no commands"
+			if m["state"] != "failed" || cmds == nil || len(cmds) != 0 {
+				return "want failed, no commands"
 			}
 			return ""
 		}},

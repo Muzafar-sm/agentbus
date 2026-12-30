@@ -36,9 +36,9 @@ jobs:
   # tools/gatecheck runs the Makefile's targets as these jobs do and checks
   # that every test runs exactly once.
   #
-  # The real-wall tests (wall's and run's TestRealSrt* and the others that
-  # read AGENTBUS_WALL_REQUIRED) skip where srt is missing. So ubuntu-wall
-  # runs them with srt installed and AGENTBUS_WALL_REQUIRED=1.
+  # The tests that need the real box (those that read AGENTBUS_WALL_REQUIRED)
+  # skip where srt is missing. So ubuntu-wall runs them with srt installed
+  # and AGENTBUS_WALL_REQUIRED=1, as the Makefile's REAL_BOX lists them.
   ubuntu-rest:
     name: CI (ubuntu-latest) rest
     runs-on: ubuntu-latest
@@ -80,16 +80,17 @@ jobs:
       - name: make gate-group
         run: make gate-group G=${{ matrix.group }}
 
-  # The real wall on Linux: srt with bwrap, socat and ripgrep, the tests of
-  # wall and run with AGENTBUS_WALL_REQUIRED=1, so a missing srt or a wall
-  # that does not start fails them instead of skipping (gate-rest above has
-  # no srt, and skips them). Ubuntu 24.04 lets a program make the user
-  # namespace bwrap needs only under an AppArmor profile, so, as in the
-  # apparmor job below, each package's test binary runs from a path only
-  # root can change, with the profile install.sh writes for agentbus. The
-  # profile names one path, so the two binaries take turns at it. Its own
-  # job, in parallel with the others. The tests take about 2 minutes, so the
-  # launch check runs here too, where the wall's tools and the profile are.
+  # The real wall on Linux: srt with bwrap, socat and ripgrep, and every
+  # test the Makefile's REAL_BOX names (wall's, run's and cmd/agentbus's
+  # TestXProcRealWall*) with AGENTBUS_WALL_REQUIRED=1, through
+  # tools/ci-realbox.sh, so a missing srt, a wall that does not start or a
+  # skip of a named test fails them (gate-rest and the groups above have no
+  # srt, and skip them). Ubuntu 24.04 lets a program make the user namespace
+  # bwrap needs only under an AppArmor profile, so, as in the apparmor job
+  # below, each package's test binary runs from a path only root can change,
+  # with the profile install.sh writes for agentbus. Its own job, in
+  # parallel with the others. The launch check runs here too, where the
+  # wall's tools and the profile are.
   ubuntu-wall:
     name: CI (ubuntu-24.04) wall
     runs-on: ubuntu-24.04
@@ -127,31 +128,16 @@ jobs:
           sudo apt-get install -y -q bubblewrap socat ripgrep
           command -v bwrap socat rg && bwrap --version
 
-      - name: The test binaries, from a path only root can change
-        run: |
-          go test -c -race -tags integration -o "$RUNNER_TEMP/wall.test" ./wall
-          go test -c -race -tags integration -o "$RUNNER_TEMP/run.test" ./run
-          sudo install -d -o root -g root -m 755 /agentbus-ci
-          sudo install -o root -g root -m 755 "$RUNNER_TEMP/wall.test" /agentbus-ci/walled.test
-          sudo sh install.sh apparmor /agentbus-ci/walled.test
-
-      - name: wall's tests through the real wall
+      # Every entry runs, also after one failed: one run shows them all.
+      - name: The tests that need the real box
         env:
           AGENTBUS_WALL_REQUIRED: "1"
-        run: cd wall && /agentbus-ci/walled.test -test.v -test.count=1 -test.timeout=20m
-
-      # Also after wall's tests failed: one run shows both.
-      - name: run's tests through the real wall
-        if: ${{ !cancelled() }}
-        env:
-          AGENTBUS_WALL_REQUIRED: "1"
-        run: |
-          sudo install -o root -g root -m 755 "$RUNNER_TEMP/run.test" /agentbus-ci/walled.test
-          cd run && /agentbus-ci/walled.test -test.v -test.count=1 -test.timeout=20m
+        run: sh tools/ci-realbox.sh
 
       # tools/launch-check.sh on this checkout's own build: install.sh, up, a
-      # session, a copy, a review and an apply through the public API, with a
-      # fake claude. It installs in a scratch folder, whose path can have no
+      # first Direct session whose turn writes in the project, a review of it,
+      # and a Copy workspace refused (Copy is retired, 0.7.7), through the
+      # public API, with a fake claude. It installs in a scratch folder, whose path can have no
       # profile, so a shell only root can change gets the profile, and what
       # it starts keeps it (packaging/apparmor/agentbus).
       - name: The launch check, on this checkout

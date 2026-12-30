@@ -34,6 +34,7 @@ func (f *fakeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var b jobs.RecordBatch
 		if json.NewDecoder(r.Body).Decode(&b) != nil || len(b.Events) > jobs.MaxBatch {
 			f.refused++
+			markControl(w)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -106,14 +107,6 @@ func TestForwardLeavesRelayedCallsToControl(t *testing.T) {
 		if !fc.events[id] {
 			t.Fatalf("%s was not sent: %v", id, sent)
 		}
-	}
-}
-
-// approval.requested carries an exchange, so it is forwarded to control even in
-// no-secrets mode (else a remote runner's ask never reaches control).
-func TestRelayOnlyHasApprovalRequested(t *testing.T) {
-	if !relayOnly[event.ApprovalRequested] {
-		t.Fatal("approval.requested is not forwarded to control")
 	}
 }
 

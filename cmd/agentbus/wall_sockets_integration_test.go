@@ -44,16 +44,20 @@ func TestRunnerWallsWithSocketsClosed(t *testing.T) {
 		if got, _ := listed.Runners[0].Wall["no_sockets"].(bool); got != closed {
 			t.Errorf("closed %v: the runner lists wall %v", closed, listed.Runners[0].Wall)
 		}
-		code, j := startTurn(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": true, "prompt": "hi"})
+		made, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Boxed", "harness": "claude", "access": "subscription"})
+		if made != 201 {
+			t.Fatalf("save the agent: %d %v", made, ag)
+		}
+		code, j := startTurn(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
 		if code/100 != 2 {
 			t.Fatalf("start: %d", code)
 		}
 		if j = waitJob(t, svc, tok, j.ID); j.State != queue.Finished {
-			t.Fatalf("closed %v: the Copy turn: %s %s", closed, j.State, j.Result)
+			t.Fatalf("closed %v: the boxed turn: %s %s", closed, j.State, j.Result)
 		}
 		lines := wallLines(t, log)
 		if len(lines) != 1 {
-			t.Fatalf("closed %v: the Copy turn built %d walls, want 1", closed, len(lines))
+			t.Fatalf("closed %v: the boxed turn built %d walls, want 1", closed, len(lines))
 		}
 		if open := lines[0].Settings.Network["allowAllUnixSockets"]; (open == true) == closed {
 			t.Errorf("closed %v: the turn's wall has network %v", closed, lines[0].Settings.Network)

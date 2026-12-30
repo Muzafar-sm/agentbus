@@ -17,7 +17,7 @@ inputs:
       type: string
   required: [harness]
 uses:
-  - program/start_agent
+  - tool/ask_agent
 spec:
   name: Test lead
   description: |

@@ -12,12 +12,12 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/adapter/anthropic"
-	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -25,24 +25,20 @@ import (
 // calls is a record that knows some calls: their session and turn.
 type calls map[string][2]string
 
-func (c calls) OpenHoldsOfTurn(string) ([]store.OpenHold, error)        { return nil, nil }
-func (c calls) Made(string) (bool, error)                               { return false, nil }
-func (c calls) AppendOnce(event.Event) (bool, error)                    { return true, nil }
-func (c calls) ApprovalEvents() ([]event.Event, error)                  { return nil, nil }
-func (c calls) Applied(ids.WorkspaceID) (applied.State, error)          { return applied.Empty(), nil }
-func (c calls) CostOfTurns([]string) (float64, error)                   { return 0, nil }
-func (c calls) WorkspaceUsedAfter(ids.WorkspaceID, int64) (bool, error) { return false, nil }
-func (c calls) KeepReply(body.Reply) error                              { return nil }
-func (c calls) Continuation(string) (store.Continuation, error)         { return store.Continuation{}, nil }
-func (c calls) CallSession(x string) (string, bool, error)              { v, ok := c[x]; return v[0], ok, nil }
+func (c calls) OpenHoldsOfTurn(string) ([]store.OpenHold, error)  { return nil, nil }
+func (c calls) Last() int64                                       { return 0 }
+func (c calls) RunsStartedBetween(int64, int64) ([]string, error) { return nil, nil }
+func (c calls) Made(string) (bool, error)                         { return false, nil }
+func (c calls) AppendOnce(event.Event) (bool, error)              { return true, nil }
+func (c calls) ApprovalEvents() ([]event.Event, error)            { return nil, nil }
+func (c calls) KeepReply(body.Reply) error                        { return nil }
+func (c calls) Continuation(string) (store.Continuation, error)   { return store.Continuation{}, nil }
+func (c calls) CallSession(x string) (string, bool, error)        { v, ok := c[x]; return v[0], ok, nil }
 func (c calls) Workspace(ids.WorkspaceID) (store.Workspace, bool, error) {
 	return store.Workspace{}, false, nil
 }
 func (c calls) TurnText(string, string) (string, string, bool, error) {
 	return "", "", false, nil
-}
-func (c calls) EventByID(string, string, string) (event.Event, bool, error) {
-	return event.Event{}, false, nil
 }
 func (c calls) TurnClosed(string, string) (bool, error)       { return false, nil }
 func (c calls) Turns(store.TurnQuery) (store.TurnList, error) { return store.TurnList{}, nil }
@@ -87,24 +83,23 @@ func TestExchangeOfRunner(t *testing.T) {
 	}
 }
 
-// A turn below a revoked key gets no stored key, read when the credential is
-// read: its stand-in was checked when the call came in, and a revoke may
-// commit while the call waits on the record or a renewal (private report,
-// 2026-12-18, item 7).
-func TestRevokedTreeGetsNoKey(t *testing.T) {
+// A turn that runs when its key is revoked finishes, and its model calls keep
+// their key until it ends (DESIGN_policy.md section 5): the relay reads no key
+// of the tree.
+func TestARevokedKeysRunningTurnKeepsItsModelKey(t *testing.T) {
 	src := keyStore(t, map[string]string{"anthropic": fakeAnthKey})
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
 	s := &Server{cfg: Config{Secrets: src, Queue: q}}
 	now := time.Unix(1_800_000_000, 0)
-	k, _, err := q.CreateKey(queue.DefaultTeam, "leaked", false, "direct", "", "h-leaked", now)
+	k, err := q.CreateKey(queue.DefaultTeam, "leaked", policy.Spec{}, nil, "h-leaked", now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := queue.Spec{Harness: "claude", Access: "api", Folder: "/x", Prompt: "hi"}
+	spec := queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Access: "api", Folder: "/x", Prompt: "hi"}
 	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", spec, queue.Links{KeyID: k.ID, KeyName: k.Name})
 	if err != nil {
 		t.Fatal(err)
@@ -113,12 +108,11 @@ func TestRevokedTreeGetsNoKey(t *testing.T) {
 	if _, _, refused := s.turnCredential(j, up); refused != nil {
 		t.Fatalf("before the revoke: refused %s", refused.Body)
 	}
-	if _, err := q.RevokeKey(queue.DefaultTeam, k.ID, now); err != nil {
+	if _, err := q.RevokeKey(queue.DefaultTeam, k.ID); err != nil {
 		t.Fatal(err)
 	}
-	send, _, refused := s.turnCredential(j, up)
-	if refused == nil || refused.Status != http.StatusUnauthorized || send != nil {
-		t.Fatalf("after the revoke: refusal %+v, a key sent %v", refused, send != nil)
+	if send, _, refused := s.turnCredential(j, up); refused != nil || send == nil {
+		t.Fatalf("after the revoke: refusal %+v, a key sent %v; want the key", refused, send != nil)
 	}
 }
 
@@ -128,13 +122,13 @@ func TestRevokedTreeGetsNoKey(t *testing.T) {
 // request the relay holds never carries it.
 func TestAPIKeyToItsOwnVendor(t *testing.T) {
 	src := keyStore(t, map[string]string{"anthropic": fakeAnthKey, "openai": fakeOAIKey})
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
 	s := &Server{cfg: Config{Secrets: src, Queue: q}}
-	claudeJob := queue.Job{Spec: queue.Spec{Harness: "claude", Access: "api"}}
+	claudeJob := queue.Job{Spec: queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Access: "api"}}
 	vendor := newSentTo(t)
 	anth := keyUpstream(t, vendor.url, "claude", "anthropic", "X-Api-Key")
 	oai := keyUpstream(t, vendor.url, "codex", "openai", "")
@@ -164,7 +158,7 @@ func TestAPIKeyToItsOwnVendor(t *testing.T) {
 	if _, _, refused := s.turnCredential(claudeJob, Upstream{URL: anth.URL, Access: credentials.AccessSubscription, Harness: "claude"}); refused == nil {
 		t.Fatal("an API-key agent got the subscription")
 	}
-	send, _, _ = s.turnCredential(queue.Job{Spec: queue.Spec{Harness: "codex", Access: "api"}}, oai)
+	send, _, _ = s.turnCredential(queue.Job{Spec: queue.Spec{Harness: "codex", AgentID: "codex", AgentBox: "asker", Access: "api"}}, oai)
 	req, _ = http.NewRequest("POST", vendor.url+"/v1/responses", nil)
 	req.Header.Set("Authorization", "Bearer abr_placeholder")
 	resp, err = send(req)
@@ -183,13 +177,13 @@ func TestAPIKeyNotSetSaysWhere(t *testing.T) {
 	vendor := newSentTo(t)
 	up := keyUpstream(t, vendor.url, "claude", "anthropic", "X-Api-Key")
 	up.Via = vendor.via
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
 	s := &Server{cfg: Config{Secrets: src, Queue: q, Relay: map[string]Upstream{"key-claude": up}}}
-	j := queue.Job{Kind: queue.KindTurn, Spec: queue.Spec{Harness: "claude", Access: "api"}}
+	j := queue.Job{Kind: queue.KindTurn, Spec: queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Access: "api"}}
 	const where = "PUT /api/v0/secrets/model/anthropic"
 	if why := s.signin(j); !strings.Contains(why, where) {
 		t.Fatalf("before start: %q", why)

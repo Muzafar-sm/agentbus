@@ -1,99 +1,85 @@
 package jobs
 
 import (
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
 )
 
-// An apply whose runner was lost (its lease ran out while it ran, with no
-// finish) gets its turn.applied, once: failed, naming the lost runner.
-// The job then names the event, and a write that fails is tried again on
-// the next call (0.5.1).
-func TestLostApplyGetsWorkspaceApplied(t *testing.T) {
-	e, rec, clock := newFailingEnv(t)
-	spec := queue.Spec{Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2"}
-	links := queue.Links{AppliesTurn: "t_1", AppliesTurns: []string{"t_1"}}
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindApply, "a1", spec, links); err != nil {
+// stoppedRemoval queues the removal of session's files and stops it before a
+// runner takes it: it ends with no finish.
+func stoppedRemoval(t *testing.T, e *outcomeEnv, session string) queue.Job {
+	t.Helper()
+	if n, _, err := e.q.QueueRemoval(queue.DefaultTeam, queue.Removal{Event: "evt_" + session, Seq: 1, Why: "person", Session: session}, testConnector); err != nil || n != 1 {
+		t.Fatalf("queue the removal: %d %v", n, err)
+	}
+	all, err := e.q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindRemove}, 100)
+	if err != nil {
 		t.Fatal(err)
 	}
-	j, _ := e.take(t, queue.KindApply)
-	if n, err := CloseLostApplies(e.q, rec); err != nil || n != 0 {
-		t.Fatalf("a running apply: %d %v", n, err)
+	for _, j := range all {
+		if j.Spec.Remove.Session == session {
+			if j, err = e.q.Cancel(queue.DefaultTeam, j.ID); err != nil || j.State != queue.Cancelled {
+				t.Fatalf("stop it: %s %v", j.State, err)
+			}
+			return j
+		}
 	}
-	clock.add(time.Hour) // the runner stopped answering
-	if _, err := e.q.Sweep(); err != nil {
-		t.Fatal(err)
-	}
-	j, _ = e.q.Get(queue.DefaultTeam, j.ID)
-	if j.State != queue.Failed || j.Reason != queue.ReasonRunnerLost {
-		t.Fatalf("the lost apply: %s %s", j.State, j.Reason)
-	}
-	// Before the event is written, the apply reads from its state.
-	if a, err := Applied(e.st, j); err != nil || a == nil || a.Result != "failed" {
-		t.Fatalf("read before the event: %+v %v", a, err)
-	}
+	t.Fatal("no removal")
+	return queue.Job{}
+}
+
+// A removal that ended with no finish gets its files.removed, once, saying
+// why nothing went. The job then names the event, and a write that fails is
+// tried again on the next call (0.5.1).
+func TestLostRemovalGetsFilesRemoved(t *testing.T) {
+	e, rec, _ := newFailingEnv(t)
+	j := stoppedRemoval(t, e, "s_1")
 	rec.set(1, 0)
-	if n, err := CloseLostApplies(e.q, rec); err == nil || n != 0 {
+	if n, err := CloseLostRemovals(e.q, rec); err == nil || n != 0 {
 		t.Fatalf("with the record failing: %d %v", n, err)
 	}
-	if k := e.kinds(t, "s_1"); k[event.WorkspaceApplied] != 0 {
+	if k := e.kinds(t, "s_1"); k[event.FilesRemoved] != 0 {
 		t.Fatalf("the record holds %v", k)
 	}
-	if n, err := CloseLostApplies(e.q, rec); err != nil || n != 1 {
-		t.Fatalf("closed %d, %v; want the lost apply", n, err)
+	if n, err := CloseLostRemovals(e.q, rec); err != nil || n != 1 {
+		t.Fatalf("closed %d, %v; want the removal", n, err)
 	}
-	if n, err := CloseLostApplies(e.q, rec); err != nil || n != 0 {
+	if n, err := CloseLostRemovals(e.q, rec); err != nil || n != 0 {
 		t.Fatalf("closed %d again, %v", n, err)
 	}
-	if k := e.kinds(t, "s_1"); k[event.WorkspaceApplied] != 1 {
-		t.Fatalf("the record holds %v, want one turn.applied", k)
-	}
 	j, _ = e.q.Get(queue.DefaultTeam, j.ID)
-	if res, _ := queue.ReadResult(j.Result); res.AppliedEvent != appliedID(j) || res.OutcomeDue {
+	if res, _ := queue.ReadResult(j.Result); res.RemovedEvent != removedID(j) || res.OutcomeDue {
 		t.Fatalf("the job keeps %s", j.Result)
 	}
-	a, err := Applied(e.st, j)
-	if err != nil || a == nil || a.Result != "failed" || a.Error == "" || len(a.Turns) != 1 || a.Turns[0] != "t_1" {
-		t.Fatalf("turn.applied %+v %v", a, err)
-	}
-	if want := "its runner stopped answering (runner_lost)"; !strings.Contains(a.Error, want) {
-		t.Errorf("error %q, want it to say %q", a.Error, want)
+	ev, ok, err := e.st.EventByID("s_1", "", removedID(j))
+	if err != nil || !ok || ev.Removed == nil || ev.Removed.Home || ev.Removed.Error != "it was stopped before it finished; send it again" {
+		t.Fatalf("files.removed %+v %v %v", ev.Removed, ok, err)
 	}
 }
 
 // Due outcomes are read a page at a time, so a write that keeps failing
 // holds up none after it.
-func TestLostAppliesReadPastFailures(t *testing.T) {
+func TestLostRemovalsReadPastFailures(t *testing.T) {
 	old := lostPage
 	lostPage = 1
 	t.Cleanup(func() { lostPage = old })
 	e, rec, clock := newFailingEnv(t)
-	var ids []string
-	for _, key := range []string{"a1", "a2", "a3"} {
-		spec := queue.Spec{Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2"}
-		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindApply, key, spec, queue.Links{AppliesTurn: "t_1"}); err != nil {
-			t.Fatal(err)
-		}
-		j, _ := e.take(t, queue.KindApply)
-		clock.add(time.Hour)
-		if _, err := e.q.Sweep(); err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, j.ID)
+	var last queue.Job
+	for _, s := range []string{"s_1", "s_2", "s_3"} {
+		last = stoppedRemoval(t, e, s)
+		clock.add(1)
 	}
 	rec.set(2, 0) // the first two writes fail
-	if n, err := CloseLostApplies(e.q, rec); err == nil || n != 1 {
+	if n, err := CloseLostRemovals(e.q, rec); err == nil || n != 1 {
 		t.Fatalf("closed %d, %v; want the third", n, err)
 	}
-	last, _ := e.q.Get(queue.DefaultTeam, ids[2])
-	if res, _ := queue.ReadResult(last.Result); res.AppliedEvent == "" {
-		t.Fatalf("the third apply waits behind the failed ones: %s", last.Result)
+	last, _ = e.q.Get(queue.DefaultTeam, last.ID)
+	if res, _ := queue.ReadResult(last.Result); res.RemovedEvent == "" {
+		t.Fatalf("the third removal waits behind the failed ones: %s", last.Result)
 	}
-	if n, err := CloseLostApplies(e.q, rec); err != nil || n != 2 {
+	if n, err := CloseLostRemovals(e.q, rec); err != nil || n != 2 {
 		t.Fatalf("closed %d, %v; want the other two", n, err)
 	}
 }

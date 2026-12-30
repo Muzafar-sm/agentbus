@@ -3,7 +3,6 @@ package settings
 import (
 	"encoding/json"
 	"errors"
-	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -12,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/settings/settingstest"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -59,11 +59,10 @@ func TestDefaultsWrittenInFull(t *testing.T) {
 	}
 }
 
-// A new database reads as the defaults and holds nothing. A change keeps
-// only the keys that differ from the defaults, names them in its change, and
-// moves the settings version up by one. A stale version is refused; a write
-// that changes nothing makes no change.
-func TestDBPolicyKeepsOnlyChanges(t *testing.T) {
+// A new database reads as the defaults and holds nothing. What an earlier
+// release stored is read on top of the defaults, at its settings version, and
+// again after a restart. A key the row leaves out keeps its default.
+func TestDBPolicyReadsWhatIsStored(t *testing.T) {
 	dir := t.TempDir()
 	d := openTestDB(t, dir)
 	p, v0, err := d.Policy()
@@ -73,116 +72,42 @@ func TestDBPolicyKeepsOnlyChanges(t *testing.T) {
 	if got := stored(t, d, SettingPermissions); got != "" {
 		t.Fatalf("a new database holds %s", got)
 	}
-	cost := 1.0
-	want := DefaultPolicy()
-	want.Forbid = []string{"git push"}
-	want.Limits.MaxCostUSDPerTree = &cost
-	if _, _, err := d.SetPolicy(want, "stale"); !errors.Is(err, ErrChanged) {
-		t.Fatalf("stale: %v", err)
+	settingstest.Set(t, filepath.Join(dir, DBFile), `{"home_files":["~/.gitconfig"]}`)
+	settingstest.Set(t, filepath.Join(dir, DBFile), `{"context.history_budget":0.3}`)
+	check := func(when string) Version {
+		t.Helper()
+		s, err := Read(d)
+		if err != nil || !slices.Equal(s.Policy.HomeFiles, []string{"~/.gitconfig"}) || s.Policy.HistoryBudget() != 0.3 ||
+			s.Revision != 2 || s.PolicyVersion == v0 {
+			t.Fatalf("%s: %+v %v", when, s, err)
+		}
+		return s.PolicyVersion
 	}
-	got, v1, err := d.SetPolicy(want, v0)
-	if err != nil || got.Forbid[0] != "git push" || *got.Limits.MaxCostUSDPerTree != 1 || v1 == v0 {
-		t.Fatalf("set: %+v %q %v", got, v1, err)
-	}
-	var overlay map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(stored(t, d, SettingPermissions)), &overlay); err != nil || len(overlay) != 2 ||
-		string(overlay["forbid"]) != `["git push"]` || string(overlay["limits.max_cost_usd_per_tree"]) != "1" {
-		t.Fatalf("stored %s", stored(t, d, SettingPermissions))
-	}
-	// The same policy again: nothing changes.
-	if _, v, err := d.SetPolicy(want, Any); err != nil || v != v1 {
-		t.Fatalf("again: %q %v", v, err)
-	}
-	cs, _, _ := d.Changes()
-	if len(cs) != 1 || cs[0].Setting != SettingPermissions || strings.Join(cs[0].Keys, ",") != "forbid,limits.max_cost_usd_per_tree" || cs[0].Version != 1 {
-		t.Fatalf("changes %+v", cs)
-	}
-	if b, _ := json.Marshal(cs); strings.Contains(string(b), "git push") {
-		t.Fatalf("a change holds a value: %s", b)
-	}
-	// Kept: a reopened database reads the same, at the same version.
+	v := check("stored")
 	d.Close()
 	d = openTestDB(t, dir)
-	if p, v, err := d.Policy(); err != nil || v != v1 || p.Forbid[0] != "git push" {
-		t.Fatalf("reopened: %+v %q %v", p, v, err)
+	if again := check("reopened"); again != v {
+		t.Fatalf("reopened at %q, was %q", again, v)
 	}
-	// Back to the defaults: nothing is kept.
-	if _, _, err := d.SetPolicy(Policy{}, v1); err != nil {
-		t.Fatal(err)
-	}
-	if got := stored(t, d, SettingPermissions); got != "{}" {
-		t.Fatalf("after the defaults: %s", got)
-	}
-	if in, _ := d.Info(); in.Version != 2 || !in.Changed.Equal(fixedNow()) {
+	if in, _ := d.Info(); in.Version != 2 || !in.Changed.Equal(time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)) {
 		t.Fatalf("info %+v", in)
 	}
 }
 
-// The instructions: the default text until changed; the default text again
-// keeps nothing.
-func TestDBInstructions(t *testing.T) {
-	d := openTestDB(t, t.TempDir())
-	text, v0, err := d.Instructions()
-	if err != nil || text != DefaultInstructions {
-		t.Fatalf("new: %q %v", text, err)
-	}
-	if _, err := d.SetInstructions("a\x00b", v0); err == nil {
-		t.Fatal("a NUL was stored")
-	}
-	v1, err := d.SetInstructions("Be brief.", v0)
-	if err != nil || v1 == v0 {
-		t.Fatalf("set: %q %v", v1, err)
-	}
-	if _, err := d.SetInstructions("x", v0); !errors.Is(err, ErrChanged) {
-		t.Fatalf("stale: %v", err)
-	}
-	if text, v, _ := d.Instructions(); text != "Be brief." || v != v1 {
-		t.Fatalf("read: %q %q", text, v)
-	}
-	if _, err := d.SetInstructions(DefaultInstructions, v1); err != nil {
-		t.Fatal(err)
-	}
-	if got := stored(t, d, SettingInstructions); got != "{}" {
-		t.Fatalf("after the default text: %s", got)
-	}
-	s, err := d.Snapshot()
-	if err != nil || s.Revision != 2 || s.Instructions != DefaultInstructions || s.PolicyVersion == "" {
-		t.Fatalf("snapshot %+v %v", s, err)
-	}
-}
-
-// A change and its event are one: a change whose event row cannot be stored
-// is not kept, and a stored event the record refused waits in the database
-// and is handed over again, the same id, until the record takes it, across
-// a restart too.
-func TestChangeAndEventSavedTogether(t *testing.T) {
+// A stored change the record refused waits in the database and is handed over
+// again, the same id, until the record takes it, across a restart too.
+func TestStoredChangeReachesTheRecord(t *testing.T) {
 	old := RetryEvery
 	RetryEvery = 20 * time.Millisecond
 	defer func() { RetryEvery = old }()
 	dir := t.TempDir()
+	path := filepath.Join(dir, DBFile)
 	d := openTestDB(t, dir)
-
-	// The changes table refuses rows: the setting is not kept either.
-	if _, err := d.db.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.SetInstructions("kept?", Any); err == nil {
-		t.Fatal("a change was stored without its event")
-	}
-	if text, _, _ := d.Instructions(); text != DefaultInstructions {
-		t.Fatalf("the setting changed without its event: %q", text)
-	}
-	if in, _ := d.Info(); in.Version != 0 {
-		t.Fatalf("version %d", in.Version)
-	}
-	if _, err := d.db.Exec(`DROP TRIGGER refuse`); err != nil {
-		t.Fatal(err)
-	}
-
-	// The record refuses: the change is kept, its event waits.
 	var mu sync.Mutex
 	var got []Change
 	var down = true
+	setDown := func(v bool) { mu.Lock(); down = v; mu.Unlock() }
+	count := func() int { mu.Lock(); defer mu.Unlock(); return len(got) }
 	sink := func(c Change) error {
 		mu.Lock()
 		defer mu.Unlock()
@@ -192,72 +117,53 @@ func TestChangeAndEventSavedTogether(t *testing.T) {
 		got = append(got, c)
 		return nil
 	}
+	settingstest.Set(t, path, `{"home_files":["~/one"]}`)
 	d.SetSink(sink, nil)
-	if _, err := d.SetInstructions("one", Any); err != nil {
-		t.Fatal(err)
-	}
 	if n := d.Publish(); n != 1 {
 		t.Fatalf("%d waiting, want 1", n)
 	}
 	// Closed with the event still waiting, and opened again.
 	d.Close()
 	d = openTestDB(t, dir)
-	if _, pub, _ := d.Changes(); len(pub) != 1 || pub[0] {
-		t.Fatalf("published %v", pub)
-	}
-	mu.Lock()
-	down = false
-	mu.Unlock()
+	setDown(false)
 	d.SetSink(sink, nil)
-	if _, err := d.SetInstructions("two", Any); err != nil {
-		t.Fatal(err)
+	if n := count(); n != 1 {
+		t.Fatalf("%d handed over after the restart, want 1", n)
 	}
+	// Taken once: the next look hands nothing over again.
+	if n := d.Publish(); n != 0 || count() != 1 {
+		t.Fatalf("%d waiting and %d handed over", n, count())
+	}
+	// The retry hands over what a refusal left, with no other call.
+	setDown(true)
+	settingstest.Set(t, path, `{"home_files":["~/two"]}`)
+	if n := d.Publish(); n != 1 {
+		t.Fatalf("%d waiting, want 1", n)
+	}
+	setDown(false)
+	testwait.Until(t, "the retry to hand the change over", func() bool { return count() == 2 })
 	mu.Lock()
-	if len(got) != 2 || got[0].Version != 1 || got[1].Version != 2 || got[0].Setting != SettingInstructions || got[0].ID == "" || got[0].ID == got[1].ID {
+	defer mu.Unlock()
+	if got[0].Version != 1 || got[1].Version != 2 || got[0].Setting != SettingPermissions || got[0].ID == "" || got[0].ID == got[1].ID ||
+		!slices.Equal(got[0].Keys, []string{"home_files"}) {
 		t.Fatalf("handed over %+v", got)
 	}
-	mu.Unlock()
-	if _, pub, _ := d.Changes(); len(pub) != 2 || !pub[0] || !pub[1] {
-		t.Fatalf("published %v", pub)
-	}
-
-	// The retry hands over what a refusal left, without another write.
-	mu.Lock()
-	down = true
-	mu.Unlock()
-	if _, err := d.SetInstructions("three", Any); err != nil {
-		t.Fatal(err)
-	}
-	mu.Lock()
-	down = false
-	mu.Unlock()
-	testwait.Until(t, "the retry to hand the change over", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(got) == 3
-	})
 }
 
-// A stored policy that a build cannot use is an *Error with a version, so a
-// PUT can replace it.
+// A stored policy that a build cannot use is an *Error that says where it is.
 func TestDBBrokenPolicy(t *testing.T) {
-	d := openTestDB(t, t.TempDir())
-	if _, err := d.db.Exec(`INSERT INTO settings(name, value, updated) VALUES ('permissions', '{"context.history_budget":5}', '')`); err != nil {
-		t.Fatal(err)
-	}
-	_, v, err := d.Policy()
-	var se *Error
-	if !errors.As(err, &se) || !strings.Contains(se.Why, "history_budget") || v == "" {
-		t.Fatalf("broken: %q %v", v, err)
-	}
-	if _, err := Read(d); !errors.As(err, &se) {
-		t.Fatalf("snapshot of a broken policy: %v", err)
-	}
-	if _, _, err := d.SetPolicy(Policy{}, v); err != nil {
-		t.Fatalf("replace: %v", err)
-	}
-	if _, _, err := d.Policy(); err != nil {
-		t.Fatal(err)
+	for row, why := range map[string]string{`{"context.history_budget":5}`: "history_budget", `not json`: "not readable"} {
+		d := openTestDB(t, t.TempDir())
+		if _, err := d.db.Exec(`INSERT INTO settings(name, value, updated) VALUES ('permissions', ?, '')`, row); err != nil {
+			t.Fatal(err)
+		}
+		var se *Error
+		if _, _, err := d.Policy(); !errors.As(err, &se) || !strings.Contains(se.Why, why) || !strings.Contains(se.Fix, DBFile) {
+			t.Errorf("%s: %v", row, err)
+		}
+		if _, err := Read(d); !errors.As(err, &se) {
+			t.Errorf("%s: a snapshot of it: %v", row, err)
+		}
 	}
 }
 
@@ -275,87 +181,5 @@ func TestDBRetiredCommandsKey(t *testing.T) {
 	}
 	if got := stored(t, d, SettingPermissions); got != row {
 		t.Errorf("stored %s, want %s", got, row)
-	}
-}
-
-// Default policy has tool:* on and an empty forbid: the agent's own
-// subagents are off without a rule (0.6.11). A key the person never set
-// takes the new default, and rules they set are kept, a tool:subagent among
-// them.
-func TestToolsOnSubagentsOffByDefault(t *testing.T) {
-	d := openTestDB(t, t.TempDir())
-	p, _, err := d.Policy()
-	if err != nil || !slices.Contains(p.Allow, "tool:*") || len(p.Forbid) != 0 {
-		t.Fatalf("untouched: allow %v, forbid %v, %v; want tool:* allowed and nothing forbidden", p.Allow, p.Forbid, err)
-	}
-	set := DefaultPolicy()
-	set.Allow = []string{"tool:subagent"}
-	set.Forbid = []string{"tool:*"}
-	if _, _, err := d.SetPolicy(set, Any); err != nil {
-		t.Fatal(err)
-	}
-	if p, _, err := d.Policy(); err != nil || !slices.Contains(p.Allow, "tool:subagent") || !slices.Contains(p.Forbid, "tool:*") {
-		t.Fatalf("set: allow %v, forbid %v, %v; want the person's rules", p.Allow, p.Forbid, err)
-	}
-}
-
-// ChangePolicy (PATCH) writes only the keys it is sent: every other key keeps
-// what it held, and each key sent is the person's own, even at its default.
-func TestChangePolicyOnlyKeysSent(t *testing.T) {
-	d := openTestDB(t, t.TempDir())
-	p := DefaultPolicy()
-	p.Allow = []string{"go test"}
-	_, v, err := d.SetPolicy(p, Any)
-	if err != nil {
-		t.Fatal(err)
-	}
-	change, err := DecodePolicyChange([]byte(`{"limits":{"max_cost_usd_per_tree":3}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := d.ChangePolicy(change, "stale"); !errors.Is(err, ErrChanged) {
-		t.Fatalf("a stale If-Match: %v, want ErrChanged", err)
-	}
-	got, _, err := d.ChangePolicy(change, v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(got.Allow, []string{"go test"}) || *got.Limits.MaxCostUSDPerTree != 3 {
-		t.Fatalf("after the change: %+v", got)
-	}
-	var o map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(stored(t, d, SettingPermissions)), &o); err != nil {
-		t.Fatal(err)
-	}
-	keys := slices.Sorted(maps.Keys(o))
-	if want := []string{"allow", "limits.max_cost_usd_per_tree"}; !slices.Equal(keys, want) {
-		t.Errorf("stored keys %v, want %v", keys, want)
-	}
-	// Sending the same keys again changes nothing and makes no change row.
-	cs, _, _ := d.Changes()
-	if _, _, err := d.ChangePolicy(change, Any); err != nil {
-		t.Fatal(err)
-	}
-	if again, _, _ := d.Changes(); len(again) != len(cs) {
-		t.Errorf("a change of nothing made %d change rows", len(again)-len(cs))
-	}
-	// A key it cannot read is refused, and stores nothing.
-	if _, err := DecodePolicyChange([]byte(`{"nope":1}`)); err == nil {
-		t.Error("an unknown key was read")
-	}
-	five := 5.0
-	bad := Policy{Context: Context{HistoryBudget: &five}}
-	if _, _, err := d.ChangePolicy(bad, Any); err == nil {
-		t.Error("a value out of range was stored")
-	}
-}
-
-// A runner's settings are the server's: a PATCH there is refused at once, as
-// a PUT is, without reading the server.
-func TestChangePolicyOnRunnerRefused(t *testing.T) {
-	r := &Remote{Server: "http://127.0.0.1:1", Local: t.TempDir()}
-	cost := 3.0
-	if _, _, err := ChangePolicy(r, Policy{Limits: Limits{MaxCostUSDPerTree: &cost}}, Any); !errors.Is(err, ErrReadOnly) {
-		t.Fatalf("PATCH on a runner: %v, want ErrReadOnly", err)
 	}
 }

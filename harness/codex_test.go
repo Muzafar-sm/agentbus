@@ -100,9 +100,8 @@ func TestCodexWalled(t *testing.T) {
 		want    string
 		network bool
 	}{
-		{Turn{Writes: writes, InWall: true, NoChecks: true, Prompt: "p"}, "danger-full-access", false},
 		{Turn{Writes: writes, InWall: true, Prompt: "p"}, "danger-full-access", false},
-		// edit = "none" (no Edit rule): read-only sandbox. Read-only turns retired (B12).
+		// No edit folder: read-only sandbox outside the wall.
 		{Turn{InWall: true, Prompt: "p"}, "danger-full-access", false},
 		{Turn{Writes: writes, Prompt: "p"}, "workspace-write", true},
 		{Turn{Prompt: "p"}, "read-only", false},

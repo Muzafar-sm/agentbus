@@ -11,7 +11,6 @@ import (
 	"regexp"
 
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/run"
 )
 
 var customKind = regexp.MustCompile(`^x\.[a-z0-9][a-z0-9_-]{0,31}\.[a-z0-9][a-z0-9_.-]{0,63}$`)
@@ -65,19 +64,11 @@ func (a *API) writeEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "data must be a JSON object, at most 64 KiB")
 		return
 	}
-	// A turn token writes into the sessions its reach holds (O2.3), and the
-	// record names its turn as the event's origin, beside the owner.
+	// The caller's policy decides writeEvent on the session the body names; the
+	// record names a turn token's turn as the event's origin, beside the owner.
 	c := callerOf(r)
-	if !c.everywhere(run.ActRun) {
-		in, err := c.May(run.ActRun, run.InSession(body.Session))
-		if err != nil {
-			a.internal(w)
-			return
-		}
-		if !in {
-			writeError(w, http.StatusForbidden, turnSessionRefused)
-			return
-		}
+	if !c.decideIn(a, w, "writeEvent", body.Session) {
+		return
 	}
 	if body.Session != "default" {
 		known, err := a.cfg.Store.Known(body.Session)
@@ -93,12 +84,12 @@ func (a *API) writeEvent(w http.ResponseWriter, r *http.Request) {
 	e := event.Event{ID: newEventID(), Kind: event.Kind(body.Kind), Time: a.cfg.Now().UTC(),
 		Session: body.Session, Turn: body.Turn, Vendor: "program", Text: body.Text, Data: body.Data, Origin: c.origin()}
 	var out event.Event
-	err := a.withLive(r, func() error {
+	err := a.whileRuns(r, func() error {
 		var err error
 		out, _, err = a.cfg.Store.Append(e)
 		return err
 	})
-	if writeRevoked(w, err) {
+	if a.writeKeyEnded(w, r, err) {
 		return
 	}
 	if err != nil {

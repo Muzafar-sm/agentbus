@@ -34,8 +34,8 @@ func TestXProcAgentUsesToolsOnly(t *testing.T) {
 		"ABTEST_FAKE_STDOUT=done", "AGENTBUS_TOKEN=abr_exported_by_the_person", "AGENTBUS_URL=http://127.0.0.1:2")
 	x.addRunner("far", folder)
 	fs := x.folders()
-	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
-		"prompt": "hello", "isolate": true})
+	code, st := x.startTurnX(map[string]any{"agent": saveAgentOf(t, x, "Copier", "boxed"), "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
+		"prompt": "hello"})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}

@@ -1,0 +1,30 @@
+# The request a harness sends the gateway: its request line and headers as it
+# writes them (names, case, order), every value invented. The test sets
+# Content-Length and encodes the body as Content-Encoding says (wire_test.go).
+# harness: codex
+# format: openai
+# captured: codex-cli 0.179.0 on its own login (ChatGPT), 2026-12-28, against a local raw stand-in (openai_base_url); the POST it falls back to after the WebSocket's 426; values invented
+POST /backend-api/codex/responses HTTP/1.1
+version: 0.179.0
+x-codex-exclude-stream-fields: response.output_item.added.fake,response.fake.delta
+x-codex-exclude: fake-exclude-list
+x-codex-beta-features: fake_beta_feature
+x-codex-window-id: w-00000000-0000-4000-8000-00000000c0de
+x-codex-turn-metadata: {"turn_id":"00000000-0000-4000-8000-000000000001","fake":true}
+x-openai-internal-codex-responses-lite: true
+x-codex-routing-hint: fake-routing-hint
+x-client-request-id: 00000000-0000-4000-8000-000000000002
+session-id: 00000000-0000-4000-8000-000000000003
+thread-id: 00000000-0000-4000-8000-000000000004
+accept: text/event-stream
+content-encoding: zstd
+content-type: application/json
+authorization: Bearer eyFAKE.wire-fixture.0123456789abcdef
+chatgpt-account-id: 00000000-0000-4000-8000-000000000005
+originator: codex_exec
+user-agent: codex_exec/0.179.0 (Ubuntu 22.4.0; aarch64) unknown (codex_exec; 0.179.0)
+accept-encoding: zstd,gzip
+host: 127.0.0.1:8099
+content-length: 0
+
+{"model":"gpt-x","instructions":"","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"stream":true}

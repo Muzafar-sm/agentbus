@@ -1,0 +1,22 @@
+package: codex
+kind: agent
+version: 2
+title: Codex
+description: |
+  A general agent on the Codex CLI, with no special role.
+needs:
+  policy:
+    forbid:
+      - action: permissions
+  runner:
+    - name: codex
+      short: Install the Codex CLI
+      url: https://github.com/openai/codex
+      how: >-
+        Install the Codex CLI on the machine that runs your turns:
+        npm install -g @openai/codex. Then sign in to it there.
+spec:
+  name: codex
+  harness: codex
+  access: subscription
+  mode: direct

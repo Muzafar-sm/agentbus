@@ -3,6 +3,7 @@ package queue
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/ids"
 )
@@ -30,7 +31,7 @@ func queueRemoval(t *testing.T, q *Queue, r Removal) Job {
 // endAs takes the job want on a and ends it with status and res.
 func endAs(t *testing.T, q *Queue, a Runner, want, status string, res Result) {
 	t.Helper()
-	j, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
+	j, att, ok, err := q.Take(a.ID, lease, LaneInteractive)
 	if err != nil || !ok || j.ID != want {
 		t.Fatalf("taken %v %s %q (%v), want %s", ok, j.Kind, j.ID, err, want)
 	}
@@ -44,35 +45,6 @@ func endAs(t *testing.T, q *Queue, a Runner, want, status string, res Result) {
 	}
 	if _, err := q.End(a.ID, att.ID, att.Number, f); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// The copy a removal took is closed for the next turn even when the home could
-// not be removed (Agy review, P1: the workspace's every later turn failed with
-// its copy gone). One that left the copy closes nothing.
-func TestRemovalClosesTheCopyWhateverBecameOfTheHome(t *testing.T) {
-	for name, tc := range map[string]struct {
-		status string
-		res    Result
-		closed bool
-	}{
-		"copy gone, home failed": {Failed, Result{Refused: "the home", CopyGone: true}, true},
-		"copy gone, home kept":   {Finished, Result{CopyGone: true, Removed: &RemovedFiles{Copy: true, Kept: "the home stays"}}, true},
-		"copy failed":            {Failed, Result{Refused: "the copy", Removed: &RemovedFiles{Home: true}}, false},
-		"copy kept":              {Finished, Result{Removed: &RemovedFiles{Home: true, Kept: "the copy stays"}}, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			q, a, ws, session, held, beat := heldWorkspace(t)
-			beat(true)
-			endAs(t, q, a, held.ID, Finished, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
-			rm := queueRemoval(t, q, Removal{Session: session, Workspace: ws, Copy: true})
-			endAs(t, q, a, rm.ID, tc.status, tc.res)
-			next := wsTurn(t, q, string(ws), session, "", false)
-			got, err := q.Get(DefaultTeam, next.ID)
-			if err != nil || got.Workspace == nil || got.Workspace.CopyClosed != tc.closed {
-				t.Errorf("the next turn's workspace: %+v %v, want its copy closed %v", got.Workspace, err, tc.closed)
-			}
-		})
 	}
 }
 
@@ -101,26 +73,27 @@ func TestHomeOnlyRemovalEndsTheHeldTurnOfItsSession(t *testing.T) {
 func TestAgentRemovalPassesAHeldTurn(t *testing.T) {
 	q, a, ws, session, plain, beat := heldWorkspace(t)
 	const agent = ids.AgentID("a_0123456789abcdef")
+	saveAgents(t, q, string(agent))
 	beat(true)
-	endAs(t, q, a, plain.ID, Finished, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
+	endAs(t, q, a, plain.ID, Finished, Result{})
 	mk := func() Job {
-		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true, Workspace: ws,
-			Session: ids.SessionID(session), Prompt: "hi", AgentID: agent, AgentHome: HomeAgent}, Links{})
+		j, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", FolderRef: refX, Machine: conA, Workspace: ws,
+			Session: ids.SessionID(session), Prompt: "hi", AgentID: agent, AgentBox: "none", AgentHome: HomeAgent}, Links{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return j
 	}
-	endAs(t, q, a, mk().ID, Finished, Result{Changeset: hexOf('3'), Checkpoint: "cp3"})
+	endAs(t, q, a, mk().ID, Finished, Result{})
 	beat(false)
 	held := mk()
 	rm := queueRemoval(t, q, Removal{Agent: agent})
-	j, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
+	j, att, ok, err := q.Take(a.ID, lease, LaneInteractive)
 	if err != nil || !ok || j.ID != rm.ID {
 		t.Fatalf("taken %v %s (%v), want the removal %s past the held turn", ok, j.ID, err, rm.ID)
 	}
 	beat(true)
-	if j, _, ok, _, err := q.Take(a.ID, lease, LaneInteractive); err != nil || ok {
+	if j, _, ok, err := q.Take(a.ID, lease, LaneInteractive); err != nil || ok {
 		t.Fatalf("taken %s (%v) while its agent's home is being removed", j.ID, err)
 	}
 	endJobOf(t, q, a, att)
@@ -135,7 +108,7 @@ func TestAgentRemovalPassesAHeldTurn(t *testing.T) {
 func TestRemovalOfALegacySessionStandsInItsLane(t *testing.T) {
 	q, _ := open(t)
 	a := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
-	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA})
+	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", FolderRef: refX, Machine: conA})
 	endAs(t, q, a, first.ID, Finished, Result{})
 	if _, err := q.db.Exec(`DELETE FROM copies`); err != nil {
 		t.Fatal(err)
@@ -149,20 +122,15 @@ func TestRemovalOfALegacySessionStandsInItsLane(t *testing.T) {
 	}
 }
 
-// Control says whether a removal takes the copy. A runner that answers its copy
-// gone to a removal of the home only, in a workspace another open session uses,
-// closes nothing: the next turn is not told to make a new copy, and that
-// session's held turn stays queued.
-func TestHomeOnlyRemovalClosesNothingWhateverTheRunnerSays(t *testing.T) {
-	q, a, ws, session, _, _ := heldWorkspace(t)
-	other := wsTurn(t, q, string(ws), "s_other", "", false)
-	rm := queueRemoval(t, q, Removal{Session: session, Workspace: ws, Shared: true})
-	endAs(t, q, a, rm.ID, Finished, Result{CopyGone: true, Removed: &RemovedFiles{Home: true}})
-	if st, why := jobState(t, q, other.ID); st != Queued {
-		t.Errorf("the open session's held turn: %s %q, want still queued", st, why)
+// barrier queues an archive's removal of another session in the workspace ws, the
+// lane job no turn passes (barrierKinds), on machine conA. notBefore is nil for
+// at once.
+func barrier(t *testing.T, q *Queue, ws ids.WorkspaceID, notBefore *time.Time) Job {
+	t.Helper()
+	j, _, err := q.createAt(DefaultTeam, KindRemove, "", Spec{Workspace: ws, Machine: conA,
+		Remove: &Removal{Event: "evt_" + NewID(""), Seq: 1, Why: "person", Session: "s_gone", Workspace: ws}}, Links{}, "", nil, notBefore, nil, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	next := wsTurn(t, q, string(ws), "s_other", "", false)
-	if got, err := q.Get(DefaultTeam, next.ID); err != nil || got.Workspace == nil || got.Workspace.CopyClosed {
-		t.Errorf("the open session's next turn: %+v %v, want its copy not closed", got.Workspace, err)
-	}
+	return j
 }

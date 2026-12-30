@@ -198,12 +198,12 @@ func (s *Server) loginWithdraw(w http.ResponseWriter, r *http.Request) {
 // Errors are the queue's: ErrNotFound, ErrBadState (decided or expired),
 // ErrWrongCode.
 func (s *Server) ApproveLogin(id, code string) (queue.Runner, error) {
-	return s.ApproveLoginBy(id, code, "")
+	return s.ApproveLoginBy(id, code, nil)
 }
 
-// ApproveLoginBy is ApproveLogin checked against caller ref by in the same
+// ApproveLoginBy is ApproveLogin asked by by, checked in the same
 // transaction (queue.ApproveLoginBy).
-func (s *Server) ApproveLoginBy(id, code, by string) (queue.Runner, error) {
+func (s *Server) ApproveLoginBy(id, code string, by *queue.By) (queue.Runner, error) {
 	rn, err := s.cfg.Queue.ApproveLoginBy(queue.DefaultTeam, id, normalCode(code), by)
 	if err != nil {
 		return rn, err
@@ -217,12 +217,12 @@ func (s *Server) ApproveLoginBy(id, code, by string) (queue.Runner, error) {
 
 // RefuseLogin refuses a waiting sign-in.
 func (s *Server) RefuseLogin(id string) error {
-	return s.RefuseLoginBy(id, "")
+	return s.RefuseLoginBy(id, nil)
 }
 
-// RefuseLoginBy is RefuseLogin checked against caller ref by in the same
+// RefuseLoginBy is RefuseLogin asked by by, checked in the same
 // transaction (queue.RefuseLoginBy).
-func (s *Server) RefuseLoginBy(id, by string) error {
+func (s *Server) RefuseLoginBy(id string, by *queue.By) error {
 	err := s.cfg.Queue.RefuseLoginBy(queue.DefaultTeam, id, by)
 	if err == nil && s.Logf != nil {
 		s.Logf("runner.login_refused id=%s", id)
@@ -234,12 +234,12 @@ func (s *Server) RefuseLoginBy(id, by string) error {
 // no longer listed; its sessions, jobs and their events stay. Errors are the
 // queue's: ErrNotFound, ErrRunnerOnline.
 func (s *Server) RemoveRunner(id string) error {
-	return s.RemoveRunnerBy(id, "")
+	return s.RemoveRunnerBy(id, nil)
 }
 
-// RemoveRunnerBy is RemoveRunner checked against caller ref by in the same
+// RemoveRunnerBy is RemoveRunner asked by by, checked in the same
 // transaction (queue.RemoveRunnerBy).
-func (s *Server) RemoveRunnerBy(id, by string) error {
+func (s *Server) RemoveRunnerBy(id string, by *queue.By) error {
 	if err := s.cfg.Queue.RemoveRunnerBy(queue.DefaultTeam, id, by); err != nil {
 		return err
 	}

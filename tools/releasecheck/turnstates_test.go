@@ -19,7 +19,7 @@ import (
 // scripts' words to the record's.
 var (
 	endedStates = []string{store.TurnCompleted, store.TurnFailed, store.TurnCanceled}
-	liveStates  = []string{queue.TurnSubmitted, store.TurnWorking, queue.TurnWaitingForApproval}
+	liveStates  = []string{queue.TurnSubmitted, store.TurnWorking}
 )
 
 func readTool(t *testing.T, name string) string {

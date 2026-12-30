@@ -63,8 +63,8 @@ func TestArgvHoldsNoSecretOrPrompt(t *testing.T) {
 		for _, w := range wires {
 			for _, inWall := range []bool{false, true} {
 				turn := Turn{Prompt: argvPrompt, Hint: argvHint, ResumeID: "r-1", Model: "m",
-					Tools: "http://127.0.0.1:9/api/v0/mcp", ToolsName: ToolServer + "_1a2b3c4d", ToolsDir: "/turn-dir",
-					InWall: inWall, NoChecks: inWall}
+					Tools: "http://127.0.0.1:9/api/v0/mcp", ToolsDir: "/turn-dir",
+					InWall: inWall}
 				all := CombineSettings(h, append(slices.Clone(w.args), h.Args(turn)...))
 				if af, ok := h.(ArgFiler); ok {
 					var files map[string][]byte

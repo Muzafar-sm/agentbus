@@ -8,18 +8,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"reflect"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
-	"github.com/staysup/agentbus/workspace"
 )
 
 type outcomeEnv struct {
@@ -32,7 +29,7 @@ type outcomeEnv struct {
 
 func newOutcomeEnv(t *testing.T) *outcomeEnv {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +52,7 @@ func newOutcomeEnv(t *testing.T) *outcomeEnv {
 func (e *outcomeEnv) take(t *testing.T, kind string) (queue.Job, string) {
 	t.Helper()
 	var taken TakenWork
-	folders := kind == queue.KindApply || kind == queue.KindFolder
+	folders := kind == queue.KindFolder
 	if code := send(t, e.srv, e.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: laneOf(folders)}, &taken); code != 200 || taken.Job.Kind != kind {
 		t.Fatalf("take: %d %+v", code, taken.Job)
 	}
@@ -85,119 +82,37 @@ func (e *outcomeEnv) kinds(t *testing.T, session string) map[event.Kind]int {
 	return out
 }
 
-// A turn's finish puts what it changed into the record as turn.changed,
-// once, and the job keeps only the event's id. The changes read back are
-// the ones sent; a runner cannot send a turn.changed of its own.
-func TestTurnChangedKeptOnce(t *testing.T) {
-	e := newOutcomeEnv(t)
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+// openRun puts turn j's run into the record as started, with no end: what a
+// runner that sent the start and nothing more leaves. The finish then writes the
+// run's end first (closeOpenRuns), as it writes a folder job's reference.
+func openRun(t *testing.T, st *store.Store, j queue.Job) {
+	t.Helper()
+	if _, err := st.AppendOnce(event.Event{ID: "evt_rs_" + j.Turn, Kind: event.RunStarted, Time: time.Now().UTC(), Session: j.Session, Turn: j.Turn, Hold: "h"}); err != nil {
 		t.Fatal(err)
-	}
-	j, base := e.take(t, queue.KindTurn)
-	diff := "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n"
-	changes := &workspace.Changes{Kind: workspace.KindSnapshot, Count: 2, From: "cp1", To: j.Turn, DiffsCut: true, Files: []workspace.Change{
-		{Path: "a.txt", Change: "modified", Size: 4, SHA256: "h2", SHA256Before: "h1", Diff: &diff},
-		{Path: "img.png", Change: "added", Size: 9000, SHA256: "h3", DiffLeftOut: true}}}
-	// A runner's own turn.changed is refused: it is control's.
-	forged, _ := json.Marshal(event.Event{ID: changedID(j), Kind: event.TurnChanged, Session: j.Session, Turn: j.Turn,
-		Changes: &event.TurnChanges{Count: 99}})
-	if code := send(t, e.srv, e.tok, "POST", base+"/record", RecordBatch{Number: 1, Events: []json.RawMessage{forged}}, nil); code != 400 {
-		t.Fatalf("a runner's turn.changed: %d", code)
-	}
-	res := queue.Result{Session: j.Session, Changes: changes, Changeset: "blob1"}
-	for range 2 { // the same finish again keeps it once
-		if code := e.finish(t, base, queue.Finished, "", res); code != 200 {
-			t.Fatalf("finish: %d", code)
-		}
-	}
-	if k := e.kinds(t, j.Session); k[event.TurnChanged] != 1 {
-		t.Fatalf("the record holds %v", k)
-	}
-	j, err := e.q.Get(queue.DefaultTeam, j.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kept, _ := queue.ReadResult(j.Result)
-	if kept.Changes != nil || kept.ChangesEvent != changedID(j) || kept.Checkpoint != j.Turn || kept.Changeset != "blob1" {
-		t.Fatalf("the job keeps %s", j.Result)
-	}
-	// The event names the turn's changeset and checkpoint apart from its file
-	// list (0.6.6): what an apply up to it writes.
-	if ev, ok, err := e.st.EventByID(j.Session, j.Turn, changedID(j)); err != nil || !ok || ev.Changeset != "blob1" || ev.Checkpoint != j.Turn {
-		t.Fatalf("turn.changed changeset %q checkpoint %q (%v %v)", ev.Changeset, ev.Checkpoint, ok, err)
-	}
-	got, err := Changes(e.st, j)
-	if err != nil || !reflect.DeepEqual(got, EventChanges(changes)) || !got.Isolated || got.Files[0].SHA256Before != "h1" || !got.DiffsCut {
-		t.Fatalf("read back %+v, %v", got, err)
-	}
-	// A job from before 0.5 keeps its changes in its result, read as they are.
-	old := queue.Job{Kind: queue.KindTurn, Result: mustJSON(queue.Result{Changes: changes})}
-	if got, err := Changes(e.st, old); err != nil || !reflect.DeepEqual(got, EventChanges(changes)) {
-		t.Fatalf("an old job: %+v, %v", got, err)
-	}
-	// A pointer to an event the record lacks is an error, not "no changes".
-	lost := j
-	lost.Result = mustJSON(queue.Result{ChangesEvent: "evt_tc_none"})
-	if _, err := Changes(e.st, lost); err != ErrOutcomeMissing {
-		t.Fatalf("a missing event: %v", err)
 	}
 }
 
-// An apply's finish puts turn.applied into the record: the turns it
-// carried, who asked, the result and the refused files. The job keeps only
-// the event's id.
-func TestTurnAppliedKept(t *testing.T) {
+// What a copy's work wrote is control's to say, and retired: a runner cannot send
+// one of its events, and a finish of an older runner that names changes ends its
+// job and records none.
+func TestNoRunnerWritesACopysOutcome(t *testing.T) {
 	e := newOutcomeEnv(t)
-	by := &queue.By{Kind: event.ByAgent, Session: "s_asker", Turn: "t_asker"}
-	links := queue.Links{AppliesTurn: "t_2", AppliesJob: "job_x", AppliesTurns: []string{"t_1", "t_2"}, ApplyBy: by}
-	spec := queue.Spec{Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2",
-		CheckLeft: []queue.LeftFile{{Path: "b.txt", Hash: "h", Update: "u1"}},
-		Against:   &applied.Against{Update: "u1", Markers: []string{"u1"}, Left: []applied.LeftFile{{Path: "b.txt", Hash: "h", Update: "u1"}}}}
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindApply, "a1", spec, links); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
-	j, base := e.take(t, queue.KindApply)
-	refused := queue.Result{Refused: "a file in your folder changed", Status: 409,
-		Apply: &queue.ApplyResult{Files: []string{}, Conflicts: []queue.ApplyConflict{{Path: "a.txt", Why: "changed since the turn started"}}}}
-	if code := e.finish(t, base, queue.Failed, queue.ReasonConflict, refused); code != 200 {
+	j, base := e.take(t, queue.KindTurn)
+	for _, kind := range []event.Kind{event.TurnChanged, event.WorkspaceApplied, event.WorkspaceUpdated, event.WorkspaceDiscarded, event.WorkspaceClosed} {
+		forged, _ := json.Marshal(event.Event{ID: "evt_" + string(kind), Kind: kind, Session: j.Session, Turn: j.Turn})
+		if code := send(t, e.srv, e.tok, "POST", base+"/record", RecordBatch{Number: 1, Events: []json.RawMessage{forged}}, nil); code != 400 {
+			t.Errorf("a runner's %s: %d", kind, code)
+		}
+	}
+	call := FinishCall{Number: 1, Status: queue.Finished, Result: json.RawMessage(`{"changeset":"blob1","changes":{"count":1}}`)}
+	if code := send(t, e.srv, e.tok, "POST", base+"/finish", call, nil); code != 200 {
 		t.Fatalf("finish: %d", code)
 	}
-	j, _ = e.q.Get(queue.DefaultTeam, j.ID)
-	kept, _ := queue.ReadResult(j.Result)
-	if kept.Apply != nil || kept.Refused != "" || kept.AppliedEvent != appliedID(j) {
-		t.Fatalf("the job keeps %s", j.Result)
-	}
-	got, err := Applied(e.st, j)
-	// The changesets it went between (0.6.6): the record owns the applied state.
-	// What it was planned against: a successful apply resolves only that.
-	want := &event.Applied{Turns: []string{"t_1", "t_2"}, From: j.Spec.ApplyFrom, To: j.Spec.ApplyTo, By: &event.By{Kind: event.ByAgent, Session: "s_asker", Turn: "t_asker"},
-		Against: j.Spec.Against, Result: "refused", Error: "a file in your folder changed", Conflicts: []event.RefusedFile{{Path: "a.txt", Why: "changed since the turn started"}}}
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("read back %+v, %v", got, err)
-	}
-	ev, ok, err := e.st.EventByID("s_1", "t_2", appliedID(j))
-	if err != nil || !ok || ev.Kind != event.WorkspaceApplied {
-		t.Fatalf("turn.applied: %+v %v %v", ev, ok, err)
-	}
-	// One that applied names its files; one from before 0.5 is read from
-	// its result.
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindApply, "a2", spec, links); err != nil {
-		t.Fatal(err)
-	}
-	j2, base2 := e.take(t, queue.KindApply)
-	if code := e.finish(t, base2, queue.Finished, "", queue.Result{Apply: &queue.ApplyResult{Files: []string{"a.txt"}, Count: 1}}); code != 200 {
-		t.Fatalf("finish: %d", code)
-	}
-	j2, _ = e.q.Get(queue.DefaultTeam, j2.ID)
-	if got, err := Applied(e.st, j2); err != nil || got.Result != "applied" || !reflect.DeepEqual(got.Files, []string{"a.txt"}) || got.Count != 1 {
-		t.Fatalf("applied: %+v, %v", got, err)
-	}
-	old := j2
-	old.Links = queue.Links{AppliesTurn: "t_2"}
-	old.Result = mustJSON(queue.Result{Apply: &queue.ApplyResult{Files: []string{"b.txt"}, Count: 1}})
-	if got, err := Applied(e.st, old); err != nil || got.Result != "applied" || got.By != nil || !reflect.DeepEqual(got.Turns, []string{"t_2"}) ||
-		!reflect.DeepEqual(got.Files, []string{"b.txt"}) {
-		t.Fatalf("an old apply: %+v, %v", got, err)
+	if k := e.kinds(t, j.Session); k[event.TurnChanged] != 0 {
+		t.Fatalf("the record holds %v", k)
 	}
 }
 
@@ -367,7 +282,7 @@ func (c *testClock) add(d time.Duration) {
 func newFailingEnv(t *testing.T) (*outcomeEnv, *failingRecord, *testClock) {
 	t.Helper()
 	clock := &testClock{t: time.Now().UTC()}
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), clock.now, "own_0123456789abcdef")
+	q, err := openQueue(filepath.Join(t.TempDir(), "jobs.db"), clock.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,11 +337,6 @@ func (e *outcomeEnv) turnEnded(t *testing.T, j queue.Job) {
 	})
 }
 
-func turnChanges(to string) *workspace.Changes {
-	return &workspace.Changes{Kind: workspace.KindSnapshot, Count: 1, From: "cp1", To: to,
-		Files: []workspace.Change{{Path: "a.txt", Change: "added", Size: 1, SHA256: "h1"}}}
-}
-
 // The record first, the finish second, for every outcome kind. A finish
 // whose outcome write fails, before or after the event is stored, leaves
 // the job unfinished, never finished with no outcome. The finish is saved:
@@ -435,8 +345,11 @@ func turnChanges(to string) *workspace.Changes {
 // start) its finisher ends the job, with or without the runner sending the
 // finish again. Each event is stored once.
 func TestOutcomeBeforeFinish(t *testing.T) {
-	for _, kind := range []string{queue.KindTurn, queue.KindApply} {
+	for _, kind := range []string{queue.KindTurn, queue.KindFolder} {
 		for _, stop := range []string{"before the event", "after the event"} {
+			if kind == queue.KindTurn && stop == "after the event" {
+				continue // the run is ended by then, so the next pass ends the job at once
+			}
 			for _, by := range []string{"runner sending it again", "start alone"} {
 				t.Run(kind+" stopped "+stop+", ended at the "+by, func(t *testing.T) {
 					e, rec, clock := newFailingEnv(t)
@@ -444,18 +357,19 @@ func TestOutcomeBeforeFinish(t *testing.T) {
 					var res queue.Result
 					switch kind {
 					case queue.KindTurn:
-						if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+						if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{}); err != nil {
 							t.Fatal(err)
 						}
-						res = queue.Result{Changes: turnChanges("cp2")}
-					case queue.KindApply:
-						spec := queue.Spec{Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2"}
-						if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindApply, "a1", spec, queue.Links{AppliesTurn: "t_1"}); err != nil {
+					case queue.KindFolder:
+						if _, _, err := e.q.RegisterFolder(queue.DefaultTeam, queue.FolderRequest{Machine: testConnector, Paths: []string{"/x"}}); err != nil {
 							t.Fatal(err)
 						}
-						res = queue.Result{Apply: &queue.ApplyResult{Files: []string{"a.txt"}, Count: 1}}
+						res = queue.Result{FolderRef: "fld_0123456789abcdef"}
 					}
 					j, base := e.take(t, kind)
+					if kind == queue.KindTurn {
+						openRun(t, e.st, j)
+					}
 					if stop == "before the event" {
 						rec.set(1<<30, 0)
 					} else {
@@ -500,18 +414,12 @@ func TestOutcomeBeforeFinish(t *testing.T) {
 						// it. Wait for it: a failure armed below is for the
 						// finish sent after, not for the finisher's last write.
 						e.turnEnded(t, j)
-						if c, err := Changes(e.st, j); err != nil || c == nil || c.Count != 1 {
-							t.Fatalf("changes %+v %v", c, err)
-						}
-						if k := e.kinds(t, j.Session); k[event.TurnChanged] != 1 {
+						if k := e.kinds(t, j.Session); k[event.RunEnded] != 1 {
 							t.Fatalf("the record holds %v", k)
 						}
-					case queue.KindApply:
-						if a, err := Applied(e.st, j); err != nil || a == nil || a.Result != "applied" {
-							t.Fatalf("applied %+v %v", a, err)
-						}
-						if k := e.kinds(t, "s_1"); k[event.WorkspaceApplied] != 1 {
-							t.Fatalf("the record holds %v", k)
+					case queue.KindFolder:
+						if _, ok, err := e.st.EventByID("", "", registeredID("fld_0123456789abcdef", testConnector)); err != nil || !ok {
+							t.Fatalf("no folder.registered (%v)", err)
 						}
 					}
 					// A finish of a job already finished writes nothing.
@@ -529,15 +437,16 @@ func TestOutcomeBeforeFinish(t *testing.T) {
 // A turn's finish saved before control stopped, and the runner sending it
 // again just as control starts: the start's finisher and the finish route
 // meet on the same saved finish. Only the finisher ends it, from the saved
-// finish, so the turn's turn.changed is kept once. 50 rounds.
+// finish, so the turn's run is ended once. 50 rounds.
 func TestRestartAndFinishRouteRace(t *testing.T) {
 	e, _, _ := newFailingEnv(t)
 	for i := range 50 {
-		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
 		j, base := e.take(t, queue.KindTurn)
-		res, _ := json.Marshal(queue.Result{Changes: turnChanges(fmt.Sprintf("cp_%d", i))})
+		openRun(t, e.st, j)
+		res, _ := json.Marshal(queue.Result{Session: j.Session, Output: fmt.Sprint(i)})
 		call := FinishCall{Number: 1, Status: queue.Finished, Result: res}
 		// Saved before the stop: what the route did then.
 		held, err := e.q.Get(queue.DefaultTeam, j.ID)
@@ -556,33 +465,34 @@ func TestRestartAndFinishRouteRace(t *testing.T) {
 		if code != 200 || j.State != queue.Finished {
 			t.Fatalf("round %d: finish %d, job %s %s", i, code, j.State, j.Reason)
 		}
-		if k := e.kinds(t, j.Session); k[event.TurnChanged] != 1 {
+		if k := e.kinds(t, j.Session); k[event.RunEnded] != 1 {
 			t.Fatalf("round %d: the record holds %v", i, k)
 		}
-		if kept, _ := queue.ReadResult(j.Result); kept.ChangesEvent != changedID(j) || kept.Changes != nil {
+		if kept, _ := queue.ReadResult(j.Result); kept.Output != fmt.Sprint(i) {
 			t.Fatalf("round %d: the job keeps %s", i, j.Result)
 		}
 	}
 }
 
 // Two different finishes of one attempt sent at once: one is the job's,
-// the other is refused, and the record's turn.changed is the one the job
-// kept, never the refused one's.
+// the other is refused, the job keeps the one taken, never the refused one's, and
+// the turn's run is ended once.
 func TestRacingFinishes(t *testing.T) {
 	e, _, _ := newFailingEnv(t)
 	e.up(t)
 	for i := range 20 {
-		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
 		j, base := e.take(t, queue.KindTurn)
+		openRun(t, e.st, j)
 		codes := make([]int, 2)
 		var wg sync.WaitGroup
-		for k, to := range []string{"cp_A", "cp_B"} {
+		for k, to := range []string{"A", "B"} {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				b, _ := json.Marshal(queue.Result{Changes: turnChanges(to)})
+				b, _ := json.Marshal(queue.Result{Output: to})
 				codes[k] = sendQuiet(e.srv, e.tok, base+"/finish", FinishCall{Number: 1, Status: queue.Finished, Result: b})
 			}()
 		}
@@ -592,11 +502,10 @@ func TestRacingFinishes(t *testing.T) {
 		}
 		j, _ = e.q.Get(queue.DefaultTeam, j.ID)
 		kept, _ := queue.ReadResult(j.Result)
-		c, err := Changes(e.st, j)
-		if err != nil || c == nil || c.To != kept.Checkpoint {
-			t.Fatalf("round %d: the job kept %s, the record holds %+v (%v)", i, kept.Checkpoint, c, err)
+		if want := map[bool]string{true: "A", false: "B"}[codes[0] == 200]; kept.Output != want {
+			t.Fatalf("round %d: the job kept %q, want %q, the one taken", i, kept.Output, want)
 		}
-		if k := e.kinds(t, j.Session); k[event.TurnChanged] != 1 {
+		if k := e.kinds(t, j.Session); k[event.RunEnded] != 1 {
 			t.Fatalf("round %d: the record holds %v", i, k)
 		}
 	}
@@ -608,10 +517,11 @@ func TestNoFinishedJobWithoutOutcome(t *testing.T) {
 	e, _, _ := newFailingEnv(t)
 	e.up(t)
 	for i := range 20 {
-		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
 		j, base := e.take(t, queue.KindTurn)
+		openRun(t, e.st, j)
 		stop, seen := make(chan struct{}), make(chan error, 1)
 		go func() {
 			for {
@@ -623,14 +533,14 @@ func TestNoFinishedJobWithoutOutcome(t *testing.T) {
 				}
 				got, err := e.q.Get(queue.DefaultTeam, j.ID)
 				if err == nil && got.Ended != nil {
-					if c, err := Changes(e.st, got); err != nil || c == nil {
-						seen <- fmt.Errorf("round %d: ended with no outcome: %v", i, err)
+					if k, err := e.st.OpenHoldsOfTurn(got.Turn); err != nil || len(k) != 0 {
+						seen <- fmt.Errorf("round %d: ended with its run open: %v", i, err)
 						return
 					}
 				}
 			}
 		}()
-		if code := e.finish(t, base, queue.Finished, "", queue.Result{Changes: turnChanges("cp2")}); code != 200 {
+		if code := e.finish(t, base, queue.Finished, "", queue.Result{Session: j.Session}); code != 200 {
 			t.Fatalf("finish: %d", code)
 		}
 		close(stop)
@@ -668,55 +578,12 @@ func startFinisher(t *testing.T, s *Server) {
 // an attempt's snapshot request is not a route.
 func TestSnapshotRouteRetired(t *testing.T) {
 	e := newOutcomeEnv(t)
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "claude", AgentBox: "asker", Prompt: "x"}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
 	_, base := e.take(t, queue.KindTurn)
 	if code := send(t, e.srv, e.tok, "POST", base+"/snapshot", AttemptCall{Number: 1}, nil); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
 		t.Fatalf("snapshot: %d, want no route", code)
-	}
-}
-
-// A turn's own update goes into the record with the paths its write left
-// as they were, so the applied state holds them for the next apply (review
-// t_684236f439a9624e P1).
-func TestTurnUpdateKeepsWhatItLeft(t *testing.T) {
-	e := newOutcomeEnv(t)
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "a_0123456789abcdef", Prompt: "x"}, queue.Links{}); err != nil {
-		t.Fatal(err)
-	}
-	j, base := e.take(t, queue.KindTurn)
-	left := []queue.LeftFile{{Path: "a.txt", Hash: "h"}, {Path: "cache"}}
-	res := queue.Result{Session: j.Session, Changeset: "blob1", Changes: &workspace.Changes{Kind: workspace.KindSnapshot, From: "cp1", To: j.Turn},
-		Updates: []queue.UpdateResult{{From: "blobT", To: "blobM", TheirsCheckpoint: "u.theirs", MergedCheckpoint: "u",
-			Unresolved: []string{"a.txt", "cache"}, Left: left}}}
-	// An earlier turn of the workspace, not applied: the update folds it.
-	for _, ev := range []event.Event{{ID: "evt_ts_earlier", Kind: event.TurnStarted, Session: j.Session, Turn: "t_earlier"},
-		{ID: "evt_tc_earlier", Kind: event.TurnChanged, Session: j.Session, Turn: "t_earlier", Changeset: "blob0", Checkpoint: "cp0"}} {
-		if _, err := e.st.AppendOnce(ev); err != nil {
-			t.Fatal(err)
-		}
-	}
-	b, _ := json.Marshal(res)
-	if code := send(t, e.srv, e.tok, "POST", base+"/finish", FinishCall{Number: 1, Status: queue.Finished, Result: b}, nil); code != 200 {
-		t.Fatalf("finish: %d", code)
-	}
-	// The job ended (its first pass is TestTurnUpdateFoldEndsInOnePass).
-	if ended := waitEnded(t, e.q, j.ID); ended.State != queue.Finished {
-		t.Fatalf("the job is %q, want finished", ended.State)
-	}
-	st, err := e.st.Applied(queue.CopyKey(j.Spec.Workspace, j.Session))
-	// Each path the fold keeps names the update that left it.
-	left = []queue.LeftFile{{Path: "a.txt", Hash: "h", Update: "u"}, {Path: "cache", Update: "u"}}
-	if err != nil || !st.Markers || !reflect.DeepEqual(st.Left, left) || st.Update == nil || st.Update.From != "blobT" {
-		t.Fatalf("the applied state: markers %v left %+v update %+v (%v), want %+v", st.Markers, st.Left, st.Update, err, left)
-	}
-	if ev, ok, err := e.st.EventByID(j.Session, j.Turn, turnUpdateID(j, 0)); err != nil || !ok || len(ev.Updated.FoldedTurns) != 1 || ev.Updated.FoldedTurns[0] != "t_earlier" {
-		t.Fatalf("the update's event: %+v (%v %v), want t_earlier folded", ev.Updated, ok, err)
-	} else if b := ev.Updated.By; b == nil || b.Turn != j.Turn || b.Agent != "a_0123456789abcdef" {
-		// The turn that asked for the update (update_files) is named with
-		// the agent it ran as.
-		t.Fatalf("the update's by: %+v, want turn %s as agent a_0123456789abcdef", b, j.Turn)
 	}
 }
 

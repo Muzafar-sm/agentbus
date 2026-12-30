@@ -60,7 +60,7 @@ func realSrt(t *testing.T) (func(Wall, []string) ([]string, string, error), func
 			t.Errorf("the wall is from %q, want a bundle in %q", found.Root, walltest.Root())
 		}
 		return found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, State: rootedState(w.State), Home: w.Home,
-			Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets}, argv)
+			Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets, Lift: w.Lift}, argv)
 	}
 	return build, wall.Environ
 }
@@ -165,8 +165,11 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			home := realDir(t)
 			t.Setenv("HOME", home)
+			// Looked up before HOME, as in wallHomeEngine (#408).
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			t.Setenv("CODEX_HOME", "")
 			t.Setenv("CLAUDE_CODE_TMPDIR", "")
-			folder, temps := realDir(t), realDir(t)
+			folder := realDir(t)
 			cache := filepath.Join(realDir(t), "state", "cache")
 			var got Wall
 			var gotArgv []string
@@ -182,7 +185,7 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 				})
 			// The personal runner, with homes for the sessions that need one.
 			e.cfg.Personal, e.cfg.Homes = true, realDir(t)
-			turn, err := e.Start(Request{Harness: name, Folder: folder, Copy: true, Temp: temps, Cache: cache, Prompt: "hi"})
+			turn, err := e.Start(Request{Harness: name, Folder: folder, Boxed: true, Cache: cache, Prompt: "hi"})
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
@@ -288,51 +291,6 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 	}
 }
 
-// A Copy turn has no allow or ask rules of the person's, and nor has a
-// Direct turn: those apply only in Sandbox (his call, 2026-11-30;
-// TestSandboxTurnKeepsTheRules has the Sandbox one). The person's forbid
-// list reaches both, and the gateway guards them by it: a forbid applies in
-// every mode (his decision, 2026-12-21).
-func TestCopyTurnHasNoRules(t *testing.T) {
-	t.Setenv("HOME", realDir(t))
-	path := filepath.Join(t.TempDir(), settings.PolicyFile)
-	writePerm(t, path, "forbid = [\"git push\"]\nask = [\"rm\"]\n")
-	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	e, err := New(Config{TurnTempRoot: testTurnTempRoot(t), TurnTempOwner: "test", Store: st, BaseURL: "http://127.0.0.1:1", ToolsFiles: t.TempDir(), Settings: settings.NewFiles(filepath.Dir(path)),
-		Wire: func(string, string, Access) (Launch, error) {
-			return Launch{Path: "/bin/sh", Args: []string{"-c", `while [ ! -f go ]; do sleep 0.05; done`}}, nil
-		},
-		Wall: func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { e.StopAll(); st.Close() })
-	for _, c := range []struct {
-		copy    bool
-		guarded bool
-	}{{true, true}, {false, true}} {
-		folder := realDir(t)
-		turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: c.copy, Temp: realDir(t), Prompt: "hi"})
-		if err != nil {
-			t.Fatalf("Start copy=%v: %v", c.copy, err)
-		}
-		forbid := e.Forbid(turn.Session, turn.ID)
-		live := e.Unlisted(turn.Session, turn.ID) != 0 // Ask: a live, guarded turn
-		ask := e.Ask(turn.Session, turn.ID)
-		os.WriteFile(filepath.Join(folder, "go"), nil, 0o600)
-		<-turn.Done()
-		if c.guarded != (len(forbid) > 0 && live) || strings.Join(forbid, ",") != "git push" {
-			t.Errorf("copy=%v: forbid %q, guarded %v, want guarded %v by the person's forbid", c.copy, forbid, live, c.guarded)
-		}
-		if len(ask) != 0 {
-			t.Errorf("copy=%v: ask %q, want none outside Sandbox", c.copy, ask)
-		}
-	}
-}
-
 // A Copy turn's wall hides AgentBus's data folder whole (Wall.Data) and reads,
 // of the copies folder, only its own: no folder of AgentBus's is on its PATH
 // since 0.6.12 (found 2026-11-30: the owner's token was readable, and in
@@ -360,7 +318,7 @@ func TestCopyWallHidesTheDataFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { e.StopAll(); st.Close() })
-	turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Copy: true, Temp: realDir(t), Prompt: "hi"})
+	turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Boxed: true, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -380,7 +338,7 @@ func TestCopyTurnWithoutWallRefused(t *testing.T) {
 	} {
 		folder := realDir(t)
 		e, st := wallEngine(t, `: > ran`, build)
-		_, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: true, Temp: realDir(t), Prompt: "hi"})
+		_, err := e.Start(Request{Harness: "claude", Folder: folder, Boxed: true, Prompt: "hi"})
 		var r *Refusal
 		if !errors.As(err, &r) || r.Status != http.StatusServiceUnavailable || !strings.Contains(r.Msg, "cannot build one") {
 			t.Fatalf("Start: %v, want 503 for the missing wall", err)
@@ -414,7 +372,7 @@ func TestCopyTurnRefusedWithoutItsOwnTemp(t *testing.T) {
 	e.cfg.TurnTempRoot = ""
 	e.unpinLocked()
 	e.temps.mu.Unlock()
-	_, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Temp: realDir(t), Prompt: "hi"})
+	_, err := e.Start(Request{Harness: "opencode", Folder: folder, Boxed: true, Prompt: "hi"})
 	var r *Refusal
 	if !errors.As(err, &r) || r.Msg != noTemp {
 		t.Fatalf("Start: %v, want %q", err, noTemp)
@@ -453,7 +411,7 @@ func TestCopyWallRealSrt(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, st := realSrtEngine(t, copyWallScript(mine, elsewhere))
-	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Temp: realDir(t), Prompt: "hi"})
+	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Boxed: true, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -531,7 +489,7 @@ func TestCopyWallScriptOutlivesARefusedWrite(t *testing.T) {
 		os.Chmod(mine, 0o700)
 		os.Chmod(elsewhere, 0o700)
 	})
-	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Temp: realDir(t), Prompt: "hi"})
+	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Boxed: true, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -567,7 +525,7 @@ func TestWalledTurnStartsWithTheWallsEnvironment(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: copy, Temp: realDir(t), Prompt: "hi"})
+		turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Boxed: copy, Prompt: "hi"})
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -653,11 +611,8 @@ func TestOwnLoginWallRealSrt(t *testing.T) {
 				t.Fatal(err)
 			}
 			req := c.req
-			req.Harness, req.Folder, req.Copy, req.Prompt = "claude", folder, true, "hi"
+			req.Harness, req.Folder, req.Boxed, req.Prompt = "claude", folder, true, "hi"
 			req.Token, req.APIURL = "abt_turn", "http://127.0.0.1:1"
-			// A walled turn has a temp folder of its own, as a runner names it
-			// from the copy's space (runner: req.Temp = isolation.TempDir).
-			req.Temp = realDir(t)
 			turn, err := e.Start(req)
 			if err != nil {
 				t.Fatalf("Start: %v", err)
@@ -686,11 +641,11 @@ func TestOwnLoginWallRealSrt(t *testing.T) {
 // wall runs the command as the wall's Node.js would start.
 func TestRealSrtTestsWireTheRunnersTemp(t *testing.T) {
 	t.Setenv("HOME", realDir(t))
-	folder, temp := realDir(t), realDir(t)
+	folder := realDir(t)
 	_, env := realSrt(t)
 	e, st := wallEngineEnv(t, `echo "$TMPDIR" > node-tmp; echo "$AGENTBUS_WALL_ENV_TMPDIR" > held-tmp; echo done > done`,
 		func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }, env)
-	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: true, Temp: temp, Prompt: "hi"})
+	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Boxed: true, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
